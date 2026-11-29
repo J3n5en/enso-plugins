@@ -1151,10 +1151,10 @@ test('cancelPair：关闭配对卡片即作废配对码，再 /bind 被拒', asy
   assert.equal((await t.handlers.renderer.state({}, { sessionId: 's1' })).pairing, undefined);
 });
 
-test('清单：1.3.0，展示名与侧栏标题为 Telegram Bot、id 不变，声明 injectTrusted/session.focus 与新方法，工具带 replyTo', async () => {
+test('清单：1.3.1，展示名与侧栏标题为 Telegram Bot、id 不变，声明 injectTrusted/session.focus 与新方法，工具带 replyTo', async () => {
   const { readFile } = await import('node:fs/promises');
   const manifest = JSON.parse(await readFile(new URL('../packages/enso.telegram/enso-plugin.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.version, '1.3.0');
+  assert.equal(manifest.version, '1.3.1');
   for (const tool of manifest.contributes.agentTools) {
     assert.equal(tool.parameters.properties.replyTo?.type, 'integer', `${tool.name} 有 replyTo`);
     assert.ok(!tool.parameters.required.includes('replyTo'), `${tool.name} 的 replyTo 可选`);

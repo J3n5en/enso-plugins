@@ -12,7 +12,11 @@ const CONTEXT_CHARS = 500;
 /** Telegram 下载单张图片的上限（宿主单次响应 5MB） */
 export const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 const IMAGE_MIME = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
-const MEDIA_KEYS = ['document', 'voice', 'video', 'audio', 'sticker', 'video_note', 'animation'];
+const MEDIA_KEYS = ['document', 'voice', 'video', 'audio'];
+// 表情包类：静默忽略，就像没收到。animation 消息同时带 document（Bot API 向后兼容），所以先看这一类
+const STICKER_KEYS = ['sticker', 'animation', 'video_note'];
+const isSticker = (m) => STICKER_KEYS.some((k) => m[k] !== undefined);
+const unsupportedMedia = (m) => !isSticker(m) && MEDIA_KEYS.some((k) => m[k] !== undefined);
 const MAX_REQUESTS = 10;
 const PAIR_TTL_MS = 10 * 60_000;
 const MAX_PAIRINGS = 5;
@@ -579,7 +583,7 @@ export const isTopicRootReply = (m) =>
 
 function summarize(m) {
   const text = String(m.text ?? m.caption ?? '').trim();
-  const media = m.photo ? '[图片]' : MEDIA_KEYS.some((k) => m[k] !== undefined) ? '[文件/语音等]' : '';
+  const media = m.photo ? '[图片]' : unsupportedMedia(m) ? '[文件/语音等]' : '';
   const body = [media, text.length > CONTEXT_CHARS ? `${text.slice(0, CONTEXT_CHARS)}…` : text].filter(Boolean).join(' ');
   const speaker = speakerOf(m);
   const from = speaker.kind !== 'user' ? speakerLabel(speaker) : m.from ? userOf(m.from).name : '匿名';
@@ -594,7 +598,7 @@ export function imageOf(m) {
       .sort((a, b) => (b.file_size ?? 0) - (a.file_size ?? 0))[0];
     return fit ? { fileId: fit.file_id, mimeType: 'image/jpeg' } : 'too-large';
   }
-  const doc = m.document;
+  const doc = isSticker(m) ? undefined : m.document;
   if (doc?.file_id && IMAGE_MIME.includes(doc.mime_type)) {
     if ((doc.file_size ?? 0) > IMAGE_MAX_BYTES) return 'too-large';
     return { fileId: doc.file_id, mimeType: doc.mime_type };
@@ -716,6 +720,7 @@ function decide(state, update, now, bot, members) {
   const chatKey = routeKeyOf(chatId);
   const reply = (text) => ({ kind: 'reply', key, chatId, topicId, text });
   let text = String(m.text ?? m.caption ?? '').trim();
+  if (!text && isSticker(m)) return { kind: 'ignore' };
 
   const hit = findRoute(state, chatId, topicId);
   const who = identify(state, m, hit, members);
@@ -921,7 +926,7 @@ function decide(state, update, now, bot, members) {
     };
   }
   if (!text) {
-    return MEDIA_KEYS.some((k) => m[k] !== undefined)
+    return unsupportedMedia(m)
       ? reply2('暂只支持文字和图片，文件、语音等请附带文字说明或改用 EnsoCode。')
       : { kind: 'ignore' };
   }
