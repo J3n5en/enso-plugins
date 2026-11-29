@@ -1002,3 +1002,55 @@ test('频道身份与白名单：谁都能建频道，不在可信名单时只�
   route(odd, group('@enso_bot 修复', { from: CHANNEL_BOT, sender_chat: { type: 'channel', title: '无 id' } }), 0, BOT);
   assert.deepEqual(odd.seenChannels, []);
 });
+
+test('表情包（sticker / animation / video_note）静默忽略：不回提醒、不注入、不记上下文；文件语音照旧提醒', () => {
+  const REMIND = '暂只支持文字和图片，文件、语音等请附带文字说明或改用 EnsoCode。';
+  const ignore = { kind: 'ignore' };
+  // Bot API 的 animation 消息同时带 document（向后兼容），mime 通常是 video/mp4
+  const gif = (mime = 'video/mp4') => ({
+    animation: { file_id: 'G', mime_type: mime },
+    document: { file_id: 'G', mime_type: mime, file_size: 100 },
+  });
+  const priv = bound();
+  assert.deepEqual(route(priv, msg(undefined, 42, { sticker: { file_id: 'S', emoji: '😀' } }), 0, BOT), ignore);
+  assert.deepEqual(route(priv, msg(undefined, 42, gif()), 0, BOT), ignore);
+  assert.deepEqual(route(priv, msg(undefined, 42, gif('image/gif')), 0, BOT), ignore, 'GIF 动图也不当图片注入');
+  assert.deepEqual(route(priv, msg(undefined, 42, { video_note: { file_id: 'V' } }), 0, BOT), ignore);
+  for (const media of [{ document: { file_id: 'D', mime_type: 'application/pdf' } }, { voice: { file_id: 'A' } }, { video: { file_id: 'V' } }]) {
+    const res = route(priv, msg(undefined, 42, media), 0, BOT);
+    assert.equal(res.kind, 'reply', Object.keys(media)[0]);
+    assert.equal(res.text, REMIND);
+  }
+  // 动图带说明：说明照常注入，动图本身丢掉、不当图片、不提醒
+  const captioned = route(priv, msg(undefined, 42, { ...gif('image/gif'), caption: '看这个报错' }), 0, BOT);
+  assert.equal(captioned.kind, 'inject');
+  assert.equal(captioned.text, '看这个报错');
+  assert.equal(captioned.image, undefined);
+
+  // 群聊：普通成员（非管理员）开了直发、白名单外的人回复机器人，发表情包都不出声
+  const state = emptyState();
+  bindRoute(state, { key: '-100', chatId: -100, chatType: 'supergroup', sessionId: 's1', user: { id: 7, name: '@alice' } });
+  state.admins = [{ id: 1, name: '@owner' }];
+  const live = state.routes['-100'];
+  live.directTrigger = true;
+  live.context = 5;
+  const sticker = { sticker: { file_id: 'S' } };
+  assert.deepEqual(route(state, group(undefined, sticker), 0, BOT), ignore, '白名单内普通成员');
+  const bob = { id: 8, first_name: 'Bob' };
+  assert.deepEqual(route(state, group(undefined, { ...sticker, from: bob, reply_to_message: { from: { id: 99 } } }), 0, BOT), ignore, '白名单外');
+  assert.deepEqual(live.requests ?? [], [], '不留待批准请求');
+  assert.equal(state.history['-100'], undefined, '表情包不进群聊上下文');
+  assert.deepEqual(route(state, group(undefined, { ...gif(), caption: '@enso_bot' }), 0, BOT), ignore, '只 @ 机器人加动图');
+  const file = route(state, group(undefined, { document: { file_id: 'D', mime_type: 'application/zip' } }), 0, BOT);
+  assert.equal(file.text, REMIND, '普通成员发文件仍提醒');
+  // 关掉直发后未触发的消息进上下文：动图只记说明，纯贴纸不记
+  live.directTrigger = false;
+  route(state, group(undefined, sticker), 0, BOT);
+  route(state, group(undefined, { ...gif(), caption: '笑死' }), 0, BOT);
+  const res = route(state, group('@enso_bot 总结下'), 0, BOT);
+  assert.deepEqual(res.context, [
+    { from: '@alice', text: '@enso_bot' },
+    { from: '@alice', text: '[文件/语音等]' },
+    { from: '@alice', text: '笑死' },
+  ]);
+});

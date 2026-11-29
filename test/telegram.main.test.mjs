@@ -1907,3 +1907,21 @@ test('ask_user 自由文本作答：认不出的匿名管理员要本路由信�
   assert.equal(t.askAnswers.length, 1);
   assert.equal(t.askAnswers[0].answer, '继续');
 });
+
+test('攒批窗口里夹着表情包：文字照常合并投递，表情包不打断也不触发提醒', async () => {
+  const t = await setup();
+  await t.pair();
+  await runPoll(t);
+  await t.handlers.renderer.route({ key: '42', patch: { debounceSec: 60 } }, { sessionId: 's1' });
+  const sent = t.of('sendMessage').length;
+  t.message('先看日志');
+  t.message(undefined, { sticker: { file_id: 'S', emoji: '👍' } });
+  t.message(undefined, { animation: { file_id: 'G', mime_type: 'video/mp4' }, document: { file_id: 'G', mime_type: 'video/mp4' } });
+  t.message('再跑测试');
+  await runPoll(t);
+  assert.ok(!t.of('sendMessage').slice(sent).some((c) => c.body.text?.includes('暂只支持')), '不回不支持提醒');
+  await t.flushTextBuffer('42');
+  const texts = t.injected.filter((x) => x.text).map((x) => x.text);
+  assert.equal(texts.length, 1, '合并成一次注入');
+  assert.match(texts[0], /先看日志[\s\S]*再跑测试/);
+});
