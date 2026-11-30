@@ -5,6 +5,9 @@ import { join } from 'node:path';
 const MAX_TASKS = 50;
 const MAX_PROMPT = 8000;
 const MAX_HISTORY = 10;
+const DAY_MS = 86_400_000;
+const DEFAULT_EXPIRE_DAYS = 7;
+const MAX_EXPIRE_DAYS = 365;
 /** 宿主每 60 秒唤醒一次；超过这个时长才发现到点（应用关闭过），视为错过不补跑 */
 const GRACE_MS = 10 * 60_000;
 /** 一次唤醒内守候到点的窗口，须小于唤醒间隔，避免与下一次唤醒重叠被宿主跳过 */
@@ -131,8 +134,32 @@ export function activate(enso) {
   };
 
   const arm = (task, now = Date.now()) => {
+    if (!task.enabled) {
+      task.nextRunAt = null;
+      return;
+    }
+    if (task.expiresAt != null && now >= task.expiresAt) {
+      task.enabled = false;
+      task.nextRunAt = null;
+      task.stopReason = 'expired';
+      return;
+    }
+    if (task.maxRuns != null && (task.runCount ?? 0) >= task.maxRuns) {
+      task.enabled = false;
+      task.nextRunAt = null;
+      task.stopReason = 'max_runs';
+      return;
+    }
     const cron = parseCron(task.schedule);
-    task.nextRunAt = task.enabled && cron ? nextRun(cron, now) : null;
+    const next = cron ? nextRun(cron, now) : null;
+    if (next != null && task.expiresAt != null && next > task.expiresAt) {
+      task.enabled = false;
+      task.nextRunAt = null;
+      task.stopReason = 'expired';
+      return;
+    }
+    task.nextRunAt = next;
+    task.stopReason = null;
   };
 
   const view = (tasks, ctx) => ({
@@ -152,7 +179,7 @@ export function activate(enso) {
   const explain = (error) => {
     const code = error?.code;
     if (code === 'PERMISSION_DENIED')
-      return '没有向其他会话发消息的授权：到 设置 → 插件 → Scheduler 打开“允许向任意运行中的会话发送消息”';
+      return '没有向目标会话发消息的授权：同会话创建的任务在新版宿主自动放行；跨会话或旧版宿主请到 设置 → 插件 → Scheduler 打开“允许向任意运行中的会话发送消息”';
     if (code === 'INJECT_FAILED' || code === 'NO_SESSION') return `目标会话不可用（可能已关闭）：${error.message}`;
     if (code === 'RATE_LIMITED') return '发送过于频繁，已被宿主限流';
     return error?.message ?? String(error);
@@ -183,7 +210,13 @@ export function activate(enso) {
   const runOne = async (task) => {
     try {
       await execute(task);
+      task.runCount = (task.runCount ?? 0) + 1;
       record(task, 'ok');
+      if (task.maxRuns != null && task.runCount >= task.maxRuns) {
+        task.enabled = false;
+        task.nextRunAt = null;
+        task.stopReason = 'max_runs';
+      }
     } catch (error) {
       record(task, 'error', explain(error));
     }
@@ -196,6 +229,16 @@ export function activate(enso) {
       let dirty = false;
       for (const task of tasks) {
         if (!task.enabled) continue;
+        if (task.expiresAt != null && now >= task.expiresAt) {
+          arm(task, now);
+          dirty = true;
+          continue;
+        }
+        if (task.maxRuns != null && (task.runCount ?? 0) >= task.maxRuns) {
+          arm(task, now);
+          dirty = true;
+          continue;
+        }
         if (task.nextRunAt == null) {
           arm(task, now);
           dirty = true;
@@ -241,6 +284,34 @@ export function activate(enso) {
     return { valid: runs.length > 0, description: describeCron(cron), runs };
   });
 
+  const parseExpiry = (args, existing, now) => {
+    const hasDays = args?.expiresInDays !== undefined && args?.expiresInDays !== '' && args?.expiresInDays !== null;
+    const hasAt = typeof args?.expiresAt === 'string' && args.expiresAt.trim() !== '';
+    if (hasDays && hasAt) throw new Error('expiresInDays 与 expiresAt 只能传一个');
+    if (hasDays) {
+      const days = Number(args.expiresInDays);
+      if (!Number.isFinite(days) || days < 0 || days > MAX_EXPIRE_DAYS)
+        throw new Error(`expiresInDays 必须在 0 到 ${MAX_EXPIRE_DAYS} 之间`);
+      return days === 0 ? null : now + Math.round(days * DAY_MS);
+    }
+    if (hasAt) {
+      const ts = Date.parse(args.expiresAt.trim());
+      if (!Number.isFinite(ts) || ts <= now) throw new Error('expiresAt 必须是未来的 ISO 8601 时间');
+      if (ts - now > MAX_EXPIRE_DAYS * DAY_MS) throw new Error(`到期时间不能超过 ${MAX_EXPIRE_DAYS} 天`);
+      return ts;
+    }
+    if (args?.expiresAt === null) return null;
+    return existing ? (existing.expiresAt ?? null) : now + DEFAULT_EXPIRE_DAYS * DAY_MS;
+  };
+
+  const parseMaxRuns = (args, existing) => {
+    if (args?.maxRuns === undefined) return existing ? (existing.maxRuns ?? null) : null;
+    if (args.maxRuns === null || args.maxRuns === '' || args.maxRuns === 0) return null;
+    const n = Number(args.maxRuns);
+    if (!Number.isInteger(n) || n < 1 || n > 10_000) throw new Error('maxRuns 必须是 1 到 10000 之间的整数');
+    return n;
+  };
+
   /** 侧栏表单与 cron_create 共用：新建或按 id 更新当前会话的任务 */
   const upsert = (args, ctx) =>
     locked(async () => {
@@ -248,18 +319,24 @@ export function activate(enso) {
       const prompt = String(args?.prompt ?? '').trim().slice(0, MAX_PROMPT);
       const action = args?.action === 'notify' ? 'notify' : 'prompt';
       const cron = parseCron(args?.schedule);
+      const now = Date.now();
       if (!name) throw new Error('请填写任务名称');
       if (!prompt) throw new Error(action === 'prompt' ? '请填写提示词' : '请填写通知内容');
-      if (!cron || nextRun(cron, Date.now()) == null) throw new Error('执行时间无效');
+      if (!cron || nextRun(cron, now) == null) throw new Error('执行时间无效');
       if (!ctx?.sessionId) throw new Error('请先打开一个会话，任务会绑定到该会话');
       const tasks = await load();
       let task = tasks.find((t) => t.id === args?.id && t.sessionId === ctx.sessionId);
+      const isNew = !task;
+      const expiresAt = parseExpiry(args, task, now);
+      const maxRuns = parseMaxRuns(args, task);
       if (!task) {
         if (tasks.length >= MAX_TASKS) throw new Error(`最多 ${MAX_TASKS} 个任务`);
         task = {
           id: randomUUID(),
-          createdAt: Date.now(),
+          createdAt: now,
           enabled: true,
+          runCount: 0,
+          stopReason: null,
           history: [],
           sessionId: ctx.sessionId,
         };
@@ -271,8 +348,13 @@ export function activate(enso) {
         action,
         schedule: cron.source,
         notify: action === 'prompt' && args?.notify === true,
+        expiresAt,
+        maxRuns,
       });
-      arm(task);
+      if (isNew && args?.fireImmediately === true) {
+        await runOne(task);
+      }
+      arm(task, Date.now());
       await save(tasks);
       return { tasks, task };
     });
@@ -293,6 +375,12 @@ export function activate(enso) {
     'toggle',
     mutate((task) => {
       task.enabled = !task.enabled;
+      if (task.enabled) {
+        const now = Date.now();
+        if (task.stopReason === 'max_runs') task.runCount = 0;
+        if (task.expiresAt != null && task.expiresAt <= now) task.expiresAt = now + DEFAULT_EXPIRE_DAYS * DAY_MS;
+        task.stopReason = null;
+      }
       arm(task);
     })
   );
@@ -316,6 +404,10 @@ export function activate(enso) {
       prompt: prompt.length > 400 ? `${prompt.slice(0, 400)}…` : prompt,
       enabled: t.enabled !== false,
       notify: !!t.notify,
+      expiresAt: t.expiresAt ?? null,
+      maxRuns: t.maxRuns ?? null,
+      runCount: t.runCount ?? 0,
+      stopReason: t.stopReason ?? null,
       nextRunAt: t.nextRunAt ?? null,
       lastRunAt: t.lastRunAt ?? null,
       lastStatus: t.lastStatus ?? null,

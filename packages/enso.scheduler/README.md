@@ -17,9 +17,17 @@
 
 和侧栏表单同一份存储、同样绑当前会话，模型可以直接建和管任务：
 
-- `cron_create`：`{ name, schedule, prompt, action?, notify?, id? }`，带 `id` 是改已有任务；返回任务、下次运行时间和总任务数。
-- `cron_list`：列出本会话所有任务（cron 描述、启用状态、上次运行与错误）。
+- `cron_create`：`{ name, schedule, prompt, action?, notify?, expiresInDays?, expiresAt?, maxRuns?, fireImmediately?, id? }`，带 `id` 是改已有任务；默认 7 天后自动停用（`expiresInDays: 0` 表示永不过期）；返回任务、下次运行时间和总任务数。
+- `cron_list`：列出本会话所有任务（cron 描述、启用状态、到期/次数、上次运行与错误）。
 - `cron_delete`：`{ id }` 删除一个任务。
+
+## `/loop` 技能
+
+插件内置 `skills/loop`（`/skill:loop [间隔] <任务>`），会按场景自动分流：
+- 固定相对间隔盯盘（如 `5m`）→ 走内核 `remind_me(every)`
+- 无间隔动态自定节奏 → 走内核 `remind_me(in)`
+- 固定日历时间（如「每天 09:00」）→ 走 `cron_create`
+- 等单个命令跑完 → 走后台任务
 
 例：`cron_create({ name: '看 PR', schedule: '*/10 * * * *', prompt: '查下 CI 和 review 评论' })`。
 

@@ -66,6 +66,9 @@
       .prompt { margin-top: 6px; font-size: 12px; color: var(--muted-foreground); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
       .meta { margin-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; }
       .meta .ui-btn--icon { color: var(--muted-foreground); }
+      .limits { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+      .limits .ui-badge { font-size: 10.5px; }
+      .row-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
       .dots { display: flex; gap: 3px; }
       .dot { width: 6px; height: 6px; border-radius: 999px; background: var(--border); }
       .dot.ok { background: var(--success); }
@@ -97,7 +100,7 @@
     <section id="hero"></section>
     <section id="editorSlot"></section>
     <ul id="list"></ul>
-    <div class="foot">仅在应用运行时生效；插件刚启用时首次触发最多延迟 1 分钟。<br />启用插件前已打开的会话收不到消息，请新建会话或重开该会话。</div>
+    <div class="foot">仅在应用运行时生效；默认 7 天后自动停用，可随时调整。<br />新版宿主自动放行回投创建任务的原会话，无需开启全局跨会话授权。</div>
     <script src="enso-ui.js"></script>
     <script>
       const $ = (sel) => document.querySelector(sel);
@@ -219,15 +222,34 @@
         return { ...base, mode: 'cron' };
       }
 
+      function expireLabel(ts) {
+        if (ts == null) return null;
+        const left = ts - Date.now();
+        if (left <= 0) return '已到期';
+        const days = Math.ceil(left / 86400000);
+        if (days > 1) return `${days} 天后过期`;
+        const hours = Math.max(1, Math.ceil(left / 3600000));
+        return `${hours} 小时后过期`;
+      }
+
       // ---- 编辑器 ----
       function openEditor(task, trigger) {
         confirmDelete = null;
+        const remainDays =
+          task == null
+            ? 7
+            : task.expiresAt == null
+              ? 0
+              : Math.max(1, Math.ceil((task.expiresAt - Date.now()) / 86400000));
         editing = {
           id: task?.id ?? null,
           name: task?.name ?? '',
           prompt: task?.prompt ?? '',
           action: task?.action ?? 'prompt',
           notify: task?.notify ?? false,
+          expiresInDays: remainDays,
+          maxRuns: task?.maxRuns ?? '',
+          fireImmediately: false,
           freq: fromCron(task?.schedule),
         };
         renderEditor(trigger);
@@ -307,6 +329,26 @@
         const textarea = bind(h('textarea', { class: 'ui-input' }), (el) => (e.prompt = el.value));
         const notifyCheck = h('label', { class: 'check' },
           h('input', { type: 'checkbox', class: 'ui-switch', checked: e.notify, onchange: (ev) => (e.notify = ev.target.checked) }), '触发时同时弹出系统通知');
+        const fireNowCheck = !e.id
+          ? h('label', { class: 'check' },
+              h('input', { type: 'checkbox', class: 'ui-switch', checked: e.fireImmediately, onchange: (ev) => (e.fireImmediately = ev.target.checked) }), '创建后立即执行首轮')
+          : null;
+        const expireSelect = h('select', { class: 'ui-input', onchange: (ev) => (e.expiresInDays = Number(ev.target.value)) },
+          ...[
+            [7, '7 天后过期（默认）'],
+            [30, '30 天后过期'],
+            [0, '永不过期'],
+            ...(![0, 7, 30].includes(e.expiresInDays) ? [[e.expiresInDays, `${e.expiresInDays} 天后过期`]] : []),
+          ].map(([v, label]) => h('option', { value: v, selected: e.expiresInDays === v }, label)));
+        const maxRunsInput = h('input', {
+          class: 'ui-input ui-mono',
+          type: 'number',
+          min: 1,
+          max: 10000,
+          placeholder: '不限',
+          value: e.maxRuns === '' ? '' : e.maxRuns,
+          oninput: (ev) => (e.maxRuns = ev.target.value === '' ? '' : Math.max(1, Math.floor(Number(ev.target.value) || 1))),
+        });
         const syncAction = () => {
           promptLabel.textContent = e.action === 'prompt' ? '提示词' : '通知内容';
           textarea.placeholder = e.action === 'prompt' ? '到点后发送给 agent 的内容，例如：总结今天的 git 提交并列出待办' : '通知正文';
@@ -328,7 +370,11 @@
           h('label', { class: 'field' }, promptLabel, textarea),
           h('div', { class: 'field' }, h('span', { class: 'ui-label' }, '执行时间'), freqSeg, freqSlot),
           h('div', { id: 'preview', class: 'preview' }, skeleton()),
+          h('div', { class: 'row-grid' },
+            h('label', { class: 'field' }, h('span', { class: 'ui-label' }, '自动过期'), expireSelect),
+            h('label', { class: 'field' }, h('span', { class: 'ui-label' }, '最多运行次数'), maxRunsInput)),
           notifyCheck,
+          fireNowCheck,
           !state.sessionId && h('div', { class: 'warn' }, '请先打开一个会话，任务会绑定到该会话'),
           h('div', { class: 'actions' },
             h('button', { type: 'button', class: 'ui-btn ui-btn--outline', onclick: () => closeEditor() }, '取消'),
@@ -347,6 +393,9 @@
         const res = await call('save', {
           id: e.id, name: e.name, prompt: e.prompt, action: e.action,
           notify: e.notify, schedule: toCron(e.freq),
+          expiresInDays: e.expiresInDays,
+          maxRuns: e.maxRuns === '' ? null : Number(e.maxRuns),
+          fireImmediately: !e.id && e.fireImmediately,
         });
         if (!res) return;
         await closeEditor('confirm');
@@ -441,7 +490,16 @@
             big.classList.toggle('due', left <= 0);
             fill.style.width = `${progressOf(t, now) * 100}%`;
           });
-        } else big.textContent = '已暂停';
+        } else {
+          big.textContent =
+            t.stopReason === 'expired' ? '已到期' : t.stopReason === 'max_runs' ? '已达次数上限' : '已暂停';
+        }
+
+        const exp = expireLabel(t.expiresAt);
+        const badges = [
+          t.maxRuns != null && h('span', { class: 'ui-badge ui-mono' }, `第 ${t.runCount ?? 0} / ${t.maxRuns} 次`),
+          exp && h('span', { class: 'ui-badge ui-mono' }, exp),
+        ].filter(Boolean);
 
         const history = [...(t.history ?? [])].reverse();
         return h('li', { class: `task ${t.enabled ? '' : 'off'}`, 'data-fill': true, 'data-id': t.id },
@@ -451,6 +509,7 @@
             h('input', { type: 'checkbox', class: 'ui-switch', checked: t.enabled, 'aria-label': t.enabled ? '暂停' : '启用', 'data-tip': t.enabled ? '暂停' : '启用', onchange: async () => apply(await call('toggle', { id: t.id })) })),
           h('div', { class: 'countdown' }, big, at),
           t.enabled && t.nextRunAt && h('div', { class: 'progress' }, fill),
+          badges.length ? h('div', { class: 'limits' }, badges) : null,
           h('div', { class: 'prompt' }, t.prompt),
           t.lastStatus === 'error' && t.lastError && h('div', { class: 'err' }, `上次失败：${t.lastError}`),
           h('div', { class: 'meta' },
