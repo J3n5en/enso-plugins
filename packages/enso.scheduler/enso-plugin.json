@@ -15,7 +15,7 @@
     "agentTools": [
       {
         "name": "cron_create",
-        "description": "Create or update a recurring calendar cron task of this session: at the cron time the host injects the prompt into this session (optionally also shows a system notification). Same storage as the Scheduler sidebar, at most 50 tasks. Cron is 5 fields (minute hour day month weekday, local time). Defaults to auto-expiring after 7 days unless expiresInDays=0 or expiresAt is set. Returns the task with its next run time.",
+        "description": "Create or update a recurring calendar cron task of this session: at the cron time the host injects the prompt into this session (optionally also shows a system notification). Same storage as the Scheduler sidebar, at most 50 tasks. Cron is 5 fields (minute hour day month weekday, local time). New tasks auto-expire after 7 days unless expiresInDays=0 or expiresAt is set; the first run must fall before the expiry. Updating a task that stopped on its expiry or run limit re-enables it when the new limits allow. Returns the task with its next run time.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -36,15 +36,15 @@
             "notify": { "type": "boolean", "description": "Also show a system notification when action=prompt" },
             "expiresInDays": {
               "type": "number",
-              "description": "Auto-expire after this many days (default 7; pass 0 for never expire; max 365)"
+              "description": "Auto-expire after this many days (new tasks default 7; omitted on update keeps the current expiry; 0 = never expire; max 365)"
             },
             "expiresAt": {
               "type": "string",
-              "description": "ISO 8601 expiry timestamp (alternative to expiresInDays)"
+              "description": "ISO 8601 expiry time, alternative to expiresInDays; without a UTC offset it is local time, a bare date means local midnight"
             },
             "maxRuns": {
               "type": "number",
-              "description": "Maximum number of executions before auto-pausing (omit or 0 for unlimited)"
+              "description": "Maximum number of successful runs before auto-pausing (0 = unlimited; omitted keeps the current value on update, unlimited for new tasks)"
             },
             "fireImmediately": {
               "type": "boolean",

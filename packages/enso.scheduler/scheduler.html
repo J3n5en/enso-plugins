@@ -100,7 +100,7 @@
     <section id="hero"></section>
     <section id="editorSlot"></section>
     <ul id="list"></ul>
-    <div class="foot">仅在应用运行时生效；默认 7 天后自动停用，可随时调整。<br />新版宿主自动放行回投创建任务的原会话，无需开启全局跨会话授权。</div>
+    <div class="foot">仅在应用运行时生效；新建任务默认 7 天后自动停用，可随时调整。<br />到点发回本会话需要 EnsoCode 支持同会话回投；旧版本请到 设置 → 插件 → Scheduler 打开“允许向任意运行中的会话发送消息”。</div>
     <script src="enso-ui.js"></script>
     <script>
       const $ = (sel) => document.querySelector(sel);
@@ -235,19 +235,15 @@
       // ---- 编辑器 ----
       function openEditor(task, trigger) {
         confirmDelete = null;
-        const remainDays =
-          task == null
-            ? 7
-            : task.expiresAt == null
-              ? 0
-              : Math.max(1, Math.ceil((task.expiresAt - Date.now()) / 86400000));
         editing = {
           id: task?.id ?? null,
           name: task?.name ?? '',
           prompt: task?.prompt ?? '',
           action: task?.action ?? 'prompt',
           notify: task?.notify ?? false,
-          expiresInDays: remainDays,
+          // 已有任务默认不动到期时间，只在用户改了下拉框时才提交
+          expiresInDays: task ? 'keep' : 7,
+          keepLabel: task ? `保持不变（${expireLabel(task.expiresAt) ?? '永不过期'}）` : '',
           maxRuns: task?.maxRuns ?? '',
           fireImmediately: false,
           freq: fromCron(task?.schedule),
@@ -333,12 +329,12 @@
           ? h('label', { class: 'check' },
               h('input', { type: 'checkbox', class: 'ui-switch', checked: e.fireImmediately, onchange: (ev) => (e.fireImmediately = ev.target.checked) }), '创建后立即执行首轮')
           : null;
-        const expireSelect = h('select', { class: 'ui-input', onchange: (ev) => (e.expiresInDays = Number(ev.target.value)) },
+        const expireSelect = h('select', { class: 'ui-input', onchange: (ev) => (e.expiresInDays = ev.target.value === 'keep' ? 'keep' : Number(ev.target.value)) },
           ...[
+            ...(e.id ? [['keep', e.keepLabel]] : []),
             [7, '7 天后过期（默认）'],
             [30, '30 天后过期'],
             [0, '永不过期'],
-            ...(![0, 7, 30].includes(e.expiresInDays) ? [[e.expiresInDays, `${e.expiresInDays} 天后过期`]] : []),
           ].map(([v, label]) => h('option', { value: v, selected: e.expiresInDays === v }, label)));
         const maxRunsInput = h('input', {
           class: 'ui-input ui-mono',
@@ -393,7 +389,7 @@
         const res = await call('save', {
           id: e.id, name: e.name, prompt: e.prompt, action: e.action,
           notify: e.notify, schedule: toCron(e.freq),
-          expiresInDays: e.expiresInDays,
+          ...(e.expiresInDays === 'keep' ? {} : { expiresInDays: e.expiresInDays }),
           maxRuns: e.maxRuns === '' ? null : Number(e.maxRuns),
           fireImmediately: !e.id && e.fireImmediately,
         });
