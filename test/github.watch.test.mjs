@@ -671,6 +671,25 @@ test('队列满时提示被挤掉不记进度，腾出位置后补发', async ()
   assert.equal(texts.filter((t) => /需要处理（鉴权）/.test(t)).length, 1);
 });
 
+test('队列满期间反复失败：等着补发的提示不算进「另有 N 条」', async () => {
+  const s = setup();
+  await s.w.watch('s1', { repos: ['o/r'], events: ['pr_opened'] });
+  s.env.injectError = new Error('busy');
+  s.env.clock += 10_000;
+  for (let n = 1; n <= 200; n++) s.openPR(n);
+  await s.round();
+  s.env.fail = () => new Error('fetch failed');
+  await failFor(s, 8);
+  assert.equal((await s.w.status('s1')).pending, 200, 'status 的 pending 也不虚增');
+  s.env.injectError = null;
+  await failFor(s, 1);
+  assert.match(s.texts()[0], /共 1 条；/, '积压合成一条摘要，没有凭空多出的条数');
+  assert.match(s.texts()[0], /积压 200 条/);
+  assert.doesNotMatch(s.texts()[0], /未列出/);
+  await failFor(s, 1);
+  assert.equal(s.texts().filter((t) => /轮询暂时失败/.test(t)).length, 1, '腾出位置后补发一次');
+});
+
 test('PERMISSION_DENIED 只通知一次，队列保留，授权后补投', async () => {
   const s = setup();
   await s.w.watch('s1', { repos: ['o/r'], events: ['pr_opened'] });
