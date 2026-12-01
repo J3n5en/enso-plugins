@@ -47,6 +47,8 @@ async function setup({ injectError, sessions, dataDir, configSet, answerAsk, foc
         const ok = (result) => ({ status: 200, body: JSON.stringify({ ok: true, result }) });
         if (method === 'getMe') return ok({ id: 99, username: 'enso_bot', can_read_all_group_messages: true });
         if (method === 'getUpdates') return ok(updates.splice(0));
+        if (method === 'getFile' && String(body.file_id).startsWith('GONE'))
+          return { status: 400, body: JSON.stringify({ ok: false, description: 'Bad Request: file is too big' }) };
         if (method === 'getFile') return ok({ file_path: `photos/${body.file_id}.jpg` });
         if (method === 'getChatAdministrators' && chatAdmins) {
           const res = chatAdmins(body.chat_id);
@@ -1924,4 +1926,61 @@ test('攒批窗口里夹着表情包：文字照常合并投递，表情包不�
   const texts = t.injected.filter((x) => x.text).map((x) => x.text);
   assert.equal(texts.length, 1, '合并成一次注入');
   assert.match(texts[0], /先看日志[\s\S]*再跑测试/);
+});
+
+// ---------- 回复/引用的上下文 ----------
+
+const SHOT = (fileId) => ({
+  message_id: 3,
+  chat: { id: 42, type: 'private' },
+  from: { id: 8, first_name: 'Bob' },
+  photo: [{ file_id: fileId, file_size: 100 }],
+  caption: '报错截图',
+});
+
+test('回复图片：原图下载后随注入附上；有待答提问时不被当作答案，回复卡片仍照常作答', async () => {
+  const t = await setup();
+  await t.pair();
+  await runPoll(t);
+  await t.handlers.events.ask_request({ sessionId: 's1', requestId: 'req-q', question: '随便说点啥？' });
+  const card = t.of('sendMessage').at(-1);
+  t.message('这个报错怎么修', { reply_to_message: SHOT('Q1') });
+  await runPoll(t);
+  assert.equal(t.askAnswers.length, 0);
+  const got = t.injected.at(-1);
+  assert.match(got.text, /<telegram-quote>\n\[图片，见附图\] 报错截图\n<\/telegram-quote>\n\n\[Telegram 管理员 al 的消息/);
+  assert.match(got.text, /这个报错怎么修$/);
+  assert.deepEqual(got.images, [{ data: 'iVBORw0K', mimeType: 'image/jpeg' }]);
+  assert.deepEqual(t.of('getFile').map((c) => c.body.file_id), ['Q1']);
+  await finish(t);
+  t.message('就这样吧', { reply_to_message: { message_id: card.resultMessageId, chat: { id: 42, type: 'private' }, from: { id: 99, is_bot: true }, text: '❓ 随便说点啥？' } });
+  await runPoll(t);
+  assert.deepEqual(t.askAnswers.map((a) => a.answer), ['就这样吧']);
+});
+
+test('自己发图并回复别人的图片：两张都附上，本条消息自己的图在前', async () => {
+  const t = await setup();
+  await t.pair();
+  await runPoll(t);
+  t.message(undefined, { photo: [{ file_id: 'O1', file_size: 100 }], caption: '对比一下', reply_to_message: SHOT('Q2') });
+  await runPoll(t);
+  const got = t.injected.at(-1);
+  assert.equal(got.images.length, 2);
+  assert.deepEqual(t.of('getFile').map((c) => c.body.file_id), ['O1', 'Q2']);
+  assert.match(got.text, /\[图片，见附图\] 报错截图/);
+  assert.match(got.text, /对比一下$/);
+});
+
+test('被回复的图片下载失败：本条消息照常投递，只保留类型标签', async () => {
+  const t = await setup();
+  await t.pair();
+  await runPoll(t);
+  t.message('这是啥', { reply_to_message: SHOT('GONE1') });
+  await runPoll(t);
+  const got = t.injected.at(-1);
+  assert.ok(got, '本条消息照常注入');
+  assert.equal(got.images, undefined);
+  assert.match(got.text, /<telegram-quote>\n\[图片\] 报错截图\n<\/telegram-quote>/);
+  assert.match(got.text, /这是啥$/);
+  assert.ok(!t.of('sendMessage').some((c) => /图片没收到/.test(c.body.text ?? '')));
 });
