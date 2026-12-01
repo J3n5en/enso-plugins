@@ -418,11 +418,30 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
         return dropQueued();
       }
     }
+    // 被回复消息里的原图跟在本条自己的图后面；取不到只留类型标签，不影响本条投递
+    const quotes = await Promise.all(
+      (action.quotes ?? []).map(async (q) => {
+        if (!q.image) return { quote: q };
+        try {
+          return { quote: q, image: await downloadImage(q.image) };
+        } catch {
+          const { image, ...rest } = q;
+          return { quote: rest };
+        }
+      })
+    );
+    const quotedImages = quotes.flatMap((q) => (q.image ? [q.image] : []));
+    if (quotedImages.length) attached = [...(attached ?? []), ...quotedImages];
     // 管理员：trusted 且不带 sender（带 sender 的注入宿主一律按外部数据包裹）；普通用户：不可信 + sender
     const injectOnce = (imgs, asTrusted) =>
       enso.session.inject({
         sessionId: action.sessionId,
-        text: inboundText({ ...action, admin: trusted, text: action.text + (action.note ? `\n\n（${action.note}）` : '') }),
+        text: inboundText({
+          ...action,
+          quotes: quotes.map((q) => q.quote),
+          admin: trusted,
+          text: action.text + (action.note ? `\n\n（${action.note}）` : ''),
+        }),
         ...(imgs?.length ? { images: imgs } : {}),
         deliverAs: retry ? 'followUp' : action.deliverAs,
         triggerTurn: true,
@@ -457,7 +476,7 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
         ).catch(() => {});
       }
     };
-    const done = () => imageRefs.forEach(dropImage);
+    const done = () => [...imageRefs, ...(action.quotes ?? []).flatMap((q) => (q.image ? [q.image] : []))].forEach(dropImage);
     // 占位与最终回复引用触发这轮的消息（攒批合并时是最后一条）；路由关了引用就都不引
     const source = quotesSource(latest, action.key) ? action.messageId : undefined;
     const steer = !retry && action.deliverAs === 'steer';
