@@ -1,0 +1,122 @@
+{
+  "schemaVersion": 1,
+  "id": "enso.fileguard",
+  "name": "C盘防垃圾",
+  "version": "1.0.0",
+  "icon": "icon.svg",
+  "description": "拦住模型把测试、日志、缓存、临时文件写到系统盘、桌面、下载：越界写入直接拒绝，垃圾只待在当前项目的 Temp。",
+  "main": "main.mjs",
+  "engines": { "enso": ">=0.3.0" },
+  "permissions": ["agent.tool", "agent.intercept"],
+  "contributes": {
+    "agentTools": [
+      {
+        "name": "project_root",
+        "description": "解析当前打开的 EnsoCode 项目根与推荐的 Temp 布局。未打开项目且未传 root 时返回 ok=false。",
+        "readOnly": true,
+        "timeoutMs": 20000,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "root": {
+              "type": "string",
+              "description": "可选的项目根覆盖；只在用户明确选择时使用，工具无法核实该选择。"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "check_path",
+        "description": "判断一次写入的路径是否允许。看 allowed，不要看 ok：ok=true 只表示分类成功。相对路径相对项目根解析。allowed=false 时必须改到项目的 Temp。",
+        "readOnly": true,
+        "timeoutMs": 20000,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": { "type": "string", "description": "将要写入的路径" },
+            "root": {
+              "type": "string",
+              "description": "可选的项目根覆盖；只在用户明确选择时使用。"
+            },
+            "explicit": {
+              "type": "boolean",
+              "description": "仅当本轮用户明确点名了这个绝对路径时置 true；桌面、下载、文档、系统临时目录仍然禁止。"
+            }
+          },
+          "required": ["path"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "temp_env",
+        "description": "返回把 TMP/TEMP 与各类工具缓存关进项目 Temp 的环境变量赋值脚本（powershell / cmd / bash / json）。",
+        "readOnly": true,
+        "timeoutMs": 20000,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "root": {
+              "type": "string",
+              "description": "可选的项目根覆盖；只在用户明确选择时使用。"
+            },
+            "shell": {
+              "type": "string",
+              "enum": ["powershell", "cmd", "bash", "json"],
+              "description": "脚本方言，缺省 Windows 用 powershell，其他系统用 bash。"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "tmp_layout",
+        "description": "返回推荐的 <project>/Temp/{tests,scripts,cache,out} 布局，不创建任何文件。",
+        "readOnly": true,
+        "timeoutMs": 20000,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "root": {
+              "type": "string",
+              "description": "可选的项目根覆盖；只在用户明确选择时使用。"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    ],
+    "skills": ["skills/fileguard"],
+    "events": [
+      { "event": "before_agent_start", "mode": "intercept" },
+      {
+        "event": "tool_call",
+        "mode": "intercept",
+        "tools": ["write", "edit", "apply_patch", "bash", "powershell"]
+      }
+    ],
+    "configuration": [
+      {
+        "key": "enforce",
+        "type": "boolean",
+        "title": "拦截越界写入",
+        "description": "关掉后只注入规则、不再拒绝写入（默认开启）。",
+        "default": true
+      },
+      {
+        "key": "guardShell",
+        "type": "boolean",
+        "title": "拦 shell 重定向",
+        "description": "bash / powershell 命令里明显把输出写进桌面、下载、系统临时目录时也拒绝（默认开启）。",
+        "default": true
+      },
+      {
+        "key": "extraAllowed",
+        "type": "string",
+        "multiline": true,
+        "title": "额外放行的根目录",
+        "description": "每行一个（或用分号 ; 分隔）绝对路径，写进去的路径视为允许。别把桌面、下载或系统临时目录写在这里。"
+      }
+    ]
+  }
+}

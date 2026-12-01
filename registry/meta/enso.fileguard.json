@@ -1,0 +1,6 @@
+{
+  "tier": "community",
+  "category": "agent",
+  "tags": ["fileguard", "guard", "temp", "safety", "防垃圾"],
+  "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.fileguard.svg"
+}

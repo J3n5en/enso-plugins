@@ -1,0 +1,271 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  classify,
+  resolveToolRoot,
+  sessionTempRoot,
+  validateProjectRoot,
+} from '../packages/enso.fileguard/lib/guard.mjs';
+import {
+  activate,
+  deactivate,
+  fileToolTargets,
+  mentionedByUser,
+  onToolCall,
+  rememberPrompt,
+  shellTargets,
+  toolCheckPath,
+  toolProjectRoot,
+  toolTempEnv,
+  toolTmpLayout,
+} from '../packages/enso.fileguard/main.mjs';
+
+async function withTempWorkspace(fn) {
+  const base = await fs.mkdtemp(path.join(os.homedir(), '.enso-fileguard-test-'));
+  try {
+    return await fn(base);
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+}
+
+test('activate 只订阅清单声明的事件，并在注册失败时正确回滚', async () => {
+  const manifest = JSON.parse(
+    await fs.readFile(new URL('../packages/enso.fileguard/enso-plugin.json', import.meta.url), 'utf8')
+  );
+  const declaredEvents = manifest.contributes.events.map((e) => e.event).sort();
+
+  const subscribed = [];
+  const registered = [];
+  const disposed = [];
+  const mockEnso = {
+    config: { get: async () => ({ enforce: true, guardShell: true }) },
+    tools: {
+      register: async (name) => {
+        registered.push(name);
+        return () => disposed.push(`tool:${name}`);
+      },
+    },
+    events: {
+      on: (name) => {
+        subscribed.push(name);
+        return () => disposed.push(`event:${name}`);
+      },
+    },
+  };
+
+  await activate(mockEnso);
+  assert.deepEqual([...subscribed].sort(), declaredEvents);
+  assert.deepEqual(registered.sort(), ['check_path', 'project_root', 'temp_env', 'tmp_layout']);
+  deactivate();
+  assert.equal(disposed.length, 6);
+
+  // 中途失败应回滚之前已注册的工具
+  const rolledBack = [];
+  let count = 0;
+  const failingEnso = {
+    config: { get: async () => ({}) },
+    tools: {
+      register: async (name) => {
+        count++;
+        if (count === 3) throw new Error('boom');
+        return () => rolledBack.push(name);
+      },
+    },
+    events: { on: () => () => {} },
+  };
+  await assert.rejects(() => activate(failingEnso), /boom/);
+  assert.deepEqual(rolledBack, ['check_path', 'project_root']);
+  deactivate();
+});
+
+test('符号链接场景：合法软链项目与 sessionTemp 放行，指向垃圾目录的软链拦截', async () => {
+  await withTempWorkspace(async (base) => {
+    const realProject = path.join(base, 'real-project');
+    const linkProject = path.join(base, 'link-project');
+    await fs.mkdir(path.join(realProject, 'src'), { recursive: true });
+    await fs.symlink(realProject, linkProject);
+
+    // 经由 symlink 打开的项目根应合法，写入项目内文件应放行
+    const rootRes = validateProjectRoot(linkProject);
+    assert.equal(rootRes.ok, true, rootRes.error);
+    const inProj = classify(path.join(linkProject, 'src', 'index.js'), linkProject);
+    assert.equal(inProj.allowed, true, inProj.reasons.join('; '));
+
+    // 项目内软链指向桌面（垃圾目录）仍必须拦截
+    const desktop = path.join(os.homedir(), 'Desktop');
+    const evilLink = path.join(realProject, 'escape-link');
+    await fs.symlink(desktop, evilLink);
+    const escaped = classify(path.join(realProject, 'escape-link', 'junk.txt'), realProject);
+    assert.equal(escaped.allowed, false);
+
+    // 宿主 sessionTemp（macOS 下经 /var -> /private/var 软链）应放行
+    const sessionFile = path.join(sessionTempRoot(), 'sess-1', 'out.txt');
+    const sessRes = classify(sessionFile, realProject);
+    assert.equal(sessRes.allowed, true, sessRes.reasons.join('; '));
+  });
+});
+
+test('classify 传入 <project>/Temp 作为根时自动回退到所属项目根', async () => {
+  await withTempWorkspace(async (base) => {
+    const project = path.join(base, 'demo-app');
+    const tempSub = path.join(project, 'Temp', 'scripts');
+    await fs.mkdir(tempSub, { recursive: true });
+
+    const res = classify(path.join(project, 'src', 'main.js'), tempSub);
+    assert.equal(res.allowed, true, res.reasons.join('; '));
+    assert.equal(res.projectRoot, project);
+  });
+});
+
+test('未打开项目时：相对路径与非垃圾绝对路径放行，桌面与系统临时目录拦截', async () => {
+  await withTempWorkspace(async (base) => {
+    const normalAbs = path.join(base, 'notes.txt');
+    const normalRes = classify(normalAbs, null);
+    assert.equal(normalRes.allowed, true, normalRes.reasons.join('; '));
+
+    const relRes = classify('foo/bar.txt', null);
+    assert.equal(relRes.allowed, true);
+
+    const desktopRes = classify(path.join(os.homedir(), 'Desktop', 'junk.txt'), null);
+    assert.equal(desktopRes.allowed, false);
+
+    const tmpRes = classify(path.join(os.tmpdir(), 'junk.txt'), null);
+    assert.equal(tmpRes.allowed, false);
+  });
+});
+
+test('shellTargets 准确提取写入目标且不误杀只读/包管理命令，支持环境变量展开', () => {
+  const prevTmp = process.env.TMPDIR;
+  process.env.TMPDIR = '/tmp';
+  try {
+    // 应该提取
+    assert.deepEqual(shellTargets('echo hi > /tmp/a.txt'), ['/tmp/a.txt']);
+    assert.deepEqual(shellTargets('echo hi >> $TMPDIR/a.txt'), ['$TMPDIR/a.txt']);
+    assert.deepEqual(shellTargets('cat a | tee -a /tmp/out.log'), ['/tmp/out.log']);
+    assert.deepEqual(shellTargets('curl -sL https://example.com -o /tmp/a.bin'), ['/tmp/a.bin']);
+    assert.deepEqual(shellTargets('curl -sL https://example.com --output=/tmp/b.bin'), ['/tmp/b.bin']);
+    assert.deepEqual(shellTargets('wget -O /tmp/c.bin https://example.com'), ['/tmp/c.bin']);
+    assert.deepEqual(shellTargets('cp a.txt ~/Desktop/a.txt'), ['~/Desktop/a.txt']);
+    assert.deepEqual(shellTargets('cp -t ~/Desktop a.txt b.txt'), ['~/Desktop']);
+    assert.deepEqual(shellTargets('FOO=1 sudo install -m 755 bin/a /usr/local/bin/a'), ['/usr/local/bin/a']);
+    assert.deepEqual(shellTargets('Out-File -Encoding utf8 -FilePath /tmp/ps.txt'), ['/tmp/ps.txt']);
+
+    // 不应误杀
+    assert.deepEqual(shellTargets('echo "a > /tmp/b"'), []);
+    assert.deepEqual(shellTargets("echo 'a > /tmp/b'"), []);
+    assert.deepEqual(shellTargets('grep -rn "copy" /tmp/test.log'), []);
+    assert.deepEqual(shellTargets('rg "install" ~/Downloads/a.txt'), []);
+    assert.deepEqual(shellTargets('git commit -m "move /tmp/foo"'), []);
+    assert.deepEqual(shellTargets('pip install /tmp/pkg.whl'), []);
+    assert.deepEqual(shellTargets('pip install -r /tmp/requirements.txt'), []);
+    assert.deepEqual(shellTargets('npm install ../other-pkg'), []);
+    assert.deepEqual(shellTargets('curl -sL -O https://example.com/a.zip'), []);
+    assert.deepEqual(shellTargets('ls /tmp 2>&1 >/dev/null'), []);
+  } finally {
+    if (prevTmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = prevTmp;
+  }
+});
+
+test('mentionedByUser 防止前缀碰撞与根路径绕过，并支持 ~ 双向匹配', () => {
+  const ctx = { sessionId: 'sess-mention' };
+  rememberPrompt(ctx, '把报告写到 ~/custom-out/report.md，不要动 /data/app-v2 和 D:\\proj');
+
+  // ~ 展开后双向匹配
+  assert.equal(mentionedByUser(ctx, path.join(os.homedir(), 'custom-out', 'report.md')), true);
+  assert.equal(mentionedByUser(ctx, path.join(os.homedir(), 'custom-out', 'other.md')), true);
+
+  // 不允许主目录本身被当成已点名父目录
+  assert.equal(mentionedByUser(ctx, path.join(os.homedir(), 'unrelated.txt')), false);
+
+  // 防止前缀碰撞（/data/app-v2 不得匹配 /data/app/x.txt）
+  assert.equal(mentionedByUser(ctx, '/data/app/x.txt'), false);
+  assert.equal(mentionedByUser(ctx, '/data/app-v2/x.txt'), true);
+
+  // 防止 Windows 盘符根绕过（提到 D:\proj 不得放行 D:\evil.txt）
+  assert.equal(mentionedByUser(ctx, 'D:\\evil.txt'), false);
+});
+
+test('fileToolTargets 与 onToolCall 端到端拦截、配置开关及四个工具', async () => {
+  await withTempWorkspace(async (base) => {
+    const project = path.join(base, 'proj');
+    const extraDir = path.join(base, 'allowed-out');
+    await fs.mkdir(project, { recursive: true });
+    await fs.mkdir(extraDir, { recursive: true });
+
+    let cfg = { enforce: true, guardShell: true, extraAllowed: extraDir };
+    const handlers = {};
+    const mockEnso = {
+      config: { get: async () => cfg },
+      tools: { register: async () => () => {} },
+      events: {
+        on: (name, fn) => {
+          handlers[name] = fn;
+          return () => {};
+        },
+      },
+    };
+    await activate(mockEnso);
+    try {
+      const ctx = { sessionId: 's1', projectRoot: project };
+
+      // apply_patch 目标抽取
+      const patch = '*** Begin Patch\n*** Add File: /tmp/evil.txt\n+hi\n*** End Patch';
+      assert.deepEqual(fileToolTargets('apply_patch', { input: patch }), ['/tmp/evil.txt']);
+
+      // 拦截桌面写入
+      const blocked = await onToolCall(
+        { toolName: 'write', input: { path: path.join(os.homedir(), 'Desktop', 'x.txt') } },
+        ctx
+      );
+      assert.equal(blocked?.block, true);
+
+      // 放行项目 Temp 写入
+      const allowedTmp = await onToolCall(
+        { toolName: 'write', input: { path: path.join(project, 'Temp', 'out', 'x.txt') } },
+        ctx
+      );
+      assert.equal(allowedTmp, undefined);
+
+      // 放行 extraAllowed 目录
+      const allowedExtra = await onToolCall(
+        { toolName: 'write', input: { path: path.join(extraDir, 'ok.txt') } },
+        ctx
+      );
+      assert.equal(allowedExtra, undefined);
+
+      // shell 重定向拦截
+      const blockedShell = await onToolCall(
+        { toolName: 'bash', input: { command: `echo hi > ${path.join(os.homedir(), 'Desktop', 'a.txt')}` } },
+        ctx
+      );
+      assert.equal(blockedShell?.block, true);
+
+      // 四个只读工具
+      const pr = await toolProjectRoot({}, ctx);
+      assert.equal(pr.details.ok, true);
+      assert.equal(pr.details.projectRoot, project);
+
+      const chk = await toolCheckPath({ path: path.join(os.homedir(), 'Desktop', 'x.txt') }, ctx);
+      assert.equal(chk.details.ok, true);
+      assert.equal(chk.details.allowed, false);
+
+      const envRes = await toolTempEnv({ shell: 'bash' }, ctx);
+      assert.equal(envRes.details.ok, true);
+      assert.match(envRes.details.script, /export TMP=/);
+
+      const layoutRes = await toolTmpLayout({}, ctx);
+      assert.equal(layoutRes.details.ok, true);
+      assert.equal(layoutRes.details.layout.tmp, path.join(project, 'Temp'));
+
+      // 未传 workspace 时返回 ok=false
+      assert.equal(resolveToolRoot({}).ok, false);
+    } finally {
+      deactivate();
+    }
+  });
+});
