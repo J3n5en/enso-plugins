@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-01T09:36:13.219Z",
-  "sequence": 160,
+  "generatedAt": "2026-12-01T10:49:50.998Z",
+  "sequence": 161,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -149,11 +149,11 @@
         }
       ],
       "readme": {
-        "path": "packages/dev.blacksuns.modeleval/0.1.0.readme.md",
-        "sha256": "c512aabc6e291c36ab2f0cb489231bb5c1640063bdb6b49af8740389ba96cfe9",
-        "size": 2538
+        "path": "packages/dev.blacksuns.modeleval/0.2.0.readme.md",
+        "sha256": "17665a3c24e82d8943f0fd15881a9331cc3f176ecc3437538b9b236958a714bc",
+        "size": 2559
       },
-      "latest": "0.1.0",
+      "latest": "0.2.0",
       "versions": [
         {
           "version": "0.1.0",
@@ -168,6 +168,20 @@
           "sha256": "814df5472a468a038d5395392e3a59f7cbca6462571348870a2415a21ceca3d9",
           "size": 6701381,
           "publishedAt": "2026-12-01T09:36:13.219Z"
+        },
+        {
+          "version": "0.2.0",
+          "engines": {
+            "enso": ">=0.3.6"
+          },
+          "permissions": [
+            "ui.view",
+            "process.background"
+          ],
+          "path": "packages/dev.blacksuns.modeleval/0.2.0.zip",
+          "sha256": "1c7717eefc475cad2c67f17f021819a0b6742d1bab75a5ff04f6531130964876",
+          "size": 6707767,
+          "publishedAt": "2026-12-01T10:49:50.998Z"
         }
       ]
     },
