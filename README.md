@@ -32,7 +32,7 @@ EnsoCode 官方插件市场的源仓库 · [浏览插件](https://enso-plugins.j
 | --- | --- | --- | --- | --- |
 | 爱丽丝的茶会 | `aierlanta.alicetheme` | 0.3.4 | 社区 | 爱丽丝的茶会主题：蓝白格纹配蕾丝，Alice 趴在输入框上，侧栏、待办和代码块各有茶会小摆件，随会话状态换表情。另有奶油黄配色的「爱丽丝的茶会 · 蜂蜜」，和带花园壁纸的「爱丽丝的茶会 · 花园」（深浅色和运行中、等待、出错各一张）。作者 Alice Aierlanta。 |
 | [Box Radio](https://github.com/boxpiggy/box-radio) | `box.radio` | 0.3.3 | 社区 | 在侧栏里浏览、搜索、收藏并收听互联网电台（Radio Browser，HTTP MP3/AAC）。 |
-| [模型降智测试](https://github.com/BlackSuns/enso-model-eval) | `dev.blacksuns.modeleval` | 0.1.0 | 社区 · [`BlackSuns/enso-model-eval`](https://github.com/BlackSuns/enso-model-eval) | 用糖果题、模型指纹与画鹈鹕测试 EnsoCode 里配置的模型是否降智。方法复刻自 haowang02/cpa-plugin-codex-candy-eval（MIT）。 |
+| [模型降智测试](https://github.com/BlackSuns/enso-model-eval) | `dev.blacksuns.modeleval` | 0.2.0 | 社区 · [`BlackSuns/enso-model-eval`](https://github.com/BlackSuns/enso-model-eval) | 用糖果题、模型指纹与画鹈鹕测试 EnsoCode 里配置的模型是否降智。方法复刻自 haowang02/cpa-plugin-codex-candy-eval（MIT）。 |
 | [BCE Prompt Enhance](https://github.com/linqiu919/dsh-bce) | `dsh.bce` | 0.1.6 | 社区 · [`linqiu919/dsh-bce`](https://github.com/linqiu919/dsh-bce) | Better Context Engine 提示词增强：增量索引项目，精准补全代码上下文，让提问更清楚、回答更准确。 |
 | [Agent Inbox](https://github.com/J3n5en/enso-plugins/tree/main/packages/enso.agentinbox) | `enso.agentinbox` | 0.1.2 | 官方 | 跨项目收件箱：把各会话里等你审批的工具调用、等你回答的提问，以及失败的主会话收成按项目分组的列表，带未读数，点击切回当前项目的会话。 |
 | Beads | `enso.beads` | 0.1.0 | 官方 | 在侧栏查看当前项目的 Beads 任务：就绪、进行中、阻塞和已关闭，支持表格、依赖、评论、认领、关闭，以及把任务交给新会话。数据来自本地 bd 或 .beads，不需要云服务。 |

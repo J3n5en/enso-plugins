@@ -46,17 +46,22 @@ jobs:
             const body = `${marker}\n\n${fs.readFileSync('permission-summary.md', 'utf8')}`;
             const { owner, repo } = context.repo;
             const issue_number = context.issue.number;
-            const { data: comments } = await github.rest.issues.listComments({
-              owner,
-              repo,
-              issue_number,
-              per_page: 100,
-            });
-            const existing = comments.find((comment) => comment.body?.startsWith(marker));
-            if (existing) {
-              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
-            } else {
-              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            // fork PR 的 GITHUB_TOKEN 只读，评论可能 403；与 push 写回一样容忍，摘要仍留在日志。
+            try {
+              const { data: comments } = await github.rest.issues.listComments({
+                owner,
+                repo,
+                issue_number,
+                per_page: 100,
+              });
+              const existing = comments.find((comment) => comment.body?.startsWith(marker));
+              if (existing) {
+                await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+              } else {
+                await github.rest.issues.createComment({ owner, repo, issue_number, body });
+              }
+            } catch (err) {
+              core.warning(`无法发布权限摘要评论（fork PR 令牌只读）：${err.message}`);
             }
       - name: Fail when invalid
         if: steps.validate.outcome == 'failure'
