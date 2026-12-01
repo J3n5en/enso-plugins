@@ -1,0 +1,72 @@
+# C盘防垃圾
+
+拦住模型把测试、日志、缓存、临时文件写到系统盘、桌面、下载。垃圾只待在当前项目的 `Temp`。
+
+启用一次即可。路径按当前机器解析，不写死盘符或用户名。这是行为约束加写入拦截，不是磁盘锁。
+
+## 提供什么
+
+| 能力 | 说明 |
+| --- | --- |
+| `before_agent_start` 拦截 | 每轮把垃圾文件纪律追加到 system prompt（带上当前项目根与 Temp 实际路径） |
+| `tool_call` 拦截 | `write` / `edit` / `apply_patch` 目标越界直接拒绝；`bash` / `powershell` 里往垃圾目录重定向也拒绝 |
+| 工具 `project_root` | 解析项目根、`Temp` 布局 |
+| 工具 `check_path` | 判断写入路径是否允许（看 `allowed`，`ok` 只表示分类成功） |
+| 工具 `temp_env` | TMP / TEMP / 缓存的赋值脚本（powershell / cmd / bash / json） |
+| 工具 `tmp_layout` | 推荐的 `<project>/Temp/{tests,scripts,cache,out}`，不建文件 |
+| Skill `fileguard` | 完整规则＋[拒绝清单](skills/fileguard/references/denied-paths.md) |
+
+工具在模型侧的名字带宿主前缀：`plugin_enso-fileguard__check_path` 等。
+
+## 文件该写到哪
+
+| 类型 | 位置 |
+| --- | --- |
+| 用户要求保留的源码 | 项目树（`src/`、`tests/` 等） |
+| 一次性草稿、转储、日志 | `<project>/Temp/scripts`、`<project>/Temp/out` |
+| 项目本地缓存 / 一次性测试 | `<project>/Temp/cache`、`<project>/Temp/tests` |
+
+禁止：桌面、下载、文档、系统临时目录；项目在其他盘时禁止写到系统盘；Windows、Program Files、`/usr`、`/etc`、`/Applications`；EnsoCode 的 `logs` / `cache` / `scratch`。
+
+两个例外都来自宿主自己：`<userData>/scratch/<会话 id>` 这类临时会话工作区（它就是该会话的项目根，写进去等同于写进"项目"），以及 `<系统 Temp>/enso-session-temp[-<uid>]/<会话 id>` 会话临时目录（PowerShell 工具说明里点名的那个）。
+
+## 拦截范围与边界
+
+- 只看写入目标：`write` 的 `path`、`edit` 的 `path` / `edits[].path`、`apply_patch` 里的 `*** Add|Update|Delete File:` 与 `*** Move to:`。
+- shell 只认明显的写入点：`>` / `>>`、`tee`、`-o` / `--output`、`touch` / `mkdir` / `Out-File` / `Set-Content` / `Add-Content`、`cp` / `mv` / `install` 的目标参数。`ls /tmp`、`2>/dev/null`、`grep "copy" /tmp/a.log`、`pip install /path/pkg.whl` 这类不会被拦。
+- 用户本轮明确点名的绝对路径放行；桌面、下载、文档、系统临时目录始终不放行。
+- 未打开项目时不猜项目根：只拦「绝对禁止」的垃圾目录，相对路径放行。
+
+## 配置
+
+| 键 | 类型 | 缺省 | 用途 |
+| --- | --- | --- | --- |
+| `enforce` | boolean | `true` | 关掉后只注入规则，不再拒绝写入 |
+| `guardShell` | boolean | `true` | shell 写入目标检查 |
+| `extraAllowed` | string | 空 | 额外放行的绝对路径根，每行一个或用分号 `;` 分隔 |
+
+## 权限与数据流
+
+| 权限 | 用途 |
+| --- | --- |
+| `agent.intercept` | `before_agent_start` 追加规则；`tool_call` 拒绝越界写入 |
+| `agent.tool` | 注册四个只读路径工具 |
+
+不申请 `fs.*`、网络、剪贴板、后台常驻权限；插件自己不写盘、不改 ACL、不联网。分类器只读本机 `~/.config/user-dirs.dirs`（若存在）以识别 XDG 用户目录，不上传、不返回原文。真正落盘的仍是 Agent 自己的 `write` / `apply_patch` / shell。
+
+## 能力边界
+
+- 不是事后清理磁盘。
+- 不是跨项目访问隔离。
+- 不是操作系统沙箱、BitLocker、SIP 或文件夹 ACL。
+- `root` 覆盖只在用户明确选择项目根时使用；工具无法验证该选择，不能把它当成安全边界。
+- `explicit` 只是模型对用户意图的声明；桌面、下载、文档和系统临时目录即使标记也拒绝。
+
+## 开发验证
+
+```bash
+node --test test/fileguard.test.mjs
+node scripts/validate.mjs
+```
+
+宿主对事件订阅是白名单制：`enso.events.on(...)` 的每个事件都必须在 `contributes.events` 里声明，多订阅一个（例如 `session_end`）会让整包加载失败并报「清单未声明事件」。`test/fileguard.test.mjs` 里有一条用例专门守这条。

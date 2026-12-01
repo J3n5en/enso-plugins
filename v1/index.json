@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-01T10:49:50.998Z",
-  "sequence": 161,
+  "generatedAt": "2026-12-01T14:24:14.676Z",
+  "sequence": 162,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -1139,6 +1139,43 @@
           "sha256": "343365d3c9c9d16d734b3c49d2e8b05eaddfc7bca16a44c5d55c403fce294383",
           "size": 158685,
           "publishedAt": "2026-11-22T10:44:24.622Z"
+        }
+      ]
+    },
+    {
+      "id": "enso.fileguard",
+      "name": "C盘防垃圾",
+      "description": "拦住模型把测试、日志、缓存、临时文件写到系统盘、桌面、下载：越界写入直接拒绝，垃圾只待在当前项目的 Temp。",
+      "tier": "community",
+      "tags": [
+        "fileguard",
+        "guard",
+        "temp",
+        "safety",
+        "防垃圾"
+      ],
+      "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.fileguard.svg",
+      "category": "agent",
+      "readme": {
+        "path": "packages/enso.fileguard/1.0.0.readme.md",
+        "sha256": "014a7e6b27f47d00002b729ecc4efd22544e43e8a11e4b113a880a75a18208af",
+        "size": 4258
+      },
+      "latest": "1.0.0",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "engines": {
+            "enso": ">=0.3.0"
+          },
+          "permissions": [
+            "agent.tool",
+            "agent.intercept"
+          ],
+          "path": "packages/enso.fileguard/1.0.0.zip",
+          "sha256": "d3efcb58e082a20152106d178022921d4ec968de9a8f2bd8c6b6c2d4e008f1f2",
+          "size": 67715,
+          "publishedAt": "2026-12-01T14:24:14.676Z"
         }
       ]
     },
