@@ -762,29 +762,33 @@ export function createWatcher({ request, login, inject, notify, load, save, clai
    * 一次故障里每个会话的提示进度（w.alerted[repo]）：
    * 瞬时类先发一条不叫醒的提示（noted），累计满 SUSTAINED 再发一条叫醒的摘要（summarized）；
    * 要用户动手的类别直接叫醒一次（woke），叫醒过就不再补摘要。恢复时清掉并发一条不叫醒的说明。
-   * 三种提示共用一个队列键，没送出的旧提示被新的覆盖；进了队列才记进度，队列满被丢的下次再试。
+   * 三种提示共用一个队列键，没送出的旧提示被新的覆盖；进了队列才记进度。
+   * 队列满时这次不放、也不算溢出，下次失败再试：它没丢，算进「另有 N 条」会让条数一轮轮虚增。
    */
   function noteOutage(w, repo, rs) {
     const a = w.alerted[repo] ?? {};
     const kind = ERROR_KINDS[rs.errorKind] ?? ERROR_KINDS.unknown;
     if (a.woke) return;
+    const key = `${repo}!alert`;
+    if (!w.queue[key] && Object.keys(w.queue).length >= MAX_QUEUE) return;
     let type = null;
     if (!kind.quiet) type = 'wake';
     else if (!a.summarized && rs.failingMs >= SUSTAINED) type = 'sustained';
     else if (!a.noted && !a.summarized) type = 'quiet';
-    if (type && enqueue(w, `${repo}!alert`, outageItem(type, repo, rs))) w.alerted[repo] = { ...a, [OUTAGE_FLAG[type]]: true };
+    if (!type) return;
+    enqueue(w, key, outageItem(type, repo, rs));
+    w.alerted[repo] = { ...a, [OUTAGE_FLAG[type]]: true };
   }
 
   function enqueue(w, key, item) {
     const size = Object.keys(w.queue).length;
     if (!w.queue[key] && size >= MAX_QUEUE) {
       w.overflow = (w.overflow ?? 0) + 1;
-      return false;
+      return;
     }
     if (!size) w.queuedAt = now();
     w.queue[key] = mergeItem(w.queue[key], item);
     w.lastEventAt = now();
-    return true;
   }
 
   const subsOf = (repo) =>
