@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-01T01:44:29.433Z",
-  "sequence": 159,
+  "generatedAt": "2026-12-01T09:36:13.219Z",
+  "sequence": 160,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -116,6 +116,58 @@
           "sha256": "b80159adc97402c43e91184a719823996dcf0642b4b4c77e3ea554c3d971061e",
           "size": 1455030,
           "publishedAt": "2026-11-22T10:44:24.622Z"
+        }
+      ]
+    },
+    {
+      "id": "dev.blacksuns.modeleval",
+      "name": "模型降智测试",
+      "description": "用糖果题、模型指纹与画鹈鹕测试 EnsoCode 里配置的模型是否降智。方法复刻自 haowang02/cpa-plugin-codex-candy-eval（MIT）。",
+      "tier": "community",
+      "tags": [
+        "model",
+        "eval",
+        "fingerprint",
+        "candy",
+        "pelican"
+      ],
+      "homepage": "https://github.com/BlackSuns/enso-model-eval",
+      "icon": "https://raw.githubusercontent.com/BlackSuns/enso-model-eval/main/icon.svg",
+      "category": "insights",
+      "screenshots": [
+        {
+          "url": "https://raw.githubusercontent.com/BlackSuns/enso-model-eval/main/docs/screenshots/panel-light.png",
+          "alt": "糖果题面板（浅色）：正确率统计、答案历史与数学公式渲染"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/BlackSuns/enso-model-eval/main/docs/screenshots/panel-dark.png",
+          "alt": "指纹检测（深色）：归因概率、与所写模型一致标记"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/BlackSuns/enso-model-eval/main/docs/screenshots/panel-pelican.png",
+          "alt": "画鹈鹕：模型生成 SVG 画面的安全预览"
+        }
+      ],
+      "readme": {
+        "path": "packages/dev.blacksuns.modeleval/0.1.0.readme.md",
+        "sha256": "c512aabc6e291c36ab2f0cb489231bb5c1640063bdb6b49af8740389ba96cfe9",
+        "size": 2538
+      },
+      "latest": "0.1.0",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "engines": {
+            "enso": ">=0.3.6"
+          },
+          "permissions": [
+            "ui.view",
+            "process.background"
+          ],
+          "path": "packages/dev.blacksuns.modeleval/0.1.0.zip",
+          "sha256": "814df5472a468a038d5395392e3a59f7cbca6462571348870a2415a21ceca3d9",
+          "size": 6701381,
+          "publishedAt": "2026-12-01T09:36:13.219Z"
         }
       ]
     },
