@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { activate } from '../packages/enso.genui/main.mjs';
 
 const CATALOG_ID = 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json';
-const PERMISSIONS = ['ui.view', 'agent.tool', 'agent.inject', 'agent.injectTrusted', 'ui.notify'];
+const PERMISSIONS = ['ui.view', 'agent.tool', 'agent.inject', 'ui.notify'];
 
 function surface(components, { surfaceId = 'main', catalogId = CATALOG_ID, version = '1.0' } = {}) {
   const createSurface = { surfaceId, components };
@@ -72,6 +72,23 @@ async function cleanup(dataDir) {
   await rm(dataDir, { recursive: true, force: true });
 }
 
+async function storedForms(dataDir) {
+  const names = await readdir(join(dataDir, 'forms'));
+  const forms = [];
+  for (const name of names) {
+    forms.push(...JSON.parse(await readFile(join(dataDir, 'forms', name), 'utf8')).forms);
+  }
+  return forms;
+}
+
+function textButtonForm(label, action = 'submit') {
+  return surface([
+    { id: 'root', component: 'Column', children: ['go'] },
+    { id: 'label', component: 'Text', text: label },
+    { id: 'go', component: 'Button', child: 'label', action: { event: { name: action } } },
+  ]);
+}
+
 function show(tools, args, sessionId) {
   return tools.get('ui_show')(args, { sessionId });
 }
@@ -118,7 +135,9 @@ test('清单里的工具、权限、视图和方法与注册一致', async () =>
     assert.equal(manifest.permissions.includes('process.background'), false);
     assert.deepEqual(manifest.contributes.views, [{ id: 'form', title: '表单', entry: 'view.html' }]);
     assert.deepEqual(manifest.contributes.methods, [
+      { name: 'prepare', timeoutMs: 30000 },
       { name: 'submit', timeoutMs: 30000 },
+      { name: 'markSubmitted', timeoutMs: 30000 },
       { name: 'dismiss', timeoutMs: 30000 },
     ]);
     assert.deepEqual(
@@ -131,12 +150,14 @@ test('清单里的工具、权限、视图和方法与注册一致', async () =>
     assert.equal(tool.parameters.required.includes('title'), true);
     assert.equal(tool.parameters.required.includes('messages'), true);
     assert.match(tool.description, /\[GenUI\]/);
+    assert.match(tool.description, /naming the formId/);
+    assert.match(tool.description, /host confirmation message in secretary sessions/);
     assert.match(tool.description, /catalogId/);
     assert.match(tool.description, /root/);
     assert.match(tool.description, /Card/);
     assert.match(tool.description, /Button/);
     assert.match(tool.description, /"event"/);
-    assert.deepEqual([...handlers.keys()].sort(), ['dismiss', 'forms', 'submit']);
+    assert.deepEqual([...handlers.keys()].sort(), ['dismiss', 'forms', 'markSubmitted', 'prepare', 'submit']);
     for (const method of manifest.contributes.methods) assert.equal(handlers.has(method.name), true);
   } finally {
     await cleanup(dataDir);
@@ -418,7 +439,7 @@ test('提交注入可信消息，错误表单和超大载荷被拒绝', async ()
     );
     assert.deepEqual(result, { ok: true });
     assert.equal(injected.length, 1);
-    assert.equal(injected[0].trusted, true);
+    assert.equal(Object.hasOwn(injected[0], 'trusted'), false);
     assert.equal(injected[0].deliverAs, 'followUp');
     assert.equal(injected[0].triggerTurn, true);
     assert.equal(injected[0].sessionId, 'root');
@@ -482,7 +503,7 @@ test('并发提交只有一次注入', async () => {
     assert.match(rejected.reason.message, /表单已提交/);
     assert.equal(injected.length, 1);
     assert.equal(injected[0].sessionId, 's1');
-    assert.equal(injected[0].trusted, true);
+    assert.equal(Object.hasOwn(injected[0], 'trusted'), false);
   } finally {
     release();
     await cleanup(dataDir);
@@ -522,7 +543,7 @@ test('忽略之后不能再提交', async () => {
     const shown = await show(tools, { title: '确认', messages: columnForm() }, 'root::child');
     assert.deepEqual(await handlers.get('dismiss')({ formId: shown.formId }, { sessionId: 'root' }), { ok: true });
     assert.equal(injected.length, 1);
-    assert.equal(injected[0].trusted, true);
+    assert.equal(Object.hasOwn(injected[0], 'trusted'), false);
     assert.equal(injected[0].deliverAs, 'nextTurn');
     assert.notEqual(injected[0].triggerTurn, true);
     assert.equal(injected[0].sessionId, 'root');
@@ -539,6 +560,191 @@ test('忽略之后不能再提交', async () => {
     assert.equal(injected.length, 1);
     const listed = await handlers.get('forms')({}, { sessionId: 'root' });
     assert.equal(listed.forms.length, 0);
+  } finally {
+    await cleanup(dataDir);
+  }
+});
+
+test('prepare 用按钮文案生成摘要和载荷，且不改变表单', async () => {
+  const { tools, handlers, injected, emitted, dataDir } = await setup();
+  try {
+    const messages = textButtonForm('旧按钮', 'submit_leave');
+    messages.push({
+      version: '1.0',
+      updateComponents: {
+        surfaceId: 'main',
+        components: [{ id: 'label', component: 'Text', text: '提交申请' }],
+      },
+    });
+    const shown = await show(tools, { title: '请假申请', messages }, 'root::child');
+    const before = await storedForms(dataDir);
+    const args = {
+      formId: shown.formId,
+      action: 'submit_leave',
+      sourceComponentId: 'go',
+      context: { kind: 'leave' },
+      dataModel: { reason: '家里有事' },
+    };
+    const prep = await handlers.get('prepare')(args, { sessionId: 'root' });
+    assert.equal(prep.summary, '提交表单「请假申请」：点了「提交申请」');
+    assert.deepEqual(prep.payload, {
+      formId: shown.formId,
+      title: '请假申请',
+      button: '提交申请',
+      action: 'submit_leave',
+      context: { kind: 'leave' },
+      data: { reason: '家里有事' },
+    });
+    assert.deepEqual(await storedForms(dataDir), before);
+    assert.equal(injected.length, 0);
+    assert.equal(emitted.some((event) => event.name === 'form:closed'), false);
+    const listed = await handlers.get('forms')({}, { sessionId: 'root' });
+    assert.deepEqual(listed.forms.map((form) => form.id), [shown.formId]);
+  } finally {
+    await cleanup(dataDir);
+  }
+});
+
+test('prepare 没有按钮文案时用动作名，过长摘要先缩短标题', async () => {
+  const { tools, handlers, dataDir } = await setup();
+  try {
+    const bound = await show(
+      tools,
+      {
+        title: '绑定',
+        messages: surface([
+          { id: 'root', component: 'Column', children: ['go'] },
+          { id: 'label', component: 'Text', text: { '@path': '/name' } },
+          { id: 'go', component: 'Button', child: 'label', action: { event: { name: 'send_form' } } },
+        ]),
+      },
+      'root',
+    );
+    const boundArgs = { formId: bound.formId, action: 'send_form', dataModel: {} };
+    for (const sourceComponentId of [undefined, 'missing', 'label', 'go']) {
+      const args = sourceComponentId ? { ...boundArgs, sourceComponentId } : boundArgs;
+      const prep = await handlers.get('prepare')(args, { sessionId: 'root' });
+      assert.equal(prep.summary, '提交表单「绑定」：点了「send_form」', String(sourceComponentId));
+      assert.equal(prep.payload.button, 'send_form');
+    }
+
+    const title = '甲'.repeat(120);
+    const label = '按'.repeat(80);
+    const long = await show(tools, { title, messages: textButtonForm(label) }, 'root');
+    const shortened = await handlers.get('prepare')(
+      { formId: long.formId, action: 'submit', sourceComponentId: 'go', dataModel: { n: 1 } },
+      { sessionId: 'root' },
+    );
+    const expected = `提交表单「${'甲'.repeat(109)}」：点了「${label}」`;
+    assert.equal(shortened.summary, expected);
+    assert.equal(shortened.summary.length, 200);
+
+    const hugeLabel = '按'.repeat(250);
+    const wider = await show(tools, { title, messages: textButtonForm(hugeLabel) }, 'root');
+    const cutButton = await handlers.get('prepare')(
+      { formId: wider.formId, action: 'submit', sourceComponentId: 'go', dataModel: {} },
+      { sessionId: 'root' },
+    );
+    assert.equal(cutButton.summary, `提交表单「」：点了「${'按'.repeat(189)}」`);
+    assert.equal(cutButton.summary.length, 200);
+    const pending = await handlers.get('forms')({}, { sessionId: 'root' });
+    assert.equal(pending.forms.length, 3);
+  } finally {
+    await cleanup(dataDir);
+  }
+});
+
+test('prepare 拒绝错误表单、已关闭表单和超过 32KB 的载荷', async () => {
+  const { tools, handlers, injected, dataDir } = await setup();
+  try {
+    const shown = await show(tools, { title: '确认', messages: columnForm() }, 'root::child');
+    const other = await show(tools, { title: '别人', messages: columnForm() }, 'beta');
+    const before = await storedForms(dataDir);
+    await assert.rejects(
+      () => handlers.get('prepare')({ formId: 'f_missing', action: 'submit', dataModel: {} }, { sessionId: 'root' }),
+      /表单不存在或不属于当前会话/,
+    );
+    await assert.rejects(
+      () => handlers.get('prepare')({ formId: other.formId, action: 'submit', dataModel: {} }, { sessionId: 'root' }),
+      /表单不存在或不属于当前会话/,
+    );
+    await assert.rejects(
+      () => handlers.get('prepare')({ formId: shown.formId, action: '', dataModel: {} }, { sessionId: 'root' }),
+      /action/,
+    );
+    const data = 'x'.repeat(32719);
+    const payload = {
+      formId: shown.formId,
+      title: '确认',
+      button: '继续？',
+      action: 'submit',
+      context: null,
+      data,
+    };
+    assert.ok(JSON.stringify(payload).length > 32 * 1024);
+    assert.ok(
+      Buffer.byteLength(JSON.stringify({ action: 'submit', context: null, dataModel: data }), 'utf8') <= 32 * 1024,
+    );
+    await assert.rejects(
+      () =>
+        handlers.get('prepare')(
+          { formId: shown.formId, action: 'submit', sourceComponentId: 'ok', context: null, dataModel: data },
+          { sessionId: 'root' },
+        ),
+      /提交内容超过 32KB/,
+    );
+    assert.deepEqual(await storedForms(dataDir), before);
+    assert.equal(injected.length, 0);
+    assert.deepEqual(
+      await handlers.get('dismiss')({ formId: shown.formId }, { sessionId: 'root' }),
+      { ok: true },
+    );
+    await assert.rejects(
+      () => handlers.get('prepare')({ formId: shown.formId, action: 'submit', dataModel: {} }, { sessionId: 'root::child' }),
+      /表单已忽略/,
+    );
+  } finally {
+    await cleanup(dataDir);
+  }
+});
+
+test('markSubmitted 关闭表单、写入 via owner，且不注入', async () => {
+  const { tools, handlers, injected, emitted, dataDir } = await setup();
+  try {
+    const shown = await show(tools, { title: '请假申请', messages: textButtonForm('提交申请', 'submit_leave') }, 'root::child');
+    const other = await show(tools, { title: '别人', messages: columnForm() }, 'beta');
+    const args = {
+      formId: shown.formId,
+      action: 'submit_leave',
+      sourceComponentId: 'go',
+      context: { kind: 'leave' },
+      dataModel: { reason: '家里有事' },
+    };
+    assert.deepEqual(await handlers.get('markSubmitted')(args, { sessionId: 'root' }), { ok: true });
+    assert.equal(injected.length, 0);
+    assert.deepEqual(emitted.at(-1), {
+      sessionId: 'root',
+      name: 'form:closed',
+      data: { formId: shown.formId, status: 'submitted' },
+    });
+    const stored = (await storedForms(dataDir)).find((form) => form.id === shown.formId);
+    assert.equal(stored.status, 'submitted');
+    assert.deepEqual(stored.submission, {
+      action: 'submit_leave',
+      context: { kind: 'leave' },
+      dataModel: { reason: '家里有事' },
+      via: 'owner',
+    });
+    const listed = await handlers.get('forms')({}, { sessionId: 'root' });
+    assert.equal(listed.forms.some((form) => form.id === shown.formId), false);
+    await assert.rejects(() => handlers.get('markSubmitted')(args, { sessionId: 'root::child' }), /表单已提交/);
+    await assert.rejects(
+      () => handlers.get('markSubmitted')({ formId: other.formId, action: 'submit', dataModel: {} }, { sessionId: 'root' }),
+      /表单不存在或不属于当前会话/,
+    );
+    assert.equal(injected.length, 0);
+    const foreign = (await storedForms(dataDir)).find((form) => form.id === other.formId);
+    assert.equal(foreign.status, 'pending');
   } finally {
     await cleanup(dataDir);
   }

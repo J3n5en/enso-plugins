@@ -103,6 +103,7 @@ describe('enso.genui view', { timeout: 180_000, skip: chromePath ? false : '没�
     assert.deepEqual(report.submits[0].args, {
       formId: 'f_leave',
       action: 'submit_leave',
+      sourceComponentId: 'go',
       context: { from: 'leave' },
       dataModel: { note: '明天下午', ok: true, drink: ['tea'] },
     });
@@ -288,6 +289,214 @@ describe('enso.genui view', { timeout: 180_000, skip: chromePath ? false : '没�
     assert.deepEqual(report.afterClose, ['f_c']);
   });
 
+  it('秘书会话走确认条，取消和拒绝都不改走 submit', async () => {
+    const host = {
+      session: { sessionId: 'sec', projectId: 'proj', kind: 'secretary' },
+      submitAsOwner: true,
+    };
+    await cdp.open(page([leaveForm('f_own', 's_own')], 'light', host));
+    const sent = await cdp.eval(`(async () => {
+      window.__handle = {
+        prepare(args) {
+          return {
+            summary: '提交表单「外出」：点了「提交」',
+            payload: {
+              formId: args.formId,
+              title: '外出',
+              button: '提交',
+              action: args.action,
+              context: args.context,
+              data: args.dataModel,
+            },
+          };
+        },
+      };
+      const button = window.__deep('[data-id="f_own"] a2ui-basic-button button')[0];
+      if (!button) return { missing: true };
+      button.click();
+      const start = Date.now();
+      while (document.querySelector('[data-id="f_own"]')) {
+        if (Date.now() - start > 3000) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return {
+        methods: window.__calls.map((call) => call.method).filter((method) => method !== 'forms'),
+        prepare: window.__calls.find((call) => call.method === 'prepare')?.args,
+        mark: window.__calls.find((call) => call.method === 'markSubmitted')?.args,
+        owner: window.__owner,
+        gone: !document.querySelector('[data-id="f_own"]'),
+      };
+    })()`);
+    assert.equal(sent.missing, undefined, JSON.stringify(sent));
+    assert.deepEqual(sent.methods, ['prepare', 'markSubmitted']);
+    assert.equal(sent.prepare.sourceComponentId, 'go');
+    assert.equal(sent.prepare.action, 'submit_leave');
+    assert.deepEqual(sent.prepare.context, { from: 'leave' });
+    assert.deepEqual(sent.prepare.dataModel, { note: '', ok: false, drink: [] });
+    assert.deepEqual(sent.mark, sent.prepare);
+    assert.deepEqual(sent.owner, [{
+      formId: 'f_own',
+      summary: '提交表单「外出」：点了「提交」',
+      payload: {
+        formId: 'f_own',
+        title: '外出',
+        button: '提交',
+        action: 'submit_leave',
+        context: { from: 'leave' },
+        data: { note: '', ok: false, drink: [] },
+      },
+    }]);
+    assert.equal(sent.gone, true);
+
+    await cdp.open(page([leaveForm('f_cancel', 's_cancel')], 'light', host));
+    const cancelled = await cdp.eval(`(async () => {
+      window.__ownerResult = { sent: false };
+      window.__handle = { prepare() { return { summary: '摘要', payload: { n: 1 } }; } };
+      window.__deep('[data-id="f_cancel"] a2ui-basic-button button')[0].click();
+      const start = Date.now();
+      while (!document.querySelector('.form-note')?.textContent?.includes('已取消，表单仍未提交')) {
+        if (Date.now() - start > 3000) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const note = document.querySelector('.form-note')?.textContent || '';
+      const still = Boolean(document.querySelector('[data-id="f_cancel"]'));
+      window.__ownerResult = { sent: true };
+      window.__deep('[data-id="f_cancel"] a2ui-basic-button button')[0].click();
+      while (document.querySelector('[data-id="f_cancel"]')) {
+        if (Date.now() - start > 4000) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return {
+        note,
+        still,
+        methods: window.__calls.map((call) => call.method).filter((method) => method !== 'forms'),
+        gone: !document.querySelector('[data-id="f_cancel"]'),
+      };
+    })()`);
+    assert.match(cancelled.note, /已取消，表单仍未提交/);
+    assert.equal(cancelled.still, true);
+    assert.deepEqual(cancelled.methods, ['prepare', 'prepare', 'markSubmitted']);
+    assert.equal(cancelled.gone, true);
+
+    await cdp.open(page([leaveForm('f_reject', 's_reject')], 'light', host));
+    const rejected = await cdp.eval(`(async () => {
+      window.__ownerResult = { error: '秘书未勾选此插件' };
+      window.__handle = { prepare() { return { summary: '摘要', payload: { n: 1 } }; } };
+      window.__deep('[data-id="f_reject"] a2ui-basic-button button')[0].click();
+      const start = Date.now();
+      while (!document.querySelector('.form-error')?.textContent?.includes('秘书未勾选此插件')) {
+        if (Date.now() - start > 3000) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return {
+        error: document.querySelector('.form-error')?.textContent || '',
+        methods: window.__calls.map((call) => call.method).filter((method) => method !== 'forms'),
+        owner: window.__owner.length,
+        shown: Boolean(document.querySelector('[data-id="f_reject"]')),
+        busy: document.querySelector('.form')?.classList.contains('busy') ?? null,
+      };
+    })()`);
+    assert.match(rejected.error, /秘书未勾选此插件/);
+    assert.deepEqual(rejected.methods, ['prepare']);
+    assert.equal(rejected.owner, 1);
+    assert.equal(rejected.shown, true);
+    assert.equal(rejected.busy, false);
+
+    await cdp.open(page([leaveForm('f_mark', 's_mark')], 'light', host));
+    const markFailed = await cdp.eval(`(async () => {
+      window.__handle = {
+        prepare() { return { summary: '摘要', payload: { n: 1 } }; },
+        markSubmitted() { return Promise.reject(new Error('磁盘失败')); },
+      };
+      window.__deep('[data-id="f_mark"] a2ui-basic-button button')[0].click();
+      const start = Date.now();
+      while (!document.querySelector('.form-error')?.textContent?.includes('已发送给秘书，但标记表单失败')) {
+        if (Date.now() - start > 3000) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return {
+        error: document.querySelector('.form-error')?.textContent || '',
+        methods: window.__calls.map((call) => call.method).filter((method) => method !== 'forms'),
+        shown: Boolean(document.querySelector('[data-id="f_mark"]')),
+      };
+    })()`);
+    assert.match(markFailed.error, /已发送给秘书，但标记表单失败：磁盘失败/);
+    assert.deepEqual(markFailed.methods, ['prepare', 'markSubmitted']);
+    assert.equal(markFailed.shown, true);
+  });
+
+  it('点击时才读取会话，非秘书路径只调用 submit', async () => {
+    await cdp.open(page([leaveForm('f_late', 's_late')], 'light', {
+      session: { sessionId: 'sec', projectId: 'proj', kind: 'normal' },
+      submitAsOwner: true,
+    }));
+    const upgraded = await cdp.eval(`(async () => {
+      window.enso.session = { sessionId: 'sec', projectId: 'proj', kind: 'secretary' };
+      window.__handle = { prepare() { return { summary: '摘要', payload: { n: 1 } }; } };
+      window.__deep('a2ui-basic-button button')[0].click();
+      const start = Date.now();
+      while (!window.__calls.some((call) => call.method === 'markSubmitted')) {
+        if (Date.now() - start > 3000) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return { methods: window.__calls.map((call) => call.method).filter((method) => method !== 'forms'), owner: window.__owner.length };
+    })()`);
+    assert.deepEqual(upgraded.methods, ['prepare', 'markSubmitted']);
+    assert.equal(upgraded.owner, 1);
+
+    const cases = [
+      ['normal', 'f_normal', 's_normal', { session: { sessionId: 'sec', projectId: 'proj', kind: 'normal' }, submitAsOwner: true }],
+      ['null', 'f_null', 's_null', { session: null, submitAsOwner: true }],
+      ['nokind', 'f_nokind', 's_nokind', { session: { sessionId: 'sec', projectId: 'proj' }, submitAsOwner: true }],
+      ['nofn', 'f_nofn', 's_nofn', { session: { sessionId: 'sec', projectId: 'proj', kind: 'secretary' }, submitAsOwner: false }],
+    ];
+    for (const [name, id, surfaceId, host] of cases) {
+      await cdp.open(page([leaveForm(id, surfaceId)], 'light', host));
+      const report = await cdp.eval(`(async () => {
+        const button = window.__deep('[data-id="${id}"] a2ui-basic-button button')[0];
+        if (!button) return { missing: true };
+        button.click();
+        const start = Date.now();
+        while (document.querySelector('[data-id="${id}"]')) {
+          if (Date.now() - start > 3000) break;
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        const submit = window.__calls.find((call) => call.method === 'submit');
+        return {
+          methods: window.__calls.map((call) => call.method).filter((method) => method !== 'forms'),
+          sourceComponentId: submit?.args?.sourceComponentId,
+          owner: window.__owner.length,
+          gone: !document.querySelector('[data-id="${id}"]'),
+        };
+      })()`);
+      assert.equal(report.missing, undefined, name);
+      assert.deepEqual(report.methods, ['submit'], name);
+      assert.equal(report.sourceComponentId, 'go', name);
+      assert.equal(report.owner, 0, name);
+      assert.equal(report.gone, true, name);
+    }
+
+    await cdp.open(page([leaveForm('f_drop', 's_drop')], 'light', {
+      session: { sessionId: 'sec', projectId: 'proj', kind: 'secretary' },
+      submitAsOwner: true,
+    }));
+    const dropped = await cdp.eval(`(async () => {
+      delete window.enso.submitAsOwner;
+      window.__deep('a2ui-basic-button button')[0].click();
+      const start = Date.now();
+      while (document.querySelector('[data-id="f_drop"]')) {
+        if (Date.now() - start > 3000) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return {
+        methods: window.__calls.map((call) => call.method).filter((method) => method !== 'forms'),
+        owner: window.__owner.length,
+      };
+    })()`);
+    assert.deepEqual(dropped.methods, ['submit']);
+    assert.equal(dropped.owner, 0);
+  });
+
   it('明暗主题截图', {
     skip: process.env.GENUI_SCREENSHOT_DIR ? false : '未设置 GENUI_SCREENSHOT_DIR',
   }, async () => {
@@ -411,7 +620,19 @@ function shotForm() {
   });
 }
 
-function page(forms, theme = 'light') {
+function page(forms, theme = 'light', host = {}) {
+  return renderPage(forms, theme, host);
+}
+
+function renderPage(forms, theme, host) {
+  const session = host.session === undefined ? null : host.session;
+  const ownerHook = host.submitAsOwner ? `
+      submitAsOwner(input) {
+        window.__owner.push(JSON.parse(JSON.stringify(input)));
+        const result = window.__ownerResult;
+        if (result && result.error) return Promise.reject(new Error(result.error));
+        return Promise.resolve(result);
+      },` : '';
   const view = readFileSync(join(viewDir, 'view.html'), 'utf8');
   let html = view.replace(/<link\s+rel="stylesheet"\s+href="([^"]+)"\s*\/?>/g, (_tag, href) => {
     const css = readFileSync(join(viewDir, href), 'utf8').replaceAll('</style', '<\\/style');
@@ -426,6 +647,8 @@ function page(forms, theme = 'light') {
   }
   const stub = `(() => {
     window.__calls = [];
+    window.__owner = [];
+    window.__ownerResult = { sent: true };
     window.__csp = [];
     window.__opened = [];
     window.__forms = ${JSON.stringify(forms)};
@@ -440,13 +663,14 @@ function page(forms, theme = 'light') {
     const themeListeners = [];
     window.enso = {
       theme: ${JSON.stringify(theme)},
+      session: ${JSON.stringify(session)},
       call(method, args) {
         window.__calls.push({ method, args });
         const handler = window.__handle && window.__handle[method];
         if (typeof handler === 'function') return Promise.resolve().then(() => handler(args));
         if (method === 'forms') return Promise.resolve({ forms: window.__forms });
         return Promise.resolve({ ok: true });
-      },
+      },${ownerHook}
       on(name, fn) {
         (listeners[name] || (listeners[name] = [])).push(fn);
       },
