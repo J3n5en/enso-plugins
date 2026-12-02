@@ -394,6 +394,25 @@ test('senderOf 组出宿主 sender；同步镜像按路由排除', () => {
   assert.equal(rootSession('main::child'), 'main');
 });
 
+test('deliveryOf：秘书会话带 sender，普通会话管理员只标 trusted', async () => {
+  const { deliveryOf } = await import('../packages/enso.telegram/lib.mjs');
+  const action = { key: '42', fromId: '7', fromName: '@al' };
+  assert.equal(typeof deliveryOf, 'function');
+  assert.deepEqual(deliveryOf({ trusted: true, secretary: false, action }), { trusted: true });
+  assert.deepEqual(deliveryOf({ trusted: false, secretary: false, action }), {
+    trusted: false,
+    sender: senderOf(action),
+  });
+  const admin = deliveryOf({ trusted: true, secretary: true, action });
+  assert.equal(admin.trusted, false);
+  assert.equal(admin.sender.channel, 'telegram');
+  assert.equal(admin.sender.userId, '7');
+  const user = deliveryOf({ trusted: false, secretary: true, action: { ...action, fromId: '8' } });
+  assert.equal(user.trusted, false);
+  assert.equal(user.sender.userId, '8');
+  assert.equal(user.sender.channel, 'telegram');
+});
+
 test('论坛话题根回复不算回复机器人；普通回复才算', () => {
   const state = emptyState();
   bindRoute(state, { key: '-200', chatId: -200, chatType: 'supergroup', sessionId: 's1', user: { id: 7, name: '@alice' } });

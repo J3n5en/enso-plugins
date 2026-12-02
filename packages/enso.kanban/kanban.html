@@ -264,12 +264,50 @@
       document.addEventListener('mousedown', (e) => menu && !menu.contains(e.target) && !e.target.closest('.ops') && closeMenu());
       document.addEventListener('keydown', (e) => e.key === 'Escape' && closeMenu());
 
+      function sendsAsOwner(session, submitAsOwner) {
+        return session?.kind === 'secretary' && typeof submitAsOwner === 'function';
+      }
+      function ownerSummary(title) {
+        const summary = `处理看板卡片「${title}」`;
+        return summary.length > 200 ? summary.slice(0, 200) : summary;
+      }
+      async function sendCurrentAsOwner(card) {
+        const composed = await run('compose', { id: card.id });
+        if (!composed?.text) return;
+        let result;
+        try {
+          result = await window.enso.submitAsOwner({
+            formId: 'kanban.send',
+            summary: ownerSummary(composed.title),
+            payload: {
+              cardId: composed.cardId,
+              title: composed.title,
+              column: composed.column,
+              text: composed.text,
+            },
+          });
+        } catch (error) {
+          toast(error?.message || '发送失败', 'error');
+          return;
+        }
+        if (!result?.sent) {
+          toast('已取消');
+          return;
+        }
+        apply(await run('markSent', { id: card.id }));
+        loadSessions().then(() => !busy() && render());
+      }
+
       function openSendMenu(card, anchor) {
         closeMenu();
         const bound = card.boundTo && card.boundTo !== sess.current && sessionOf(card.boundTo);
         const item = (icon, label, hint, target) =>
           h('button', { 'data-fill': '', html: svg(icon), onclick: async () => {
             closeMenu();
+            if (target === 'current' && sendsAsOwner(window.enso.session, window.enso.submitAsOwner)) {
+              await sendCurrentAsOwner(card);
+              return;
+            }
             apply(await run('send', { id: card.id, target }));
             loadSessions().then(() => !busy() && render());
           } }, h('span', {}, label, h('small', {}, hint)));

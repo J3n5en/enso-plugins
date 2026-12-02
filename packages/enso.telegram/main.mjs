@@ -38,7 +38,7 @@ import {
   route,
   routeChatId,
   routesOfSession,
-  senderOf,
+  deliveryOf,
   setAdmin,
   setAllowed,
   setTrustedChannel,
@@ -330,6 +330,38 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
     } catch {}
     return list;
   };
+  /** 投递时认目标会话类型。30 秒内复用同一次清单，避免每条消息都列全量会话。 */
+  let kindAt = 0;
+  let kindInflight = null;
+  const KIND_TTL_MS = 30_000;
+  const sessionsForDelivery = () => {
+    if (kindAt && Date.now() - kindAt < KIND_TTL_MS) return Promise.resolve(cachedSessions ?? null);
+    if (!kindInflight) {
+      kindInflight = listSessions()
+        .then((list) => {
+          kindAt = Date.now();
+          return Array.isArray(list) ? list : null;
+        })
+        .catch(() => {
+          kindAt = Date.now();
+          return Array.isArray(cachedSessions) ? cachedSessions : null;
+        })
+        .finally(() => {
+          kindInflight = null;
+        });
+    }
+    return kindInflight;
+  };
+  /**
+   * 清单里没有这会话，或清单还没读到：按普通会话。
+   * 误判成秘书会给普通会话的管理员带上 sender，宿主可能把没绑定的管理员降成外部。
+   */
+  const targetIsSecretary = async (sessionId) => {
+    const list = await sessionsForDelivery();
+    if (!list) return false;
+    const hit = list.find((s) => s.id === rootSession(sessionId));
+    return hit?.kind === 'secretary';
+  };
   const showSessions = async ({ key, current: cur }) => {
     const all = await listSessions();
     if (!all?.length) return send(key, '还拿不到 EnsoCode 会话列表：请在 EnsoCode 里打开一次「Telegram Bot」侧栏。');
@@ -432,7 +464,8 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
     );
     const quotedImages = quotes.flatMap((q) => (q.image ? [q.image] : []));
     if (quotedImages.length) attached = [...(attached ?? []), ...quotedImages];
-    // 管理员：trusted 且不带 sender（带 sender 的注入宿主一律按外部数据包裹）；普通用户：不可信 + sender
+    // 普通会话：管理员 trusted 且不带 sender，其余带 sender。秘书会话一律带 sender，由宿主认主人。
+    const secretary = await targetIsSecretary(action.sessionId);
     const injectOnce = (imgs, asTrusted) =>
       enso.session.inject({
         sessionId: action.sessionId,
@@ -445,7 +478,7 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
         ...(imgs?.length ? { images: imgs } : {}),
         deliverAs: retry ? 'followUp' : action.deliverAs,
         triggerTurn: true,
-        ...(asTrusted ? { trusted: true } : { trusted: false, sender: senderOf(action) }),
+        ...deliveryOf({ trusted: asTrusted, secretary, action }),
       });
     let downgraded = false;
     const injectTrust = async (imgs) => {
