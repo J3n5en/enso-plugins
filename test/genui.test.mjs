@@ -55,6 +55,8 @@ async function setup(hooks = {}) {
           if (hooks.open) return hooks.open(input);
         },
         emitToSession: async (sessionId, name, data) => {
+          // 与宿主 gate.ts 的 VIEW_EVENT_NAME 一致：不合法的事件名被宿主拒绝，侧栏收不到
+          if (!/^[a-z][a-z0-9._-]{0,63}$/.test(name)) throw Object.assign(new Error('name 不合法'), { code: 'INVALID_ARGS' });
           emitted.push({ sessionId, name, data });
           if (hooks.emit) return hooks.emit(sessionId, name, data);
         },
@@ -311,7 +313,7 @@ test('ui_show 立刻返回，侧栏打不开时仍返回并通知', async () => 
     assert.equal(notified.length, 1);
     assert.match(`${notified[0].title}\n${notified[0].body}`, /确认/);
     assert.deepEqual(opened[0], { viewId: 'form', sessionId: 'root' });
-    assert.equal(emitted[0].name, 'form:shown');
+    assert.equal(emitted[0].name, 'form.shown');
     assert.equal(emitted[0].sessionId, 'root');
     assert.equal(emitted[0].data.form.id, result.formId);
     assert.equal(emitted[0].data.form.title, '确认');
@@ -378,7 +380,7 @@ test('replaceFormId 替换本会话未完成表单，拒绝别的会话和已关
       listed.forms.map((form) => form.id),
       [replaced.formId],
     );
-    const shown = emitted.filter((event) => event.name === 'form:shown');
+    const shown = emitted.filter((event) => event.name === 'form.shown');
     assert.equal(shown.at(-1).data.replaces, kept.formId);
     assert.equal(shown.at(-1).sessionId, 'alpha');
     await assert.rejects(
@@ -449,7 +451,7 @@ test('提交注入可信消息，错误表单和超大载荷被拒绝', async ()
       injected[0].text,
       `[GenUI] 用户提交了表单「确认」\nformId: ${shown.formId}\n按钮: submit\n按钮上下文: {"ticket":"t1"}\n表单数据:\n{\n  "name": "Ada"\n}`,
     );
-    assert.equal(emitted.at(-1).name, 'form:closed');
+    assert.equal(emitted.at(-1).name, 'form.closed');
     assert.deepEqual(emitted.at(-1).data, { formId: shown.formId, status: 'submitted' });
     assert.equal(emitted.at(-1).sessionId, 'root');
     const listed = await handlers.get('forms')({}, { sessionId: 'root' });
@@ -552,7 +554,7 @@ test('忽略之后不能再提交', async () => {
     assert.equal(injected[0].text, `[GenUI] 用户忽略了表单「确认」（formId: ${shown.formId}），没有提交数据。`);
     assert.deepEqual(emitted.at(-1), {
       sessionId: 'root',
-      name: 'form:closed',
+      name: 'form.closed',
       data: { formId: shown.formId, status: 'dismissed' },
     });
     await assert.rejects(
@@ -599,7 +601,7 @@ test('prepare 用按钮文案生成摘要和载荷，且不改变表单', async 
     });
     assert.deepEqual(await storedForms(dataDir), before);
     assert.equal(injected.length, 0);
-    assert.equal(emitted.some((event) => event.name === 'form:closed'), false);
+    assert.equal(emitted.some((event) => event.name === 'form.closed'), false);
     const listed = await handlers.get('forms')({}, { sessionId: 'root' });
     assert.deepEqual(listed.forms.map((form) => form.id), [shown.formId]);
   } finally {
@@ -726,7 +728,7 @@ test('markSubmitted 关闭表单、写入 via owner，且不注入', async () =>
     assert.equal(injected.length, 0);
     assert.deepEqual(emitted.at(-1), {
       sessionId: 'root',
-      name: 'form:closed',
+      name: 'form.closed',
       data: { formId: shown.formId, status: 'submitted' },
     });
     const stored = (await storedForms(dataDir)).find((form) => form.id === shown.formId);

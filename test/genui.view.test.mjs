@@ -147,7 +147,7 @@ describe('enso.genui view', { timeout: 180_000, skip: chromePath ? false : '没�
     assert.equal(report.submits, 2);
   });
 
-  it('成功提交且没有 form:closed 时表单消失', async () => {
+  it('成功提交且没有 form.closed 时表单消失', async () => {
     await cdp.open(page([
       leaveForm('f_done', 's_done'),
       form({
@@ -174,7 +174,7 @@ describe('enso.genui view', { timeout: 180_000, skip: chromePath ? false : '没�
         if (Date.now() - start > 4000) break;
         await new Promise((r) => setTimeout(r, 20));
       }
-      window.__emit('form:shown', {
+      window.__emit('form.shown', {
         form: {
           id: 'f_done',
           title: '外出',
@@ -270,15 +270,15 @@ describe('enso.genui view', { timeout: 180_000, skip: chromePath ? false : '没�
           },
         }],
       });
-      window.__emit('form:shown', { form: sample('f_a', '甲') });
-      window.__emit('form:shown', { form: sample('f_b', '乙') });
-      window.__emit('form:shown', { form: sample('f_a', '甲') });
+      window.__emit('form.shown', { form: sample('f_a', '甲') });
+      window.__emit('form.shown', { form: sample('f_b', '乙') });
+      window.__emit('form.shown', { form: sample('f_a', '甲') });
       const afterDedupe = [...document.querySelectorAll('.form')].map((el) => el.dataset.id);
-      window.__emit('form:shown', { form: sample('f_c', '丙'), replaces: 'f_a' });
+      window.__emit('form.shown', { form: sample('f_c', '丙'), replaces: 'f_a' });
       const afterReplace = [...document.querySelectorAll('.form')].map((el) => el.dataset.id);
       document.querySelector('[data-id="f_b"] button').click();
       const dismissed = window.__calls.filter((call) => call.method === 'dismiss').map((call) => call.args);
-      window.__emit('form:closed', { formId: 'f_b', status: 'dismissed' });
+      window.__emit('form.closed', { formId: 'f_b', status: 'dismissed' });
       const afterClose = [...document.querySelectorAll('.form')].map((el) => el.dataset.id);
       return { emptyAtStart, afterDedupe, afterReplace, dismissed, afterClose };
     })()`);
