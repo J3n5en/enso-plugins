@@ -247,3 +247,31 @@ test('kind 缺失：走 send，不调 submitAsOwner', async () => {
   assert.equal(view.submits.length, 0);
   assert.ok(view.calls.some((call) => call.method === 'send' && call.args.target === 'current'));
 });
+
+const sendPaths = (view) =>
+  view.calls.map((call) => call.method).filter((method) => method === 'send' || method === 'compose' || method === 'markSent');
+
+test('普通会话即使有 submitAsOwner 也走 send', async () => {
+  const view = await sendCurrent({ session: { kind: 'normal', sessionId: 's1' }, submit: true });
+  assert.equal(view.submits.length, 0);
+  assert.deepEqual(sendPaths(view), ['send']);
+  assert.equal(view.calls.find((call) => call.method === 'send').args.target, 'current');
+});
+
+test('没有当前会话：不调 submitAsOwner，走 send', async () => {
+  const view = await sendCurrent({ session: null, submit: true });
+  assert.equal(view.submits.length, 0);
+  assert.deepEqual(sendPaths(view), ['send']);
+  assert.equal(view.calls.find((call) => call.method === 'send').args.target, 'current');
+});
+
+test('确认条取消：只 compose，不 markSent 也不 send', async () => {
+  const view = await sendCurrent({ session: { kind: 'secretary', sessionId: 's1' }, submit: true, sent: false });
+  assert.equal(view.submits.length, 1);
+  assert.deepEqual(sendPaths(view), ['compose']);
+});
+
+test('确认条失败：不 markSent、不降级为 send', async () => {
+  const view = await sendCurrent({ session: { kind: 'secretary', sessionId: 's1' }, submit: 'reject' });
+  assert.deepEqual(sendPaths(view), ['compose']);
+});
