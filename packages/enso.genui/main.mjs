@@ -164,13 +164,14 @@ export function activate(enso) {
     return submission;
   };
 
-  const closeForm = async (ctx, formId, status, prepare, inject) => {
+  const closeForm = async (ctx, formId, status, prepare, inject, reuse) => {
     const sessionId = requireSession(ctx);
     await locked(async () => {
       const file = fileFor(sessionId);
       const store = await load(file);
       const form = store.forms.find((item) => item.id === formId && item.sessionId === sessionId);
       if (!form) throw new Error('表单不存在或不属于当前会话');
+      if (reuse?.(form)) return;
       if (form.status !== 'pending') throw new Error(closedMessage(form.status));
       form.status = status;
       form.closedAt = Date.now();
@@ -242,9 +243,16 @@ export function activate(enso) {
 
   enso.renderer.handle('markSubmitted', async (args, ctx) => {
     const submission = submissionOf(args);
-    return closeForm(ctx, args?.formId, 'submitted', (form) => {
-      form.submission = { ...submission, via: 'owner' };
-    });
+    return closeForm(
+      ctx,
+      args?.formId,
+      'submitted',
+      (form) => {
+        form.submission = { ...submission, via: 'owner' };
+      },
+      undefined,
+      (form) => form.status === 'submitted' && form.submission?.via === 'owner',
+    );
   });
 
   enso.renderer.handle('dismiss', async (args, ctx) =>

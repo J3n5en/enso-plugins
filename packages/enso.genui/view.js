@@ -37,10 +37,14 @@
   }
 
   function updateSection(entry) {
+    const locked = Boolean(entry.sent);
     entry.section.classList.toggle('busy', entry.busy);
+    entry.section.classList.toggle('locked', locked);
     entry.section.setAttribute('aria-busy', entry.busy ? 'true' : 'false');
-    entry.dismissBtn.disabled = entry.busy;
+    entry.dismissBtn.disabled = entry.busy || locked;
+    entry.dismissBtn.hidden = locked;
     entry.dismissBtn.textContent = entry.busy ? '处理中…' : '忽略';
+    entry.retryBtn.hidden = !(locked && !entry.busy && entry.error);
     entry.errorEl.className = entry.tone === 'note' ? 'form-note' : 'form-error';
     entry.errorEl.hidden = !entry.error;
     entry.errorEl.textContent = entry.error || '';
@@ -73,10 +77,17 @@
     const errorEl = document.createElement('p');
     errorEl.className = 'form-error';
     errorEl.hidden = true;
-    section.append(head, host, errorEl);
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'ui-btn ui-btn--sm';
+    retryBtn.textContent = '重试标记';
+    retryBtn.hidden = true;
+    retryBtn.addEventListener('click', () => retryMark(entry.form.id));
+    section.append(head, host, errorEl, retryBtn);
     entry.section = section;
     entry.dismissBtn = dismissBtn;
     entry.errorEl = errorEl;
+    entry.retryBtn = retryBtn;
     updateSection(entry);
     return section;
   }
@@ -104,8 +115,49 @@
   }
 
   function closeLocal(formId) {
+    forgetSent(formId);
     closed.add(formId);
     remove(formId);
+  }
+
+  function sentKey(formId) {
+    return `genui.sent.${formId}`;
+  }
+
+  function storageCall(method, key, value) {
+    try {
+      const fn = enso.storage?.[method];
+      if (typeof fn !== 'function') return undefined;
+      return fn.call(enso.storage, key, value);
+    } catch {
+      return undefined;
+    }
+  }
+
+  function readSent(formId) {
+    const raw = storageCall('get', sentKey(formId));
+    if (typeof raw !== 'string' || !raw) return null;
+    try {
+      const args = JSON.parse(raw);
+      if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
+      return args;
+    } catch {
+      return null;
+    }
+  }
+
+  function rememberSent(formId, args) {
+    let encoded = '';
+    try {
+      encoded = JSON.stringify(args);
+    } catch {
+      return;
+    }
+    storageCall('set', sentKey(formId), encoded);
+  }
+
+  function forgetSent(formId) {
+    storageCall('remove', sentKey(formId));
   }
 
   function settle(formId, call) {
@@ -166,6 +218,14 @@
       showFeedback(formId, '已取消，表单仍未提交', 'note');
       return;
     }
+    const current = forms.get(formId);
+    if (current) current.sent = args;
+    rememberSent(formId, args);
+    if (current) updateSection(current);
+    await markSent(formId, args);
+  }
+
+  async function markSent(formId, args) {
     try {
       await enso.call('markSubmitted', args);
     } catch (err) {
@@ -175,9 +235,19 @@
     closeLocal(formId);
   }
 
+  function retryMark(formId) {
+    const entry = forms.get(formId);
+    if (!entry?.sent || entry.busy) return;
+    entry.busy = true;
+    entry.error = '';
+    updateSection(entry);
+    markSent(formId, entry.sent);
+  }
+
   function onAction(formId, action) {
     const entry = forms.get(formId);
     if (!entry || entry.busy || !entry.surface) return;
+    if (entry.sent) return;
     if (!action || typeof action.name !== 'string' || action.name.length === 0) return;
     entry.busy = true;
     entry.error = '';
@@ -193,7 +263,7 @@
 
   function dismissForm(formId) {
     const entry = forms.get(formId);
-    if (!entry || entry.busy) return;
+    if (!entry || entry.busy || entry.sent) return;
     entry.busy = true;
     entry.error = '';
     updateSection(entry);
@@ -221,8 +291,12 @@
   function upsert(form) {
     if (!form || typeof form.id !== 'string' || !form.id) return;
     if (closed.has(form.id) || forms.has(form.id)) return;
-    forms.set(form.id, create(form));
+    const entry = create(form);
+    const sent = readSent(form.id);
+    if (sent) entry.sent = sent;
+    forms.set(form.id, entry);
     paint();
+    if (sent) retryMark(form.id);
   }
 
   function showFatal(message) {
@@ -245,6 +319,7 @@
     if (typeof enso.onTheme === 'function') enso.onTheme(applyTheme);
     enso.on('form.shown', (data) => {
       if (data?.replaces) {
+        forgetSent(data.replaces);
         closed.add(data.replaces);
         remove(data.replaces);
       }
@@ -252,6 +327,7 @@
     });
     enso.on('form.closed', (data) => {
       if (!data?.formId) return;
+      forgetSent(data.formId);
       closed.add(data.formId);
       remove(data.formId);
     });
