@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "id": "enso.genui",
+  "name": "GenUI 表单",
+  "version": "0.1.0",
+  "engines": { "enso": ">=0.3.14" },
+  "icon": "icon.svg",
+  "description": "秘书调用 ui_show 在侧栏显示一张 A2UI 表单，调用马上返回。你提交或忽略后，结果以消息回到该会话。",
+  "main": "main.mjs",
+  "permissions": ["ui.view", "agent.tool", "agent.inject", "ui.notify"],
+  "contributes": {
+    "views": [{ "id": "form", "title": "表单", "entry": "view.html" }],
+    "methods": [
+      { "name": "prepare", "timeoutMs": 30000 },
+      { "name": "submit", "timeoutMs": 30000 },
+      { "name": "markSubmitted", "timeoutMs": 30000 },
+      { "name": "dismiss", "timeoutMs": 30000 }
+    ],
+    "agentTools": [
+      {
+        "name": "ui_show",
+        "readOnly": true,
+        "description": "Show a form in the sidebar and return at once; do not wait for the user. The answer arrives later as a new message naming the formId (a host confirmation message in secretary sessions, or one starting with \"[GenUI]\"). messages: A2UI v1.0; catalogId may be omitted; a component with id \"root\" is required. Components: Card, Column, Row, Text, TextField, ChoicePicker, CheckBox, Button, Divider. Button action must be {\"event\":{\"name\":\"...\"}}, never a client functionCall. Example: {\"title\":\"Name\",\"messages\":[{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"main\",\"dataModel\":{\"name\":\"\"},\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"prompt\",\"name\",\"send\"]},{\"id\":\"prompt\",\"component\":\"Text\",\"text\":\"What is your name?\"},{\"id\":\"name\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"@path\":\"/name\"}},{\"id\":\"send-label\",\"component\":\"Text\",\"text\":\"Send\"},{\"id\":\"send\",\"component\":\"Button\",\"child\":\"send-label\",\"action\":{\"event\":{\"name\":\"submit\"}}}]}}]}. Pass replaceFormId to replace a pending form.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "title": { "type": "string", "description": "Form title, 1-120 characters after trim" },
+            "messages": {
+              "type": "array",
+              "description": "A2UI v1.0 messages. messages[0] must be createSurface. catalogId may be omitted.",
+              "items": { "type": "object" }
+            },
+            "replaceFormId": {
+              "type": "string",
+              "description": "Pending formId of this session to replace. Required when 20 forms are already pending."
+            }
+          },
+          "required": ["title", "messages"]
+        }
+      }
+    ]
+  }
+}

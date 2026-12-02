@@ -1,0 +1,22 @@
+{
+  "name": "enso-genui-renderer",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Pinned A2UI renderer bundle for enso.genui. Not published.",
+  "type": "module",
+  "dependencies": {
+    "@a2ui/lit": "0.17.0",
+    "@a2ui/web_core": "0.17.0",
+    "@lit-labs/signals": "0.3.0",
+    "@lit/context": "1.1.6",
+    "@preact/signals-core": "1.14.5",
+    "lit": "3.3.3",
+    "signal-utils": "0.21.1",
+    "validate-color": "2.2.4",
+    "zod": "3.25.76",
+    "zod-to-json-schema": "3.25.2"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.10"
+  }
+}
