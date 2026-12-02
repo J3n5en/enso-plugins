@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-02T14:57:48.955Z",
-  "sequence": 166,
+  "generatedAt": "2026-12-02T17:56:17.307Z",
+  "sequence": 167,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -1242,6 +1242,42 @@
           "sha256": "28d5896c456c17a00f2d84fd2bc6b401fa2fb141e29d35d53659d508760c5eb9",
           "size": 162768,
           "publishedAt": "2026-11-21T13:32:34.973Z"
+        }
+      ]
+    },
+    {
+      "id": "enso.genui",
+      "name": "GenUI 表单",
+      "description": "秘书调用 ui_show 在侧栏显示一张 A2UI 表单，调用马上返回。你提交或忽略后，结果以消息回到该会话。",
+      "tier": "official",
+      "tags": [
+        "ui",
+        "productivity"
+      ],
+      "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.genui.svg",
+      "category": "productivity",
+      "readme": {
+        "path": "packages/enso.genui/0.1.0.readme.md",
+        "sha256": "aef13fb24d4f4b1fabfe7e899c81772a7cd1775904170b4dc93926ca9a95e57a",
+        "size": 3380
+      },
+      "latest": "0.1.0",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "engines": {
+            "enso": ">=0.3.14"
+          },
+          "permissions": [
+            "ui.view",
+            "agent.tool",
+            "agent.inject",
+            "ui.notify"
+          ],
+          "path": "packages/enso.genui/0.1.0.zip",
+          "sha256": "10e5f9e74ee2baf091a93f2dab7effa7453516190b9f0db9877789ca949a079b",
+          "size": 613072,
+          "publishedAt": "2026-12-02T17:56:17.307Z"
         }
       ]
     },
