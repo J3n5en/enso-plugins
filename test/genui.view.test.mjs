@@ -146,6 +146,61 @@ describe('enso.genui view', { timeout: 180_000, skip: chromePath ? false : '没�
     assert.equal(report.submits, 2);
   });
 
+  it('成功提交且没有 form:closed 时表单消失', async () => {
+    await cdp.open(page([
+      leaveForm('f_done', 's_done'),
+      form({
+        id: 'f_skip',
+        title: '可忽略',
+        surfaceId: 's_skip',
+        components: [{ id: 'root', component: 'Text', text: '忽略我' }],
+      }),
+    ]));
+    const report = await cdp.eval(`(async () => {
+      const button = window.__deep('[data-id="f_done"] a2ui-basic-button button')[0];
+      const dismiss = document.querySelector('[data-id="f_skip"] .form-head button');
+      if (!button || !dismiss) {
+        return { missing: { button: !button, dismiss: !dismiss } };
+      }
+      button.click();
+      const start = Date.now();
+      while (document.querySelector('[data-id="f_done"]')) {
+        if (Date.now() - start > 3000) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      dismiss.click();
+      while (document.querySelector('[data-id="f_skip"]')) {
+        if (Date.now() - start > 4000) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      window.__emit('form:shown', {
+        form: {
+          id: 'f_done',
+          title: '外出',
+          createdAt: '2026-04-12T00:00:00.000Z',
+          messages: [{
+            version: '1.0',
+            createSurface: {
+              surfaceId: 's_done_again',
+              catalogId: ${JSON.stringify(CATALOG)},
+              components: [{ id: 'root', component: 'Text', text: '不该回来' }],
+            },
+          }],
+        },
+      });
+      await new Promise((r) => setTimeout(r, 50));
+      return {
+        ids: [...document.querySelectorAll('.form')].map((el) => el.dataset.id),
+        submits: window.__calls.filter((call) => call.method === 'submit').length,
+        dismisses: window.__calls.filter((call) => call.method === 'dismiss').length,
+      };
+    })()`);
+    assert.equal(report.missing, undefined, JSON.stringify(report));
+    assert.deepEqual(report.ids, []);
+    assert.equal(report.submits, 1);
+    assert.equal(report.dismisses, 1);
+  });
+
   it('Slider 不渲染，openUrl 不会打开任何地址', async () => {
     await cdp.open(page([
       form({
