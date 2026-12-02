@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "enso.fileguard",
   "name": "C盘防垃圾",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "icon": "icon.svg",
   "description": "拦住模型把测试、日志、缓存、临时文件写到系统盘、桌面、下载：越界写入直接拒绝，垃圾只待在当前项目的 Temp。",
   "main": "main.mjs",
@@ -109,6 +109,13 @@
         "title": "拦 shell 重定向",
         "description": "bash / powershell 命令里明显把输出写进桌面、下载、系统临时目录时也拒绝（默认开启）。",
         "default": true
+      },
+      {
+        "key": "allowSessionTemp",
+        "type": "boolean",
+        "title": "放行宿主会话临时目录",
+        "description": "放行 <系统 Temp>/enso-session-temp（EnsoCode 随会话清理的临时目录，在 Windows 上位于系统盘）。默认关闭，关闭时一并拦截并改写到当前项目的 Temp。",
+        "default": false
       },
       {
         "key": "extraAllowed",

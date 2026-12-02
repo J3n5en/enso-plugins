@@ -123,6 +123,8 @@ async function toolProjectRoot(args, ctx) {
 }
 
 async function toolCheckPath(args, ctx) {
+  const refreshing = refreshConfig();
+  if (refreshing) await Promise.race([refreshing, sleep(CONFIG_WAIT_MS)]);
   const target = String(args?.path ?? '').trim();
   if (!target) {
     return { content: 'ok=false\nerror: path is required', details: { ok: false, error: 'path is required' } };
@@ -137,6 +139,7 @@ async function toolCheckPath(args, ctx) {
   const result = classify(target, resolved.projectRoot, {
     explicit: args?.explicit === true,
     extraRoots: extraRoots(),
+    allowSessionTemp: flag('allowSessionTemp', false),
   });
   const lines = [
     `ok=true`,
@@ -638,10 +641,13 @@ function rulesText(ctx) {
   const resolved = resolveToolRoot({ workspace: ctx?.projectRoot ?? null });
   const root = resolved.ok ? resolved.projectRoot : '(未打开项目)';
   const tmp = resolved.ok ? tmpLayout(resolved.projectRoot).tmp : '<project>/Temp';
+  const sessionTempNote = flag('allowSessionTemp', false)
+    ? '例外：已开启设置，shell 工具说明里点名给你的 `enso-session-temp` 会话临时目录可以用。'
+    : '包括 `enso-session-temp` 会话临时目录也禁止（除非用户在插件设置里开启「放行宿主会话临时目录」）。';
   return [
     '[C盘防垃圾] 项目垃圾文件纪律（插件 enso.fileguard 每轮注入，优先于默认习惯）',
     `- 垃圾只待在当前项目的 Temp：测试、临时、草稿、日志、缓存、转储、截图产物只写 ${tmp}/{tests,scripts,cache,out}。当前项目根 ${root}。`,
-    '- 禁止写：桌面、下载、文档、图片、音乐、视频、系统临时目录（%TEMP%、/tmp、/var/tmp、%LOCALAPPDATA%\\Temp）、Windows、Program Files、ProgramData、/usr、/etc、/opt、/Applications、Enso 的 logs / cache / scratch。例外：shell 工具说明里点名给你的 `enso-session-temp` 会话临时目录可以用。',
+    `- 禁止写：桌面、下载、文档、图片、音乐、视频、系统临时目录（%TEMP%、/tmp、/var/tmp、%LOCALAPPDATA%\\Temp）、Windows、Program Files、ProgramData、/usr、/etc、/opt、/Applications、Enso 的 logs / cache / scratch。${sessionTempNote}`,
     '- 项目不在系统盘时，不要往系统盘写任何项目产物；正式源码留在项目树里，不要塞进 Temp。',
     `- 写盘前用 ${TOOL_PREFIX}check_path 判断路径；allowed=false 必须换到 ${tmp}/{tests,scripts,cache,out}，不要原样重试。`,
     `- 跑会读 TMP/TEMP/缓存变量的工具前，先取 ${TOOL_PREFIX}temp_env，并在该 shell 里应用。`,
@@ -665,10 +671,12 @@ function blockReason(result, label) {
 function evaluate(ctx, targets) {
   const root = resolveToolRoot({ workspace: ctx?.projectRoot ?? null });
   const projectRoot = root.ok ? root.projectRoot : null;
+  const allowSessionTemp = flag('allowSessionTemp', false);
   for (const target of targets) {
     const result = classify(target, projectRoot, {
       explicit: mentionedByUser(ctx, target),
       extraRoots: extraRoots(),
+      allowSessionTemp,
     });
     if (!result.allowed) return { result, target };
   }
@@ -809,9 +817,10 @@ export async function activate(enso) {
   // 只订阅清单里声明过的两个拦截事件：多订阅未声明的事件会被宿主整包拒载。
   // 会话结束不清理 prompts 也无害：rememberPrompt 里按 200 条上限滚动淘汰。
   eventDisposables = [
-    enso.events.on('before_agent_start', (data, ctx) => {
+    enso.events.on('before_agent_start', async (data, ctx) => {
       rememberPrompt(ctx, data?.prompt);
-      refreshConfig();
+      const refreshing = refreshConfig();
+      if (refreshing) await Promise.race([refreshing, sleep(CONFIG_WAIT_MS)]);
       return { append: rulesText(ctx) };
     }),
     enso.events.on('tool_call', onToolCall),

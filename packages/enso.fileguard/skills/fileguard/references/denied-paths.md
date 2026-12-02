@@ -8,7 +8,7 @@
 
 - 与项目根不同的卷，尤其是项目不在系统盘时的操作系统盘
 - 系统临时目录：`os.tmpdir()`、`%TEMP%`、`%TMP%`、`%TMPDIR%`、`/tmp`、`/var/tmp`、`/private/tmp`
-  - 例外：宿主的会话临时目录 `<系统 Temp>/enso-session-temp[-<uid>]/<会话 id>` 可以用——它是 EnsoCode 自己建、带归属标记、随会话删除并 7 天过期的目录，shell 工具说明会直接点名它
+  - 可选开关：宿主的会话临时目录 `<系统 Temp>/enso-session-temp[-<uid>]/<会话 id>` 默认同样拦截（避免在 Windows 下写入系统盘）；仅在插件设置中开启 `allowSessionTemp` 后放行
 - 用户媒体目录：桌面、下载、文档、图片、音乐、视频、电影（`~/…` 以及 XDG user-dirs）
 - Windows：`%LOCALAPPDATA%\Temp`、`%SystemRoot%`、`%ProgramFiles%`、`%ProgramFiles(x86)%`、`%ProgramData%`、`%SystemDrive%\Temp`
 - macOS：`/System`、`/Library`、`/Applications`、`~/Library/Caches`、`~/Library/Logs`
