@@ -745,6 +745,7 @@ test('markSubmitted 关闭表单、写入 via owner，且不注入', async () =>
     assert.deepEqual(await handlers.get('markSubmitted')(args, { sessionId: 'root::child' }), { ok: true });
     const afterRetry = (await storedForms(dataDir)).find((form) => form.id === shown.formId);
     assert.deepEqual(afterRetry, beforeRetry);
+    assert.equal(injected.length, 0);
     assert.deepEqual(
       emitted.filter((event) => event.name === 'form.closed' && event.data.formId === shown.formId).length,
       2,
@@ -771,7 +772,7 @@ test('markSubmitted 关闭表单、写入 via owner，且不注入', async () =>
       () => handlers.get('markSubmitted')({ formId: replaced.formId, action: 'submit', dataModel: {} }, { sessionId: 'root' }),
       /表单已被替换/,
     );
-    assert.equal(injected.length, 1);
+    assert.equal(injected.length, 2);
     const foreign = (await storedForms(dataDir)).find((form) => form.id === other.formId);
     assert.equal(foreign.status, 'pending');
   } finally {
