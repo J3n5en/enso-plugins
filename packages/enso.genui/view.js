@@ -1,0 +1,212 @@
+(() => {
+  const root = document.getElementById('forms');
+  const empty = document.getElementById('empty');
+  const count = document.getElementById('count');
+  const forms = new Map();
+  const closed = new Set();
+  const api = window.EnsoA2UI;
+  const enso = window.enso;
+
+  function errorText(err) {
+    if (err && typeof err.message === 'string' && err.message) return err.message;
+    if (typeof err === 'string' && err) return err;
+    return '操作失败，请重试';
+  }
+
+  function clone(value) {
+    if (value == null) return {};
+    try {
+      return JSON.parse(JSON.stringify(value));
+    } catch {
+      return {};
+    }
+  }
+
+  function snapshot(surface) {
+    const value = surface?.dataModel?.get?.('/');
+    return value == null ? {} : clone(value);
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme === 'dark' ? 'dark' : 'light';
+  }
+
+  function paintChrome() {
+    count.textContent = forms.size ? String(forms.size) : '';
+    empty.hidden = forms.size > 0;
+  }
+
+  function updateSection(entry) {
+    entry.section.classList.toggle('busy', entry.busy);
+    entry.section.setAttribute('aria-busy', entry.busy ? 'true' : 'false');
+    entry.dismissBtn.disabled = entry.busy;
+    entry.dismissBtn.textContent = entry.busy ? '处理中…' : '忽略';
+    entry.errorEl.hidden = !entry.error;
+    entry.errorEl.textContent = entry.error || '';
+  }
+
+  function buildSection(entry) {
+    const section = document.createElement('section');
+    section.className = 'form';
+    section.dataset.id = entry.form.id;
+
+    const head = document.createElement('div');
+    head.className = 'form-head';
+    const title = document.createElement('h2');
+    title.textContent = entry.form.title || '未命名表单';
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'ui-btn ui-btn--sm';
+    dismissBtn.textContent = '忽略';
+    dismissBtn.addEventListener('click', () => dismissForm(entry.form.id));
+    head.append(title, dismissBtn);
+
+    const host = document.createElement('div');
+    host.className = 'surface';
+    if (entry.surface) {
+      const el = document.createElement('a2ui-surface');
+      el.surface = entry.surface;
+      host.append(el);
+    }
+
+    const errorEl = document.createElement('p');
+    errorEl.className = 'form-error';
+    errorEl.hidden = true;
+    section.append(head, host, errorEl);
+    entry.section = section;
+    entry.dismissBtn = dismissBtn;
+    entry.errorEl = errorEl;
+    updateSection(entry);
+    return section;
+  }
+
+  function paint() {
+    const seen = new Set();
+    for (const entry of forms.values()) {
+      seen.add(entry.form.id);
+      if (!entry.section) root.append(buildSection(entry));
+      else updateSection(entry);
+    }
+    for (const child of [...root.children]) {
+      if (!seen.has(child.dataset.id)) child.remove();
+    }
+    paintChrome();
+  }
+
+  function remove(id) {
+    const entry = forms.get(id);
+    if (!entry) return;
+    forms.delete(id);
+    entry.section?.remove();
+    try { entry.processor?.dispose?.(); } catch { /* 渲染器没有 dispose 时直接丢掉引用 */ }
+    paintChrome();
+  }
+
+  function onAction(formId, action) {
+    const entry = forms.get(formId);
+    if (!entry || entry.busy || !entry.surface) return;
+    if (!action || typeof action.name !== 'string' || action.name.length === 0) return;
+    entry.busy = true;
+    entry.error = '';
+    updateSection(entry);
+    const payload = {
+      formId,
+      action: action.name,
+      context: clone(action.context ?? {}),
+      dataModel: snapshot(entry.surface),
+    };
+    Promise.resolve(enso.call('submit', payload)).catch((err) => {
+      const current = forms.get(formId);
+      if (!current) return;
+      current.busy = false;
+      current.error = errorText(err);
+      updateSection(current);
+    });
+  }
+
+  function dismissForm(formId) {
+    const entry = forms.get(formId);
+    if (!entry || entry.busy) return;
+    entry.busy = true;
+    entry.error = '';
+    updateSection(entry);
+    Promise.resolve(enso.call('dismiss', { formId })).catch((err) => {
+      const current = forms.get(formId);
+      if (!current) return;
+      current.busy = false;
+      current.error = errorText(err);
+      updateSection(current);
+    });
+  }
+
+  function create(form) {
+    const entry = { form, processor: null, surface: null, busy: false, error: '' };
+    try {
+      const messages = Array.isArray(form.messages) ? form.messages : [];
+      const surfaceId = messages[0]?.createSurface?.surfaceId;
+      if (typeof surfaceId !== 'string' || !surfaceId) throw new Error('表单缺少 surfaceId');
+      const processor = new api.MessageProcessor([api.catalog], (action) => onAction(form.id, action));
+      processor.processMessages(messages);
+      const surface = processor.model.getSurface(surfaceId);
+      if (!surface) throw new Error('表单没有可渲染的 surface');
+      entry.processor = processor;
+      entry.surface = surface;
+    } catch (err) {
+      entry.error = errorText(err);
+    }
+    return entry;
+  }
+
+  function upsert(form) {
+    if (!form || typeof form.id !== 'string' || !form.id) return;
+    if (closed.has(form.id) || forms.has(form.id)) return;
+    forms.set(form.id, create(form));
+    paint();
+  }
+
+  function showFatal(message) {
+    empty.hidden = false;
+    empty.textContent = message;
+  }
+
+  function boot() {
+    if (!api?.catalog || !api.MessageProcessor) {
+      showFatal('渲染包没有加载');
+      document.documentElement.dataset.genui = 'ready';
+      return;
+    }
+    if (!enso || typeof enso.call !== 'function' || typeof enso.on !== 'function') {
+      showFatal('宿主没有提供 enso');
+      document.documentElement.dataset.genui = 'ready';
+      return;
+    }
+    applyTheme(enso.theme);
+    if (typeof enso.onTheme === 'function') enso.onTheme(applyTheme);
+    enso.on('form:shown', (data) => {
+      if (data?.replaces) {
+        closed.add(data.replaces);
+        remove(data.replaces);
+      }
+      upsert(data?.form);
+    });
+    enso.on('form:closed', (data) => {
+      if (!data?.formId) return;
+      closed.add(data.formId);
+      remove(data.formId);
+    });
+    Promise.resolve(enso.call('forms'))
+      .then((result) => {
+        const list = Array.isArray(result?.forms) ? result.forms : [];
+        for (const form of list) upsert(form);
+        paintChrome();
+      })
+      .catch((err) => {
+        showFatal(errorText(err));
+      })
+      .finally(() => {
+        document.documentElement.dataset.genui = 'ready';
+      });
+  }
+
+  boot();
+})();

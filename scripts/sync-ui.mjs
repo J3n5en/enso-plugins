@@ -18,6 +18,7 @@ export const UI_PACKAGES = [
   'enso.example.notes',
   'enso.fingerprint',
   'enso.fanqie',
+  'enso.genui',
   'enso.github',
   'enso.hongguo',
   'enso.kanban',
