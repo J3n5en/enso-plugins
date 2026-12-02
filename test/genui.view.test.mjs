@@ -288,11 +288,10 @@ describe('enso.genui view', { timeout: 180_000, skip: chromePath ? false : '没�
     assert.deepEqual(report.afterClose, ['f_c']);
   });
 
-  it('明暗主题截图', async () => {
+  it('明暗主题截图', {
+    skip: process.env.GENUI_SCREENSHOT_DIR ? false : '未设置 GENUI_SCREENSHOT_DIR',
+  }, async () => {
     const dir = process.env.GENUI_SCREENSHOT_DIR;
-    if (!dir) {
-      throw new Error('未设置 GENUI_SCREENSHOT_DIR，这个子测试应当跳过而不是写 /tmp/genui-view-*.png');
-    }
     mkdirSync(dir, { recursive: true });
     await cdp.open(page([shotForm()], 'light'));
     await cdp.eval(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
