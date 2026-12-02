@@ -147,6 +147,8 @@ test('清单里的工具、权限、视图和方法与注册一致', async () =>
     const tool = manifest.contributes.agentTools[0];
     assert.equal(tool.name, 'ui_show');
     assert.equal(tool.readOnly, true);
+    // 宿主清单校验要求工具 description 不超过 1024 字符（enso-code manifest.ts 的 isNonEmptyString(t.description, 1024)）
+    assert.ok(tool.description.length <= 1024, `ui_show description 有 ${tool.description.length} 字符，超过 1024`);
     assert.equal(tool.parameters.required.includes('title'), true);
     assert.equal(tool.parameters.required.includes('messages'), true);
     assert.match(tool.description, /\[GenUI\]/);
