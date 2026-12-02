@@ -100,3 +100,29 @@ test('发送到 draft 和 new 不调用 session.inject', async () => {
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test('compose 与 send 使用同一段卡片文本，markSent 记到当前会话', async () => {
+  const { handlers, injected, dataDir } = await setup();
+  try {
+    const card = await addCard(handlers, { title: '待发', body: '卡片正文' });
+    const composed = await handlers.get('compose')({ id: card.id }, ctx);
+    assert.equal(composed.cardId, card.id);
+    assert.equal(composed.title, '待发');
+    assert.equal(composed.column, '待办');
+    assert.match(composed.text, /请处理看板卡片「待发」/);
+    assert.match(composed.text, /卡片正文/);
+    await handlers.get('send')({ id: card.id, target: 'current' }, ctx);
+    assert.equal(injected[0].text, composed.text);
+    const marked = await handlers.get('markSent')({ id: card.id }, ctx);
+    const saved = marked.cards.find((item) => item.id === card.id);
+    assert.equal(saved.boundTo, 'current-1');
+    assert.equal(saved.sentTo, 'current-1');
+    assert.equal(typeof saved.sentAt, 'number');
+    await assert.rejects(
+      () => handlers.get('markSent')({ id: card.id }, { projectRoot: ctx.projectRoot }),
+      /会话/
+    );
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

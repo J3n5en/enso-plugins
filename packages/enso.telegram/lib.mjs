@@ -736,6 +736,16 @@ export function senderOf(action) {
 }
 
 /**
+ * 一次注入交给宿主的身份。
+ * 秘书会话一律带 sender、不标 trusted，由宿主按秘书联系方式认主人。
+ * 普通会话保持原样：管理员只标 trusted，其余带 sender。
+ */
+export function deliveryOf({ trusted, secretary, action }) {
+  if (secretary || !trusted) return { trusted: false, sender: senderOf(action) };
+  return { trusted: true };
+}
+
+/**
  * 把一条 update 归类成动作。state 就地更新（上下文缓存/待批准/名册）。
  * bot: { id, username }；now: ms；members：匿名管理员所在群或频道身份那个频道的 getChatAdministrators 结果（null 为没读到）。
  */

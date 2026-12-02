@@ -206,18 +206,23 @@ export function activate(enso) {
       }
     }).then((b) => view(b, ctx));
 
-  // 把卡片交给会话：bound 绑定会话 / current 当前会话直接开跑；new 新建会话并预填；draft 插入输入框
-  enso.renderer.handle('send', async (args, ctx) => {
-    const board = await locked(() => load(fileFor(ctx)));
-    const card = find(board, args?.id);
-    const col = board.columns.find((c) => c.id === card.column)?.name ?? card.column;
+  const cardPrompt = (board, card) => {
+    const column = board.columns.find((c) => c.id === card.column)?.name ?? card.column;
     const text = [
-      `请处理看板卡片「${card.title}」（id: ${card.id}，当前列：${col}）`,
+      `请处理看板卡片「${card.title}」（id: ${card.id}，当前列：${column}）`,
       card.body,
       '开始和完成时用 kanban_upsert 移动这张卡片到相应的列，必要时在 body 里补充进展。',
     ]
       .filter(Boolean)
       .join('\n\n');
+    return { cardId: card.id, title: card.title, column, text };
+  };
+
+  // 把卡片交给会话：bound 绑定会话 / current 当前会话直接开跑；new 新建会话并预填；draft 插入输入框
+  enso.renderer.handle('send', async (args, ctx) => {
+    const board = await locked(() => load(fileFor(ctx)));
+    const card = find(board, args?.id);
+    const { text } = cardPrompt(board, card);
     if (args?.target === 'draft') {
       await enso.composer.insertText({ text });
       return view(board, ctx);
@@ -237,5 +242,15 @@ export function activate(enso) {
       throw error;
     }
     return setBound(ctx, card.id, sessionId, true);
+  });
+
+  enso.renderer.handle('compose', async (args, ctx) => {
+    const board = await locked(() => load(fileFor(ctx)));
+    return cardPrompt(board, find(board, args?.id));
+  });
+
+  enso.renderer.handle('markSent', async (args, ctx) => {
+    if (!ctx?.sessionId) throw new Error('请先打开一个会话');
+    return setBound(ctx, args?.id, ctx.sessionId, true);
   });
 }

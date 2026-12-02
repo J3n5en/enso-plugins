@@ -851,6 +851,40 @@ test('注入参数：管理员 trusted:true 且不带 sender；普通用户 trus
   assert.match(user.text, /<\\\/untrusted-content>/, '闭合标签被中和');
 });
 
+test('普通会话管理员仍 trusted:true 且不带 sender', async () => {
+  const t = await setup({ sessions: [{ id: 's1', title: '主线', kind: 'normal' }] });
+  await t.pair();
+  await runPoll(t);
+  t.message('部署一下');
+  await runPoll(t);
+  assert.equal(t.injected.length, 1);
+  assert.equal(t.injected[0].trusted, true);
+  assert.equal('sender' in t.injected[0], false);
+});
+
+test('秘书会话：管理员带 sender.userId 且不标 trusted', async () => {
+  const t = await setup({ sessions: [{ id: 's1', title: '秘书', kind: 'secretary' }] });
+  await t.pair();
+  await runPoll(t);
+  t.message('处理这个');
+  await runPoll(t);
+  assert.equal(t.injected.length, 1);
+  assert.equal(t.injected[0].trusted, false);
+  assert.equal(t.injected[0].sender.channel, 'telegram');
+  assert.equal(t.injected[0].sender.userId, '7');
+});
+
+test('秘书会话：普通用户带 sender', async () => {
+  const t = await setup({ sessions: [{ id: 's1', title: '秘书', kind: 'secretary' }] });
+  await groupBound(t);
+  t.message('@enso_bot 帮我也部署', { chat: GROUP, from: BOB });
+  await runPoll(t);
+  const user = t.injected.at(-1);
+  assert.equal(user.trusted, false);
+  assert.equal(user.sender.channel, 'telegram');
+  assert.equal(user.sender.userId, '8');
+});
+
 test('攒批按角色隔离：管理员与普通用户同窗口发言各自投递，信任不串', async () => {
   const t = await setup();
   await groupBound(t);
@@ -1153,10 +1187,10 @@ test('cancelPair：关闭配对卡片即作废配对码，再 /bind 被拒', asy
   assert.equal((await t.handlers.renderer.state({}, { sessionId: 's1' })).pairing, undefined);
 });
 
-test('清单：1.3.2，展示名与侧栏标题为 Telegram Bot、id 不变，声明 injectTrusted/session.focus 与新方法，工具带 replyTo', async () => {
+test('清单：1.4.0，展示名与侧栏标题为 Telegram Bot、id 不变，声明 injectTrusted/session.focus 与新方法，工具带 replyTo', async () => {
   const { readFile } = await import('node:fs/promises');
   const manifest = JSON.parse(await readFile(new URL('../packages/enso.telegram/enso-plugin.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.version, '1.3.2');
+  assert.equal(manifest.version, '1.4.0');
   for (const tool of manifest.contributes.agentTools) {
     assert.equal(tool.parameters.properties.replyTo?.type, 'integer', `${tool.name} 有 replyTo`);
     assert.ok(!tool.parameters.required.includes('replyTo'), `${tool.name} 的 replyTo 可选`);
