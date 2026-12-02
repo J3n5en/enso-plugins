@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -289,15 +289,20 @@ describe('enso.genui view', { timeout: 180_000, skip: chromePath ? false : '没�
   });
 
   it('明暗主题截图', async () => {
+    const dir = process.env.GENUI_SCREENSHOT_DIR;
+    if (!dir) {
+      throw new Error('未设置 GENUI_SCREENSHOT_DIR，这个子测试应当跳过而不是写 /tmp/genui-view-*.png');
+    }
+    mkdirSync(dir, { recursive: true });
     await cdp.open(page([shotForm()], 'light'));
     await cdp.eval(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
-    const light = await cdp.screenshot('/tmp/genui-view-light.png');
+    const light = await cdp.screenshot(join(dir, 'genui-view-light.png'));
     await cdp.eval(`(async () => {
       window.__setTheme('dark');
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       return document.documentElement.dataset.theme;
     })()`);
-    const dark = await cdp.screenshot('/tmp/genui-view-dark.png');
+    const dark = await cdp.screenshot(join(dir, 'genui-view-dark.png'));
     assert.ok(light.length > 8000, `light screenshot too small: ${light.length}`);
     assert.ok(dark.length > 8000, `dark screenshot too small: ${dark.length}`);
     assert.notEqual(Buffer.compare(light, dark), 0);
