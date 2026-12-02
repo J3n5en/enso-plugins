@@ -7,18 +7,20 @@
   "icon": "icon.svg",
   "description": "秘书调用 ui_show 在侧栏显示一张 A2UI 表单，调用马上返回。你提交或忽略后，结果以消息回到该会话。",
   "main": "main.mjs",
-  "permissions": ["ui.view", "agent.tool", "agent.inject", "agent.injectTrusted", "ui.notify"],
+  "permissions": ["ui.view", "agent.tool", "agent.inject", "ui.notify"],
   "contributes": {
     "views": [{ "id": "form", "title": "表单", "entry": "view.html" }],
     "methods": [
+      { "name": "prepare", "timeoutMs": 30000 },
       { "name": "submit", "timeoutMs": 30000 },
+      { "name": "markSubmitted", "timeoutMs": 30000 },
       { "name": "dismiss", "timeoutMs": 30000 }
     ],
     "agentTools": [
       {
         "name": "ui_show",
         "readOnly": true,
-        "description": "Show a form in the secretary sidebar and return immediately. Do not wait for the user. The answer arrives later as a new message starting with \"[GenUI]\". Pass an A2UI v1.0 messages array. catalogId may be omitted. The tree must include a component with id \"root\". Allowed components: Card, Column, Row, Text, TextField, ChoicePicker, CheckBox, Button, Divider. A Button action must be a server event {\"event\":{\"name\":\"submit\"}} and must not be a client functionCall. Example: {\"title\":\"Name\",\"messages\":[{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"main\",\"dataModel\":{\"name\":\"\"},\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"prompt\",\"name\",\"send\"]},{\"id\":\"prompt\",\"component\":\"Text\",\"text\":\"What is your name?\"},{\"id\":\"name\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"@path\":\"/name\"}},{\"id\":\"send-label\",\"component\":\"Text\",\"text\":\"Send\"},{\"id\":\"send\",\"component\":\"Button\",\"child\":\"send-label\",\"action\":{\"event\":{\"name\":\"submit\"}}}]}}]}. Pass replaceFormId to replace a pending form of this session.",
+        "description": "Show a form in the secretary sidebar and return immediately. Do not wait for the user. The answer arrives later as a new message naming the formId (a host confirmation message in secretary sessions, or one starting with \"[GenUI]\"). Pass an A2UI v1.0 messages array. catalogId may be omitted. The tree must include a component with id \"root\". Allowed components: Card, Column, Row, Text, TextField, ChoicePicker, CheckBox, Button, Divider. A Button action must be a server event {\"event\":{\"name\":\"submit\"}} and must not be a client functionCall. Example: {\"title\":\"Name\",\"messages\":[{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"main\",\"dataModel\":{\"name\":\"\"},\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"prompt\",\"name\",\"send\"]},{\"id\":\"prompt\",\"component\":\"Text\",\"text\":\"What is your name?\"},{\"id\":\"name\",\"component\":\"TextField\",\"label\":\"Name\",\"value\":{\"@path\":\"/name\"}},{\"id\":\"send-label\",\"component\":\"Text\",\"text\":\"Send\"},{\"id\":\"send\",\"component\":\"Button\",\"child\":\"send-label\",\"action\":{\"event\":{\"name\":\"submit\"}}}]}}]}. Pass replaceFormId to replace a pending form of this session.",
         "parameters": {
           "type": "object",
           "properties": {

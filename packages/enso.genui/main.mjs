@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { LIMITS, buildDismissText, buildSubmitText, validateShow } from './forms.mjs';
+import { LIMITS, buildDismissText, buildSubmitText, buttonLabel, ownerSummary, validateShow } from './forms.mjs';
 
 const rootOf = (sessionId) => (typeof sessionId === 'string' && sessionId ? sessionId.split('::')[0] : '');
 
@@ -176,6 +176,7 @@ export function activate(enso) {
       form.closedAt = Date.now();
       prepare(form);
       await save(file, store);
+      if (!inject) return;
       try {
         await inject(form);
       } catch (error) {
@@ -190,6 +191,35 @@ export function activate(enso) {
     await emit(sessionId, 'form:closed', { formId, status });
     return { ok: true };
   };
+
+  enso.renderer.handle('prepare', async (args, ctx) => {
+    const submission = submissionOf(args);
+    const sessionId = requireSession(ctx);
+    return locked(async () => {
+      const store = await load(fileFor(sessionId));
+      const form = store.forms.find((item) => item.id === args?.formId && item.sessionId === sessionId);
+      if (!form) throw new Error('表单不存在或不属于当前会话');
+      if (form.status !== 'pending') throw new Error(closedMessage(form.status));
+      const button = buttonLabel(form.messages, args?.sourceComponentId, submission.action);
+      const summary = ownerSummary(form.title, button);
+      const payload = {
+        formId: form.id,
+        title: form.title,
+        button,
+        action: submission.action,
+        context: submission.context,
+        data: submission.dataModel,
+      };
+      let encoded;
+      try {
+        encoded = JSON.stringify(payload);
+      } catch {
+        throw new Error('提交内容无法序列化成 JSON');
+      }
+      if (encoded.length > LIMITS.payloadChars) throw new Error('提交内容超过 32KB');
+      return { summary, payload };
+    });
+  });
 
   enso.renderer.handle('submit', async (args, ctx) => {
     const submission = submissionOf(args);
@@ -206,9 +236,15 @@ export function activate(enso) {
           text: buildSubmitText(form, submission),
           deliverAs: 'followUp',
           triggerTurn: true,
-          trusted: true,
         }),
     );
+  });
+
+  enso.renderer.handle('markSubmitted', async (args, ctx) => {
+    const submission = submissionOf(args);
+    return closeForm(ctx, args?.formId, 'submitted', (form) => {
+      form.submission = { ...submission, via: 'owner' };
+    });
   });
 
   enso.renderer.handle('dismiss', async (args, ctx) =>
@@ -218,7 +254,6 @@ export function activate(enso) {
         text: buildDismissText(form),
         deliverAs: 'nextTurn',
         triggerTurn: false,
-        trusted: true,
       }),
     ),
   );

@@ -39,6 +39,8 @@ export const LIMITS = Object.freeze({
   action: 200,
   submitBytes: 32 * 1024,
   injectChars: 32 * 1024,
+  summary: 200,
+  payloadChars: 32 * 1024,
 });
 
 const OPS = new Set(['createSurface', 'updateComponents', 'updateDataModel']);
@@ -209,4 +211,35 @@ export function buildSubmitText(form, submission) {
 
 export function buildDismissText(form) {
   return `[GenUI] 用户忽略了表单「${form.title}」（formId: ${form.id}），没有提交数据。`;
+}
+
+export function buttonLabel(messages, sourceComponentId, action) {
+  if (typeof sourceComponentId !== 'string' || sourceComponentId.length === 0) return action;
+  const byId = new Map();
+  for (const message of messages) {
+    const list = message?.createSurface?.components ?? message?.updateComponents?.components;
+    if (!Array.isArray(list)) continue;
+    for (const component of list) {
+      if (component && typeof component.id === 'string') byId.set(component.id, component);
+    }
+  }
+  const button = byId.get(sourceComponentId);
+  if (!button || button.component !== 'Button' || typeof button.child !== 'string') return action;
+  const label = byId.get(button.child);
+  if (!label || label.component !== 'Text' || typeof label.text !== 'string') return action;
+  return label.text;
+}
+
+export function ownerSummary(title, button) {
+  const head = '提交表单「';
+  const mid = '」：点了「';
+  const tail = '」';
+  const room = LIMITS.summary - head.length - mid.length - tail.length;
+  let titleText = typeof title === 'string' ? title : '';
+  let buttonText = typeof button === 'string' ? button : '';
+  if (titleText.length + buttonText.length > room) {
+    titleText = titleText.slice(0, Math.max(0, room - buttonText.length));
+    if (titleText.length + buttonText.length > room) buttonText = buttonText.slice(0, room - titleText.length);
+  }
+  return `${head}${titleText}${mid}${buttonText}${tail}`;
 }

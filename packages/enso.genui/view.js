@@ -41,6 +41,7 @@
     entry.section.setAttribute('aria-busy', entry.busy ? 'true' : 'false');
     entry.dismissBtn.disabled = entry.busy;
     entry.dismissBtn.textContent = entry.busy ? '处理中…' : '忽略';
+    entry.errorEl.className = entry.tone === 'note' ? 'form-note' : 'form-error';
     entry.errorEl.hidden = !entry.error;
     entry.errorEl.textContent = entry.error || '';
   }
@@ -111,13 +112,67 @@
     Promise.resolve(call).then(
       () => closeLocal(formId),
       (err) => {
-        const current = forms.get(formId);
-        if (!current) return;
-        current.busy = false;
-        current.error = errorText(err);
-        updateSection(current);
+        showFeedback(formId, errorText(err), 'error');
       },
     );
+  }
+
+  function showFeedback(formId, text, tone) {
+    const current = forms.get(formId);
+    if (!current) return;
+    current.busy = false;
+    current.error = text;
+    current.tone = tone;
+    updateSection(current);
+  }
+
+  function sendsAsOwner() {
+    return enso.session?.kind === 'secretary' && typeof enso.submitAsOwner === 'function';
+  }
+
+  function actionArgs(formId, action, entry) {
+    const args = {
+      formId,
+      action: action.name,
+      context: clone(action.context ?? {}),
+      dataModel: snapshot(entry.surface),
+    };
+    if (typeof action.sourceComponentId === 'string' && action.sourceComponentId) {
+      args.sourceComponentId = action.sourceComponentId;
+    }
+    return args;
+  }
+
+  async function submitOwner(formId, args) {
+    let prep;
+    try {
+      prep = await enso.call('prepare', args);
+    } catch (err) {
+      showFeedback(formId, errorText(err), 'error');
+      return;
+    }
+    let result;
+    try {
+      result = await enso.submitAsOwner({
+        formId,
+        summary: prep.summary,
+        payload: prep.payload,
+      });
+    } catch (err) {
+      showFeedback(formId, errorText(err), 'error');
+      return;
+    }
+    if (!result || result.sent !== true) {
+      showFeedback(formId, '已取消，表单仍未提交', 'note');
+      return;
+    }
+    try {
+      await enso.call('markSubmitted', args);
+    } catch (err) {
+      showFeedback(formId, `已发送给秘书，但标记表单失败：${errorText(err)}`, 'error');
+      return;
+    }
+    closeLocal(formId);
   }
 
   function onAction(formId, action) {
@@ -126,14 +181,14 @@
     if (!action || typeof action.name !== 'string' || action.name.length === 0) return;
     entry.busy = true;
     entry.error = '';
+    entry.tone = 'error';
     updateSection(entry);
-    const payload = {
-      formId,
-      action: action.name,
-      context: clone(action.context ?? {}),
-      dataModel: snapshot(entry.surface),
-    };
-    settle(formId, enso.call('submit', payload));
+    const args = actionArgs(formId, action, entry);
+    if (sendsAsOwner()) {
+      submitOwner(formId, args);
+      return;
+    }
+    settle(formId, enso.call('submit', args));
   }
 
   function dismissForm(formId) {
