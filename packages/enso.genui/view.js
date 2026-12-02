@@ -102,6 +102,24 @@
     paintChrome();
   }
 
+  function closeLocal(formId) {
+    closed.add(formId);
+    remove(formId);
+  }
+
+  function settle(formId, call) {
+    Promise.resolve(call).then(
+      () => closeLocal(formId),
+      (err) => {
+        const current = forms.get(formId);
+        if (!current) return;
+        current.busy = false;
+        current.error = errorText(err);
+        updateSection(current);
+      },
+    );
+  }
+
   function onAction(formId, action) {
     const entry = forms.get(formId);
     if (!entry || entry.busy || !entry.surface) return;
@@ -115,13 +133,7 @@
       context: clone(action.context ?? {}),
       dataModel: snapshot(entry.surface),
     };
-    Promise.resolve(enso.call('submit', payload)).catch((err) => {
-      const current = forms.get(formId);
-      if (!current) return;
-      current.busy = false;
-      current.error = errorText(err);
-      updateSection(current);
-    });
+    settle(formId, enso.call('submit', payload));
   }
 
   function dismissForm(formId) {
@@ -130,13 +142,7 @@
     entry.busy = true;
     entry.error = '';
     updateSection(entry);
-    Promise.resolve(enso.call('dismiss', { formId })).catch((err) => {
-      const current = forms.get(formId);
-      if (!current) return;
-      current.busy = false;
-      current.error = errorText(err);
-      updateSection(current);
-    });
+    settle(formId, enso.call('dismiss', { formId }));
   }
 
   function create(form) {
