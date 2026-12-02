@@ -22,7 +22,7 @@ description: 把测试文件、临时文件、草稿脚本、日志、转储、�
 2. 优先倾倒场：`<project>/Temp/`（`tests`、`scripts`、`cache`、`out`）。
 3. 不要写到其他卷。项目在 `D:` / `/data` / 其他盘时，不要在系统盘创建这些文件。
 4. 即使项目本身在系统盘，也只待在该项目文件夹内。不要溢到桌面、下载、文档、图片、系统临时目录、`%LOCALAPPDATA%\Temp`。
-5. 不要把操作系统临时目录、EnsoCode 的 logs / cache / Crashpad 目录、`~/.cache` 当作项目文件的倾倒场。唯一例外：shell 工具说明里点名给你的 `enso-session-temp` 会话临时目录（宿主自己建的、随会话删除）。
+5. 不要把操作系统临时目录、EnsoCode 的 logs / cache / Crashpad 目录、`~/.cache` 当作项目文件的倾倒场。宿主会话临时目录 `enso-session-temp` 默认同样禁止（仅当用户在插件设置里开启 `allowSessionTemp` 时才放行）。
 6. 优先用相对项目根的路径。工具需要绝对路径时，从项目根生成。
 7. 用户要求保留的正式源码放进项目树，不要放进 `Temp`。一次性文件放 `Temp`，用完可删。
 

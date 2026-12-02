@@ -102,10 +102,12 @@ test('符号链接场景：合法软链项目与 sessionTemp 放行，指向垃�
     const escaped = classify(path.join(realProject, 'escape-link', 'junk.txt'), realProject);
     assert.equal(escaped.allowed, false);
 
-    // 宿主 sessionTemp（macOS 下经 /var -> /private/var 软链）应放行
+    // 宿主 sessionTemp 默认拒绝，开启 allowSessionTemp 后放行（含 macOS /var -> /private/var 软链）
     const sessionFile = path.join(sessionTempRoot(), 'sess-1', 'out.txt');
-    const sessRes = classify(sessionFile, realProject);
-    assert.equal(sessRes.allowed, true, sessRes.reasons.join('; '));
+    const sessDenied = classify(sessionFile, realProject);
+    assert.equal(sessDenied.allowed, false);
+    const sessAllowed = classify(sessionFile, realProject, { allowSessionTemp: true });
+    assert.equal(sessAllowed.allowed, true, sessAllowed.reasons.join('; '));
   });
 });
 
@@ -230,6 +232,24 @@ test('fileToolTargets 与 onToolCall 端到端拦截、配置开关及四个工�
         ctx
       );
       assert.equal(allowedTmp, undefined);
+
+      // 宿主 sessionTemp 默认拦截
+      const sessionFile = path.join(sessionTempRoot(), 's1', 'tmp.txt');
+      const blockedSess = await onToolCall({ toolName: 'write', input: { path: sessionFile } }, ctx);
+      assert.equal(blockedSess?.block, true);
+      const startDenied = await handlers.before_agent_start({ prompt: 'hi' }, ctx);
+      assert.match(startDenied.append, /也禁止/);
+
+      // 开启 allowSessionTemp 后放行且提示词同步更新
+      deactivate();
+      cfg = { enforce: true, guardShell: true, allowSessionTemp: true, extraAllowed: extraDir };
+      await activate(mockEnso);
+      const allowedSess = await onToolCall({ toolName: 'write', input: { path: sessionFile } }, ctx);
+      assert.equal(allowedSess, undefined);
+      const chkSess = await toolCheckPath({ path: sessionFile }, ctx);
+      assert.equal(chkSess.details.allowed, true);
+      const startAllowed = await handlers.before_agent_start({ prompt: 'hi' }, ctx);
+      assert.match(startAllowed.append, /已开启设置/);
 
       // 放行 extraAllowed 目录
       const allowedExtra = await onToolCall(

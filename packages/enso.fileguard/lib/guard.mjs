@@ -552,6 +552,7 @@ export function formatEnv(mapping, shell) {
 export function classify(inputPath, projectRoot, options = {}) {
   const evalCtx = createEvalContext();
   const extras = (options.extraRoots || []).map((item) => safeAllowedRoot(item, evalCtx)).filter(Boolean);
+  const allowSessionTemp = options.allowSessionTemp === true;
   const raw = String(inputPath ?? '');
 
   if (!projectRoot) {
@@ -564,7 +565,7 @@ export function classify(inputPath, projectRoot, options = {}) {
         reasons: ['relative path without a known project root'],
       };
     }
-    return judgeAbsolute(target, null, extras, options.explicit, evalCtx);
+    return judgeAbsolute(target, null, extras, options.explicit, evalCtx, allowSessionTemp);
   }
 
   const rootPolicy = validateProjectRoot(projectRoot, evalCtx);
@@ -576,10 +577,10 @@ export function classify(inputPath, projectRoot, options = {}) {
 
   const effectiveRoot = rootPolicy.projectRoot;
   const target = resolvePath(raw, effectiveRoot);
-  return judgeAbsolute(target, effectiveRoot, extras, options.explicit, evalCtx);
+  return judgeAbsolute(target, effectiveRoot, extras, options.explicit, evalCtx, allowSessionTemp);
 }
 
-function judgeAbsolute(target, root, extras, explicit, evalCtx) {
+function judgeAbsolute(target, root, extras, explicit, evalCtx, allowSessionTemp = false) {
   const targetInfo = canonicalPath(target);
   if (!targetInfo.ok) {
     return {
@@ -614,14 +615,16 @@ function judgeAbsolute(target, root, extras, explicit, evalCtx) {
     }
   }
 
-  const sessionTemp = canonicalPath(sessionTempRoot());
-  if (sessionTemp.ok && isRelativeTo(canonicalTarget, sessionTemp.path)) {
-    return {
-      path: target,
-      projectRoot: root,
-      allowed: true,
-      reasons: ['inside EnsoCode session temp dir'],
-    };
+  if (allowSessionTemp) {
+    const sessionTemp = canonicalPath(sessionTempRoot());
+    if (sessionTemp.ok && isRelativeTo(canonicalTarget, sessionTemp.path)) {
+      return {
+        path: target,
+        projectRoot: root,
+        allowed: true,
+        reasons: ['inside EnsoCode session temp dir'],
+      };
+    }
   }
 
   for (const extra of extras) {

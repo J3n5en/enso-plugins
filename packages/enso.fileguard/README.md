@@ -28,7 +28,7 @@
 
 禁止：桌面、下载、文档、系统临时目录；项目在其他盘时禁止写到系统盘；Windows、Program Files、`/usr`、`/etc`、`/Applications`；EnsoCode 的 `logs` / `cache` / `scratch`。
 
-两个例外都来自宿主自己：`<userData>/scratch/<会话 id>` 这类临时会话工作区（它就是该会话的项目根，写进去等同于写进"项目"），以及 `<系统 Temp>/enso-session-temp[-<uid>]/<会话 id>` 会话临时目录（PowerShell 工具说明里点名的那个）。
+临时会话工作区 `<userData>/scratch/<会话 id>` 是该会话的项目根，写进去等同于写进"项目"；宿主会话临时目录 `<系统 Temp>/enso-session-temp[-<uid>]/<会话 id>` 位于系统临时目录（Windows 下即 C 盘），**默认也一并拦截**，如需放行可在设置里开启 `allowSessionTemp`。
 
 ## 拦截范围与边界
 
@@ -43,6 +43,7 @@
 | --- | --- | --- | --- |
 | `enforce` | boolean | `true` | 关掉后只注入规则，不再拒绝写入 |
 | `guardShell` | boolean | `true` | shell 写入目标检查 |
+| `allowSessionTemp` | boolean | `false` | 放行 `<系统 Temp>/enso-session-temp` 宿主会话临时目录（默认关闭以防写进系统盘） |
 | `extraAllowed` | string | 空 | 额外放行的绝对路径根，每行一个或用分号 `;` 分隔 |
 
 ## 权限与数据流
