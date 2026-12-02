@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-02T00:11:34.393Z",
-  "sequence": 163,
+  "generatedAt": "2026-12-02T11:27:18.244Z",
+  "sequence": 164,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -2540,11 +2540,11 @@
       "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.swarm.svg",
       "category": "productivity",
       "readme": {
-        "path": "packages/enso.swarm/0.1.14.readme.md",
-        "sha256": "e191a56bae45103b961bfd08c04305f48e4c892194a6db7c9c890f3bd5919b0a",
-        "size": 11523
+        "path": "packages/enso.swarm/0.1.15.readme.md",
+        "sha256": "c090d274762fd2781b537d59520bfff673429c5c706d69b60f18ba153fe54459",
+        "size": 11933
       },
-      "latest": "0.1.14",
+      "latest": "0.1.15",
       "versions": [
         {
           "version": "0.1.10",
@@ -2625,6 +2625,26 @@
           "sha256": "0a37c7da2dd0e8513e0dbb68f012b5a7ecea14c7eb5da35874deeae6a7860b57",
           "size": 721031,
           "publishedAt": "2026-11-28T14:37:28.015Z"
+        },
+        {
+          "version": "0.1.15",
+          "engines": {
+            "enso": ">=0.3.14"
+          },
+          "permissions": [
+            "agent.inject",
+            "agent.injectTrusted",
+            "agent.observe",
+            "agent.tool",
+            "process.background",
+            "session.focus",
+            "session.read",
+            "ui.view"
+          ],
+          "path": "packages/enso.swarm/0.1.15.zip",
+          "sha256": "1aca2e37adbc1d477ffaddf61bb989fd70a2b365af2256d4871ead7a1f84e8ba",
+          "size": 735155,
+          "publishedAt": "2026-12-02T11:27:18.244Z"
         }
       ]
     },
