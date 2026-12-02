@@ -538,6 +538,46 @@ function reviveMemberSession(sessionId) {
   }
 }
 
+/** The host lists subagent models as "provider/name"; the row shows the name. */
+const modelName = (value) => String(value || '').trim().split('/').pop().slice(0, 64);
+
+/** The model a member's session runs on, as the host last reported it. */
+function setMemberModel(sessionId, model) {
+  const name = modelName(model);
+  if (!sessionId || !name) return;
+  for (const conv of swarmConvs()) {
+    const roster = readRoster(conv);
+    if (!roster) continue;
+    let changed = false;
+    for (const member of Object.values(roster.members)) {
+      const m = member && typeof member === 'object' ? member : null;
+      if (!m || m.session_id !== sessionId || m.model === name) continue;
+      m.model = name;
+      changed = true;
+    }
+    if (changed) writeJsonAtomic(join(swarmDir(conv), 'members.json'), roster);
+  }
+}
+
+/**
+ * A worker's model from the coordinator's own spawn: the model it passed, or
+ * the one the host's receipt says it defaulted to. Spawns run before bind, so
+ * the member is found by the spawn's name in the coordinator's swarm.
+ */
+function noteSpawnedModel(leadSession, data) {
+  const input = data && data.input && typeof data.input === 'object' ? data.input : null;
+  if (!input || data.isError || input.operation !== 'spawn') return;
+  if (!String(input.agent_type || '').startsWith('swarm:')) return;
+  const defaulted = /used (\S+), the first configured subagent model/.exec(String(data.content || ''));
+  const model = modelName(typeof input.model === 'string' ? input.model : defaulted ? defaulted[1] : '');
+  const conv = convId(leadSession);
+  const roster = readRoster(conv);
+  const m = roster && roster.members[String(input.name || '')];
+  if (!model || !m || m.model === model) return;
+  m.model = model;
+  writeJsonAtomic(join(swarmDir(conv), 'members.json'), roster);
+}
+
 function markRead(conv, name) {
   const roster = readRoster(conv);
   if (!roster || !roster.members[name]) return;
@@ -548,7 +588,7 @@ function markRead(conv, name) {
   writeJsonAtomic(join(swarmDir(conv), 'members.json'), roster);
 }
 
-function addMember(ctx, conv, { name, brief, role, model }) {
+function addMember(ctx, conv, { name, brief, role }) {
   const safeName = String(name || '').trim().toLowerCase();
   if (!NAME_RE.test(safeName)) return { error: `invalid member name ${JSON.stringify(name)}: lowercase letters, digits and dashes, up to 24` };
   if (RESERVED.has(safeName) || safeName === MAIN) return { error: `"${safeName}" is reserved` };
@@ -564,7 +604,6 @@ function addMember(ctx, conv, { name, brief, role, model }) {
     // Added, briefed, not yet spawned: parked on the board.
     wake_mode: 'mentions',
     key,
-    ...(model ? { model: String(model) } : {}),
   };
   writeJsonAtomic(join(swarmDir(conv), 'members.json'), roster);
   const text = String(brief || '').trim();
@@ -939,7 +978,7 @@ export async function activate(inner) {
           (m) =>
             `${m.name}\t${m.role}\t${goneLabel(m)}` +
             `\t${m.posts} posts\tlast #${m.last_post}` +
-            `${m.activity ? `\t${m.activity}` : ''}\t${m.model || 'session model'}`
+            `${m.activity ? `\t${m.activity}` : ''}\t${m.model || 'default model'}`
         ),
       ].join('\n'),
     };
@@ -1027,8 +1066,15 @@ export async function activate(inner) {
       const agent = ctx && ctx.agent;
       return String((agent && agent.sessionId) || (ctx && ctx.sessionId) || '');
     };
-    enso.events.on('agent_start', (_data, ctx) => {
+    // A session names its model when it switches (model_select) and, on hosts
+    // that send it, when a turn starts (agent_start.model).
+    const modelId = (data) => (data && typeof data.modelId === 'string' ? data.modelId : '');
+    enso.events.on('agent_start', (data, ctx) => {
       setMemberParked(turnSession(ctx), false);
+      setMemberModel(turnSession(ctx), modelId(data && data.model));
+    });
+    enso.events.on('model_select', (data, ctx) => {
+      setMemberModel(turnSession(ctx), modelId(data));
     });
     enso.events.on('agent_end', (_data, ctx) => {
       setMemberParked(turnSession(ctx), true);
@@ -1045,8 +1091,9 @@ export async function activate(inner) {
     enso.events.on('tool_call', (data, ctx) => {
       noteMemberActivity(toolSession(ctx), String((data && data.toolName) || ''), data && data.input);
     });
-    enso.events.on('tool_result', (_data, ctx) => {
+    enso.events.on('tool_result', (data, ctx) => {
       touchMemberTranscript(toolSession(ctx));
+      if (data && data.toolName === 'subagent') noteSpawnedModel(String((ctx && ctx.sessionId) || ''), data);
     });
   }
 

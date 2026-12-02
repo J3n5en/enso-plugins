@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "enso.swarm",
   "name": "Swarm",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "蜂群：一个协调者把活拆给几个独立会话，通过共享消息板协作，侧栏是 AGY 的原版看板（Board / Members / Graph / Raw）。",
   "icon": "logo.svg",
   "engines": {
@@ -60,10 +60,6 @@
                 "monitor"
               ],
               "description": "For add: worker (default), narrator (owns the Overview), or monitor (watches for stalls)."
-            },
-            "model": {
-              "type": "string",
-              "description": "For add: optional model id the worker should run on."
             },
             "key": {
               "type": "string",
@@ -291,6 +287,9 @@
       },
       {
         "event": "agent_end"
+      },
+      {
+        "event": "model_select"
       }
     ]
   }

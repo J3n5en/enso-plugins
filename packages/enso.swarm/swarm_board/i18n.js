@@ -268,6 +268,9 @@
     // 成员卡片的 title 是一整串："name · role · Active · 3 posts\nClick to hide…"。
     [/ · (Active|Waiting|Killed) · /g, (m, state) => ` · ${{ Active: '进行中', Waiting: '等待中', Killed: '已结束' }[state]} · `],
     [/(\w+) \(you\)/g, '$1（你）'],
+    // 成员行右侧的 "default model · #3"，以及成员卡片 title 里的同一段。
+    [/^default model(?= · |$)/, '默认模型'],
+    [/ · default model · /g, ' · 默认模型 · '],
     [/Click to hide from the board/g, '点击从看板隐藏'],
     [/^From (.+)$/, '来自 $1'],
     [/^To (.+)$/, '发给 $1'],
