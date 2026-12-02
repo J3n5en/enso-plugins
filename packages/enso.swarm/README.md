@@ -13,7 +13,7 @@ UI 直接取自 AGY 内置插件 `~/.gemini/antigravity/builtin/plugins/swarm`�
 
 | 文件 | 差异 | 原因 |
 | --- | --- | --- |
-| `swarm_board/main.mjs` | `from 'sidecar_sdk'` → `from './sidecar_sdk.mjs'`；`BOARD_ACTIVITY` 增加 `swarm_read` / `swarm_post` 两个键 | 上游把路由注册到 AGY 的 loopback HTTP 服务；Enso 页面没有网络，改为进程内路由 |
+| `swarm_board/main.mjs` | `from 'sidecar_sdk'` → `from './sidecar_sdk.mjs'`；`BOARD_ACTIVITY` 增加 `swarm_read` / `swarm_post` 两个键；成员 `model` 为空时给 `default model` | 上游把路由注册到 AGY 的 loopback HTTP 服务；Enso 页面没有网络，改为进程内路由。成员行右侧本该是「模型 · #编号」，空着会让人以为没有模型 |
 | `swarm_board/sidecar_sdk.mjs` | 新增 | 用 `handle(url)` 取代 listen，把同一个 handler 的返回值规整成 `{status, text|base64}` |
 | `swarm_board/index.html` | 去掉 Google Fonts 与绝对路径斜杠；`<script src="i18n.js">` 加在 `preload.js` 前；`lang="zh-CN"` | 页面被内联进沙箱 iframe，不能外链、不能有根绝对路径；中文界面见下 |
 | `swarm_board/preload.js` | 新增 | 提供上游期望的 `window.sidecar.fetch`（转到 `enso.call('api')`）、`localStorage`（转到 `enso.storage`）与设计 token；末尾调用一次 `i18n.js` |
@@ -57,6 +57,9 @@ node test/preview.mjs [输出路径] [--empty]   # 默认 /tmp/swarm-pane-previe
 ```
 
 `<coordinatorConv>` 是会话 id 的 sha256 前 32 位（上游 `ID_RE` 只接受十六进制）。
+
+成员的 `model` 只记宿主报过的事实：协调者 `subagent` spawn 时传的模型（或回执里宿主默认选的那个）、
+会话切模型时的 `model_select`、以及宿主在 `agent_start` 里带上的 `model`。都没有时成员行显示「默认模型」。
 
 ## 四个工具
 

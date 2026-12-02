@@ -849,7 +849,7 @@ function buildSnapshot(appData, id, dir, { roster, msgs, sourceKey, boardKey = s
     return {
       name,
       conversation_id: m.conversation_id || '',
-      model: m.model || '',
+      model: m.model || 'default model',
       role,
       wake_mode: m.wake_mode || '',
       status: remote ? remoteStatusOf(m, tr) : statusOf(m, tr),
