@@ -129,7 +129,7 @@ export function activate(enso) {
     }
     const payload = { form: clone(viewOf(shown.form)) };
     if (shown.replaces) payload.replaces = shown.replaces;
-    await emit(sessionId, 'form:shown', payload);
+    await emit(sessionId, 'form.shown', payload);
     return { formId: shown.form.id, status: 'shown' };
   });
 
@@ -188,7 +188,7 @@ export function activate(enso) {
         throw new Error(`${status === 'submitted' ? '提交' : '忽略'}失败，表单仍可重试：${detail}`);
       }
     });
-    await emit(sessionId, 'form:closed', { formId, status });
+    await emit(sessionId, 'form.closed', { formId, status });
     return { ok: true };
   };
 

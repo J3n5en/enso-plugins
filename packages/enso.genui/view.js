@@ -243,14 +243,14 @@
     }
     applyTheme(enso.theme);
     if (typeof enso.onTheme === 'function') enso.onTheme(applyTheme);
-    enso.on('form:shown', (data) => {
+    enso.on('form.shown', (data) => {
       if (data?.replaces) {
         closed.add(data.replaces);
         remove(data.replaces);
       }
       upsert(data?.form);
     });
-    enso.on('form:closed', (data) => {
+    enso.on('form.closed', (data) => {
       if (!data?.formId) return;
       closed.add(data.formId);
       remove(data.formId);
