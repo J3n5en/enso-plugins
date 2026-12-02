@@ -425,6 +425,159 @@ describe('enso.genui view', { timeout: 180_000, skip: chromePath ? false : '没�
     assert.equal(markFailed.shown, true);
   });
 
+  it('发送成功后标记失败只重试标记，不再打开确认条', async () => {
+    const host = {
+      session: { sessionId: 'sec', projectId: 'proj', kind: 'secretary' },
+      submitAsOwner: true,
+      storage: {},
+    };
+    await cdp.open(page([leaveForm('f_once', 's_once')], 'light', host));
+    const report = await cdp.eval(`(async () => {
+      window.__handle = {
+        prepare() { return { summary: '摘要', payload: { n: 1 } }; },
+        markSubmitted() {
+          window.__markFails = (window.__markFails || 0) + 1;
+          if (window.__markFails === 1) return Promise.reject(new Error('磁盘失败'));
+          return { ok: true };
+        },
+      };
+      const button = window.__deep('[data-id="f_once"] a2ui-basic-button button')[0];
+      if (!button) return { missing: true };
+      button.click();
+      const start = Date.now();
+      while (!document.querySelector('.form-error')?.textContent?.includes('已发送给秘书，但标记表单失败')) {
+        if (Date.now() - start > 3000) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const retry = [...document.querySelectorAll('button')].find((el) => el.textContent === '重试标记');
+      const dismiss = document.querySelector('[data-id="f_once"] .form-head button');
+      const surface = document.querySelector('[data-id="f_once"] .surface');
+      const afterFail = {
+        error: document.querySelector('.form-error')?.textContent || '',
+        retryShown: Boolean(retry && !retry.hidden),
+        dismissLocked: !dismiss || dismiss.hidden || dismiss.disabled,
+        surfaceBlocked: surface ? getComputedStyle(surface).pointerEvents === 'none' : false,
+        stored: window.__storage['genui.sent.f_once'] || null,
+        owner: window.__owner.length,
+        marks: window.__calls.filter((call) => call.method === 'markSubmitted').length,
+      };
+      button.click();
+      await new Promise((r) => setTimeout(r, 80));
+      const afterClick = {
+        owner: window.__owner.length,
+        submit: window.__calls.filter((call) => call.method === 'submit').length,
+        prepare: window.__calls.filter((call) => call.method === 'prepare').length,
+        marks: window.__calls.filter((call) => call.method === 'markSubmitted').length,
+      };
+      if (!retry) return { afterFail, afterClick, missingRetry: true };
+      retry.click();
+      while (document.querySelector('[data-id="f_once"]')) {
+        if (Date.now() - start > 4000) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return {
+        afterFail,
+        afterClick,
+        gone: !document.querySelector('[data-id="f_once"]'),
+        storedAfter: window.__storage['genui.sent.f_once'] ?? null,
+        marks: window.__calls.filter((call) => call.method === 'markSubmitted').map((call) => call.args),
+        methods: window.__calls.map((call) => call.method).filter((method) => method !== 'forms'),
+      };
+    })()`);
+    assert.equal(report.missing, undefined, JSON.stringify(report));
+    assert.equal(report.missingRetry, undefined, JSON.stringify(report));
+    assert.match(report.afterFail.error, /已发送给秘书，但标记表单失败：磁盘失败/);
+    assert.equal(report.afterFail.retryShown, true);
+    assert.equal(report.afterFail.dismissLocked, true);
+    assert.equal(report.afterFail.surfaceBlocked, true);
+    assert.equal(report.afterFail.owner, 1);
+    assert.equal(report.afterFail.marks, 1);
+    const stored = JSON.parse(report.afterFail.stored);
+    assert.equal(stored.formId, 'f_once');
+    assert.equal(stored.action, 'submit_leave');
+    assert.deepEqual(report.marks[0], stored);
+    assert.equal(report.afterClick.owner, 1);
+    assert.equal(report.afterClick.submit, 0);
+    assert.equal(report.afterClick.prepare, 1);
+    assert.equal(report.afterClick.marks, 1);
+    assert.equal(report.gone, true);
+    assert.equal(report.storedAfter, null);
+    assert.deepEqual(report.methods, ['prepare', 'markSubmitted', 'markSubmitted']);
+  });
+
+  it('重载后用已保存的发送参数补标记，不再打开确认条', async () => {
+    const sent = {
+      formId: 'f_boot',
+      action: 'submit_leave',
+      sourceComponentId: 'go',
+      context: { from: 'leave' },
+      dataModel: { note: '', ok: false, drink: [] },
+    };
+    await cdp.open(page([leaveForm('f_boot', 's_boot')], 'light', {
+      session: { sessionId: 'sec', projectId: 'proj', kind: 'secretary' },
+      submitAsOwner: true,
+      storage: { 'genui.sent.f_boot': JSON.stringify(sent) },
+    }));
+    const report = await cdp.eval(`(async () => {
+      const start = Date.now();
+      while (document.querySelector('[data-id="f_boot"]') || window.__storage['genui.sent.f_boot']) {
+        if (Date.now() - start > 3000) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return {
+        methods: window.__calls.map((call) => call.method).filter((method) => method !== 'forms'),
+        mark: window.__calls.find((call) => call.method === 'markSubmitted')?.args,
+        owner: window.__owner.length,
+        gone: !document.querySelector('[data-id="f_boot"]'),
+        stored: window.__storage['genui.sent.f_boot'] ?? null,
+      };
+    })()`);
+    assert.deepEqual(report.methods, ['markSubmitted']);
+    assert.deepEqual(report.mark, sent);
+    assert.equal(report.owner, 0);
+    assert.equal(report.gone, true);
+    assert.equal(report.stored, null);
+
+    await cdp.open(page([], 'light', {
+      session: { sessionId: 'sec', projectId: 'proj', kind: 'secretary' },
+      submitAsOwner: true,
+      storage: {
+        'genui.sent.f_old': JSON.stringify(sent),
+        'genui.sent.f_bye': JSON.stringify({ ...sent, formId: 'f_bye' }),
+      },
+    }));
+    const cleared = await cdp.eval(`(async () => {
+      window.__emit('form.shown', {
+        replaces: 'f_old',
+        form: {
+          id: 'f_new',
+          title: '新的',
+          createdAt: '2026-04-12T00:00:00.000Z',
+          messages: [{
+            version: '1.0',
+            createSurface: {
+              surfaceId: 's_new',
+              catalogId: ${JSON.stringify(CATALOG)},
+              components: [{ id: 'root', component: 'Text', text: '新的' }],
+            },
+          }],
+        },
+      });
+      window.__emit('form.closed', { formId: 'f_bye', status: 'submitted' });
+      await new Promise((r) => setTimeout(r, 30));
+      return {
+        old: window.__storage['genui.sent.f_old'] ?? null,
+        bye: window.__storage['genui.sent.f_bye'] ?? null,
+        methods: window.__calls.map((call) => call.method).filter((method) => method !== 'forms'),
+        owner: window.__owner.length,
+      };
+    })()`);
+    assert.equal(cleared.old, null);
+    assert.equal(cleared.bye, null);
+    assert.deepEqual(cleared.methods, []);
+    assert.equal(cleared.owner, 0);
+  });
+
   it('点击时才读取会话，非秘书路径只调用 submit', async () => {
     await cdp.open(page([leaveForm('f_late', 's_late')], 'light', {
       session: { sessionId: 'sec', projectId: 'proj', kind: 'normal' },
@@ -626,12 +779,25 @@ function page(forms, theme = 'light', host = {}) {
 
 function renderPage(forms, theme, host) {
   const session = host.session === undefined ? null : host.session;
+  const storage = host.storage && typeof host.storage === 'object' ? host.storage : null;
   const ownerHook = host.submitAsOwner ? `
       submitAsOwner(input) {
         window.__owner.push(JSON.parse(JSON.stringify(input)));
         const result = window.__ownerResult;
         if (result && result.error) return Promise.reject(new Error(result.error));
         return Promise.resolve(result);
+      },` : '';
+  const storageHook = storage ? `
+      storage: {
+        get(key) {
+          return Object.prototype.hasOwnProperty.call(window.__storage, key) ? window.__storage[key] : null;
+        },
+        set(key, value) {
+          window.__storage[key] = String(value);
+        },
+        remove(key) {
+          delete window.__storage[key];
+        },
       },` : '';
   const view = readFileSync(join(viewDir, 'view.html'), 'utf8');
   let html = view.replace(/<link\s+rel="stylesheet"\s+href="([^"]+)"\s*\/?>/g, (_tag, href) => {
@@ -649,6 +815,7 @@ function renderPage(forms, theme, host) {
     window.__calls = [];
     window.__owner = [];
     window.__ownerResult = { sent: true };
+    window.__storage = ${JSON.stringify(storage || {})};
     window.__csp = [];
     window.__opened = [];
     window.__forms = ${JSON.stringify(forms)};
@@ -671,6 +838,7 @@ function renderPage(forms, theme, host) {
         if (method === 'forms') return Promise.resolve({ forms: window.__forms });
         return Promise.resolve({ ok: true });
       },${ownerHook}
+      ${storageHook}
       on(name, fn) {
         (listeners[name] || (listeners[name] = [])).push(fn);
       },

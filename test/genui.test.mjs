@@ -741,12 +741,37 @@ test('markSubmitted 关闭表单、写入 via owner，且不注入', async () =>
     });
     const listed = await handlers.get('forms')({}, { sessionId: 'root' });
     assert.equal(listed.forms.some((form) => form.id === shown.formId), false);
-    await assert.rejects(() => handlers.get('markSubmitted')(args, { sessionId: 'root::child' }), /表单已提交/);
+    const beforeRetry = (await storedForms(dataDir)).find((form) => form.id === shown.formId);
+    assert.deepEqual(await handlers.get('markSubmitted')(args, { sessionId: 'root::child' }), { ok: true });
+    const afterRetry = (await storedForms(dataDir)).find((form) => form.id === shown.formId);
+    assert.deepEqual(afterRetry, beforeRetry);
+    assert.deepEqual(
+      emitted.filter((event) => event.name === 'form.closed' && event.data.formId === shown.formId).length,
+      2,
+    );
     await assert.rejects(
       () => handlers.get('markSubmitted')({ formId: other.formId, action: 'submit', dataModel: {} }, { sessionId: 'root' }),
       /表单不存在或不属于当前会话/,
     );
-    assert.equal(injected.length, 0);
+    const fallback = await show(tools, { title: '普通提交', messages: columnForm() }, 'root');
+    const fallbackArgs = { formId: fallback.formId, action: 'submit', context: { ticket: 't1' }, dataModel: { name: 'Ada' } };
+    assert.deepEqual(await handlers.get('submit')(fallbackArgs, { sessionId: 'root' }), { ok: true });
+    await assert.rejects(() => handlers.get('markSubmitted')(fallbackArgs, { sessionId: 'root::child' }), /表单已提交/);
+    const fallbackStored = (await storedForms(dataDir)).find((form) => form.id === fallback.formId);
+    assert.equal(fallbackStored.submission.via, undefined);
+    const dismissed = await show(tools, { title: '已忽略', messages: columnForm() }, 'root');
+    assert.deepEqual(await handlers.get('dismiss')({ formId: dismissed.formId }, { sessionId: 'root' }), { ok: true });
+    await assert.rejects(
+      () => handlers.get('markSubmitted')({ formId: dismissed.formId, action: 'submit', dataModel: {} }, { sessionId: 'root' }),
+      /表单已忽略/,
+    );
+    const replaced = await show(tools, { title: '将被替换', messages: columnForm() }, 'root');
+    await show(tools, { title: '换上的', messages: columnForm(), replaceFormId: replaced.formId }, 'root::child');
+    await assert.rejects(
+      () => handlers.get('markSubmitted')({ formId: replaced.formId, action: 'submit', dataModel: {} }, { sessionId: 'root' }),
+      /表单已被替换/,
+    );
+    assert.equal(injected.length, 1);
     const foreign = (await storedForms(dataDir)).find((form) => form.id === other.formId);
     assert.equal(foreign.status, 'pending');
   } finally {
