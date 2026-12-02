@@ -143,7 +143,7 @@ export function activate(enso) {
 
   const requireCred = async () => {
     const cred = await credential();
-    if (!cred) throw new Error('未登录 GitHub：在 GitHub 面板里登录，或安装 gh 并执行 gh auth login');
+    if (!cred) throw Object.assign(new Error('未登录 GitHub：在 GitHub 面板里登录，或安装 gh 并执行 gh auth login'), { code: 'NO_CREDENTIAL' });
     return cred;
   };
 

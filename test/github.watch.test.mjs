@@ -6,7 +6,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { activate } from '../packages/enso.github/main.mjs';
-import { createWatcher, neutralizeTags, senderOfDelivery } from '../packages/enso.github/watch.mjs';
+import { createWatcher, errorKindOf, neutralizeTags, senderOfDelivery } from '../packages/enso.github/watch.mjs';
 
 const T0 = Date.parse('2025-03-01T00:00:00Z');
 const MIN = 60_000;
@@ -33,6 +33,7 @@ function fakeGitHub(env) {
     const reset = Math.floor((env.reset ?? env.clock + 3600_000) / 1000);
     const headers = { 'X-RateLimit-Limit': '5000', 'X-RateLimit-Remaining': String(env.remaining ?? 4999), 'X-RateLimit-Reset': String(reset) };
     const forced = env.fail?.(path);
+    if (forced instanceof Error) throw forced;
     if (forced) return { status: forced, headers, data: { message: 'boom' } };
     const url = new URL(path, 'https://api.github.com');
     for (const [re, fn] of routes) {
@@ -426,21 +427,267 @@ test('unwatch 后 tick 不再请求，仓库状态一并删除', async () => {
   assert.deepEqual(await s.w.unwatch('s1'), { ok: true });
 });
 
-test('连续失败只告警一次，恢复后清零', async () => {
+/** 宿主 EnsoCode#804 githubPollQuiet 认的 0.6.1 提示行与摘要前缀；新文案都不该被它接手 */
+const HOST_ALERT_LINE = /^- (\S+) 轮询连续失败 \d+ 次：(.+)（恢复后自动继续）$/u;
+const HOST_SUMMARY_PREFIX = 'GitHub 轮询持续失败：';
+const assertHostIgnores = (text) => {
+  assert.ok(!text.startsWith(HOST_SUMMARY_PREFIX));
+  for (const line of text.split('\n')) assert.doesNotMatch(line.trim(), HOST_ALERT_LINE);
+};
+/** 每 31 分钟一轮（退避上限 30 分钟），每轮都跑完投递 */
+const failFor = async (s, rounds, gap = 31 * MIN) => {
+  for (let i = 0; i < rounds; i++) {
+    await s.step(gap);
+    await s.fire();
+  }
+};
+const pick = (input) => ({ triggerTurn: input.triggerTurn, kind: input.kind, deliverAs: input.deliverAs });
+
+test('errorKindOf：只有网络层与 5xx 算瞬时', () => {
+  const cases = [
+    [new Error('fetch failed'), 'network'],
+    [new Error('ECONNRESET'), 'network'],
+    [Object.assign(new Error('read failed'), { code: 'ETIMEDOUT' }), 'network'],
+    [new Error('getaddrinfo ENOTFOUND api.github.com'), 'network'],
+    [new Error('UND_ERR_CONNECT_TIMEOUT'), 'network'],
+    [new Error('socket hang up'), 'network'],
+    [Object.assign(new Error('GitHub 502：Bad Gateway'), { status: 502 }), 'server'],
+    [Object.assign(new Error('x'), { status: 401 }), 'auth'],
+    [Object.assign(new Error('GitHub 403：Resource not accessible'), { status: 403 }), 'auth'],
+    [Object.assign(new Error('GitHub 403：You have exceeded a secondary rate limit'), { status: 403 }), 'rate_limit'],
+    [Object.assign(new Error('GitHub 429：Too Many Requests'), { status: 429 }), 'rate_limit'],
+    [Object.assign(new Error('仓库不存在或无权访问'), { status: 404 }), 'not_found'],
+    [Object.assign(new Error('GitHub 422：x'), { status: 422 }), 'client'],
+    [Object.assign(new Error('未登录 GitHub'), { code: 'NO_CREDENTIAL' }), 'auth'],
+    [new Error('Unexpected token < in JSON'), 'unknown'],
+    [undefined, 'unknown'],
+  ];
+  for (const [e, kind] of cases) assert.equal(errorKindOf(e), kind, String(e?.message));
+});
+
+test('瞬时失败的提示不叫醒、带 kind:alert，恢复说明也不叫醒', async () => {
   const s = setup();
   await s.w.watch('s1', { repos: ['o/r'], events: ['pr_opened'] });
   s.env.fail = () => 500;
-  for (let i = 0; i < 6; i++) {
-    await s.step(31 * MIN);
-    await s.fire();
-  }
+  await failFor(s, 6);
   assert.equal(s.env.injected.length, 1);
-  assert.deepEqual(s.lines(s.texts()[0]), ['- o/r 轮询连续失败 3 次：GitHub 500：boom（恢复后自动继续）']);
+  assert.deepEqual(pick(s.env.injected[0]), { triggerTurn: false, kind: 'alert', deliverAs: 'followUp' });
+  assert.deepEqual(s.lines(s.texts()[0]), [
+    '- o/r 轮询暂时失败（GitHub 服务端 5xx）：已连续 3 次，最近错误 GitHub 500：boom；会自动重试，恢复后另行说明，现在无需处理',
+  ]);
+  assertHostIgnores(s.texts()[0]);
   const st = await s.w.status('s1');
-  assert.deepEqual([st.repos['o/r'].failures, st.repos['o/r'].error], [6, 'GitHub 500：boom']);
+  assert.deepEqual([st.repos['o/r'].failures, st.repos['o/r'].error, st.repos['o/r'].errorKind], [6, 'GitHub 500：boom', 'server']);
   s.env.fail = null;
+  await failFor(s, 1);
+  assert.equal(s.env.injected.length, 2);
+  assert.deepEqual(pick(s.env.injected[1]), { triggerTurn: false, kind: 'alert', deliverAs: 'followUp' });
+  assert.match(s.lines(s.texts()[1])[0], /^- o\/r 轮询已恢复：此前连续失败 6 次、约 2\.\d 小时/);
+  assertHostIgnores(s.texts()[1]);
+  const ok = (await s.w.status('s1')).repos['o/r'];
+  assert.deepEqual([ok.failures, ok.errorKind, ok.failingSince], [0, undefined, undefined]);
+  await failFor(s, 3);
+  assert.equal(s.env.injected.length, 2, '恢复后没有新失败就不再提示');
+});
+
+test('网络错误持续 6 小时只发一条叫醒摘要，之后不再重复', async () => {
+  const s = setup();
+  await s.w.watch('s1', { repos: ['o/r'], events: ['pr_opened'] });
+  s.env.fail = () => new Error('fetch failed');
+  await failFor(s, 12);
+  assert.equal(s.env.injected.length, 1, '11 个间隔约 5.7 小时，还不到摘要');
+  assert.equal(s.env.injected[0].triggerTurn, false);
+  await failFor(s, 1);
+  assert.equal(s.env.injected.length, 2);
+  const summary = s.env.injected[1];
+  assert.deepEqual(pick(summary), { triggerTurn: true, kind: 'alert', deliverAs: 'followUp' });
+  assert.match(s.lines(summary.text)[0], /^- o\/r 轮询持续失败约 6\.2 小时（\d{4}-\d\d-\d\d \d\d:\d\d 起）：共失败 13 次，最近错误类别 网络（fetch failed）/);
+  assertHostIgnores(summary.text);
+  await failFor(s, 20);
+  assert.equal(s.env.injected.length, 2, '同一次故障只发一次摘要');
+  s.env.fail = null;
+  await failFor(s, 1);
+  assert.deepEqual(pick(s.env.injected[2]), { triggerTurn: false, kind: 'alert', deliverAs: 'followUp' });
+  assert.match(s.texts()[2], /轮询已恢复：此前连续失败 33 次/);
+});
+
+test('恢复后再失败重新计时：新故障先发不叫醒提示，满 6 小时才再发摘要', async () => {
+  const s = setup();
+  await s.w.watch('s1', { repos: ['o/r'], events: ['pr_opened'] });
+  s.env.fail = () => new Error('ECONNRESET');
+  await failFor(s, 10);
+  s.env.fail = null;
+  await failFor(s, 1);
+  assert.deepEqual(s.env.injected.map((x) => x.triggerTurn), [false, false]);
+  s.env.fail = () => new Error('ECONNRESET');
+  await failFor(s, 3);
+  assert.equal(s.env.injected.length, 3);
+  assert.deepEqual(pick(s.env.injected[2]), { triggerTurn: false, kind: 'alert', deliverAs: 'followUp' });
+  assert.match(s.texts()[2], /已连续 3 次/);
+  await failFor(s, 9);
+  assert.equal(s.env.injected.length, 3, '前一次故障的 5 小时不算进这一次');
+  await failFor(s, 1);
+  assert.equal(s.env.injected.length, 4);
+  assert.equal(s.env.injected[3].triggerTurn, true);
+  assert.match(s.texts()[3], /轮询持续失败约 6\.2 小时/);
+});
+
+for (const [status, label] of [
+  [401, '鉴权'],
+  [403, '鉴权'],
+  [404, '仓库不存在或无权访问'],
+  [429, '限流'],
+]) {
+  test(`${status} 要用户动手：第 3 次失败照旧叫醒，之后不再补摘要`, async () => {
+    const s = setup();
+    await s.w.watch('s1', { repos: ['o/r'], events: ['pr_opened'] });
+    s.env.fail = () => status;
+    await failFor(s, 3);
+    assert.equal(s.env.injected.length, 1);
+    assert.deepEqual(pick(s.env.injected[0]), { triggerTurn: true, kind: 'alert', deliverAs: 'followUp' });
+    assert.match(s.lines(s.texts()[0])[0], new RegExp(`^- o/r 轮询失败，需要处理（${label}）：已连续 3 次`));
+    assertHostIgnores(s.texts()[0]);
+    await failFor(s, 20);
+    assert.equal(s.env.injected.length, 1);
+    s.env.fail = null;
+    await failFor(s, 1);
+    assert.deepEqual(pick(s.env.injected[1]), { triggerTurn: false, kind: 'alert', deliverAs: 'followUp' });
+  });
+}
+
+test('先是瞬时失败，转成 401 后仍叫醒一次', async () => {
+  const s = setup();
+  await s.w.watch('s1', { repos: ['o/r'], events: ['pr_opened'] });
+  s.env.fail = () => new Error('fetch failed');
+  await failFor(s, 4);
+  s.env.fail = () => 401;
+  await failFor(s, 3);
+  assert.deepEqual(s.env.injected.map((x) => x.triggerTurn), [false, true]);
+  assert.match(s.texts()[1], /需要处理（鉴权）：已连续 5 次，最近错误 GitHub 认证失败/);
+  s.env.fail = () => new Error('fetch failed');
+  await failFor(s, 20);
+  assert.equal(s.env.injected.length, 2, '叫醒过就不再补持续失败摘要');
+});
+
+test('睡眠或时钟拨快不整段计入失败时长', async () => {
+  const s = setup();
+  await s.w.watch('s1', { repos: ['o/r'], events: ['pr_opened'] });
+  s.env.fail = () => new Error('fetch failed');
+  await failFor(s, 3);
+  await failFor(s, 1, 8 * 60 * MIN);
+  assert.equal(s.env.injected.length, 1);
+  assert.equal(s.env.injected[0].triggerTurn, false);
+  await failFor(s, 8);
+  assert.equal(s.env.injected.length, 1, '约 1 + 0.5 + 4.1 小时，不到 6 小时');
+  await failFor(s, 2);
+  assert.equal(s.env.injected.length, 2);
+  assert.equal(s.env.injected[1].triggerTurn, true);
+});
+
+test('时钟回拨：照常轮询，回拨那段不计时也不提前摘要', async () => {
+  const s = setup();
+  await s.w.watch('s1', { repos: ['o/r'], events: ['pr_opened'] });
+  s.env.fail = () => new Error('fetch failed');
+  await failFor(s, 3);
+  s.env.clock -= 3 * 60 * MIN;
+  await s.step(MIN);
+  await s.fire();
+  assert.equal((await s.w.status('s1')).repos['o/r'].failures, 4, '回拨后不必等墙钟追回 3 小时');
+  await failFor(s, 9);
+  assert.equal(s.env.injected.length, 1, '回拨后的间隔记 0：2 + 9 个 31 分钟，约 5.7 小时');
+  await failFor(s, 1);
+  assert.equal(s.env.injected.length, 2);
+  assert.equal(s.env.injected[1].triggerTurn, true);
+});
+
+test('提示和真实事件同批投递时照常叫醒，不带 kind', async () => {
+  const s = setup();
+  await s.w.watch('s1', { repos: ['o/r'], events: ['pr_opened'] });
+  s.env.fail = () => 500;
+  await failFor(s, 2);
   await s.step(31 * MIN);
-  assert.equal((await s.w.status('s1')).repos['o/r'].failures, 0);
+  s.env.fail = null;
+  s.openPR(7);
+  await s.step(31 * MIN);
+  await s.fire();
+  assert.equal(s.env.injected.length, 1);
+  assert.deepEqual(pick(s.env.injected[0]), { triggerTurn: true, kind: undefined, deliverAs: 'followUp' });
+  const lines = s.lines(s.texts()[0]);
+  assert.ok(lines.some((l) => l.includes('PR #7')));
+  assert.ok(lines.some((l) => l.includes('轮询已恢复：此前连续失败 3 次')));
+  assert.ok(!lines.some((l) => l.includes('轮询暂时失败')), '已恢复的故障提示不再投');
+});
+
+test('0.6.1 留下的 alerted:true 升级后不重复发瞬时提示，满 6 小时照样补摘要，恢复时补一条不叫醒说明', async () => {
+  const s = setup();
+  await s.w.watch('s1', { repos: ['o/r'], events: ['pr_opened'] });
+  s.env.fail = () => 500;
+  await failFor(s, 3);
+  const saved = JSON.parse(s.env.saved);
+  saved.watches.s1.alerted = { 'o/r': true };
+  for (const k of ['errorKind', 'failingSince', 'failingMs']) delete saved.repos['o/r'][k];
+  s.env.saved = JSON.stringify(saved);
+  s.w = s.make();
+  await s.w.ready;
+  await failFor(s, 11);
+  assert.equal(s.env.injected.length, 1, '升级后不重复发瞬时提示；旧状态没有失败时长，从升级后算起');
+  await failFor(s, 1);
+  assert.equal(s.env.injected.length, 2);
+  assert.equal(s.env.injected[1].triggerTurn, true);
+  s.env.fail = null;
+  await failFor(s, 1);
+  assert.deepEqual(pick(s.env.injected[2]), { triggerTurn: false, kind: 'alert', deliverAs: 'followUp' });
+});
+
+test('故障中重新订阅：继承提示进度，不再叫醒一次，恢复说明照发', async () => {
+  const s = setup();
+  await s.w.watch('s1', { repos: ['o/r'], events: ['pr_opened'] });
+  s.env.fail = () => new Error('fetch failed');
+  await failFor(s, 13);
+  assert.deepEqual(s.env.injected.map((x) => x.triggerTurn), [false, true]);
+  await s.w.watch('s1', { repos: ['o/r'], events: ['pr_opened', 'issue_opened'] });
+  await failFor(s, 5);
+  assert.equal(s.env.injected.length, 2, '同一次故障不因重订再发摘要');
+  s.env.fail = null;
+  await failFor(s, 1);
+  assert.deepEqual(pick(s.env.injected[2]), { triggerTurn: false, kind: 'alert', deliverAs: 'followUp' });
+});
+
+test('队列满时提示被挤掉不记进度，腾出位置后补发', async () => {
+  const s = setup();
+  await s.w.watch('s1', { repos: ['o/r'], events: ['pr_opened'] });
+  s.env.injectError = new Error('busy');
+  s.env.clock += 10_000;
+  for (let n = 1; n <= 200; n++) s.openPR(n);
+  await s.round();
+  s.env.fail = () => 401;
+  await failFor(s, 3);
+  assert.equal(s.env.injected.length, 0);
+  s.env.injectError = null;
+  await failFor(s, 1);
+  await failFor(s, 1);
+  const texts = s.texts();
+  assert.ok(texts.some((t) => /轮询失败，需要处理（鉴权）/.test(t)), '挤掉的叫醒提示在队列腾空后补上');
+  assert.equal(texts.filter((t) => /需要处理（鉴权）/.test(t)).length, 1);
+});
+
+test('队列满期间反复失败：等着补发的提示不算进「另有 N 条」', async () => {
+  const s = setup();
+  await s.w.watch('s1', { repos: ['o/r'], events: ['pr_opened'] });
+  s.env.injectError = new Error('busy');
+  s.env.clock += 10_000;
+  for (let n = 1; n <= 200; n++) s.openPR(n);
+  await s.round();
+  s.env.fail = () => new Error('fetch failed');
+  await failFor(s, 8);
+  assert.equal((await s.w.status('s1')).pending, 200, 'status 的 pending 也不虚增');
+  s.env.injectError = null;
+  await failFor(s, 1);
+  assert.match(s.texts()[0], /共 1 条；/, '积压合成一条摘要，没有凭空多出的条数');
+  assert.match(s.texts()[0], /积压 200 条/);
+  assert.doesNotMatch(s.texts()[0], /未列出/);
+  await failFor(s, 1);
+  assert.equal(s.texts().filter((t) => /轮询暂时失败/.test(t)).length, 1, '腾出位置后补发一次');
 });
 
 test('PERMISSION_DENIED 只通知一次，队列保留，授权后补投', async () => {
@@ -671,7 +918,7 @@ test('多个触发者、未知操作者、摘要、告警和溢出都不填 user
     await alert.step(31 * MIN);
     await alert.fire();
   }
-  assert.match(alert.texts()[0], /轮询连续失败/);
+  assert.match(alert.texts()[0], /轮询暂时失败/);
   assertSender(alert.env.injected[0], null);
 
   const overflow = setup();

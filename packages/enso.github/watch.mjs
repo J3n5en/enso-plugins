@@ -56,6 +56,10 @@ const MAX_LOOKUPS = 20;
 const KEEP_ITEMS = 300;
 const KEEP_SEEN = 1000;
 const ALERT_AT = 3;
+/** 轮询失败累计这么久（按两次轮询的间隔累加）才发唤醒摘要。与宿主 githubPollQuiet 一致 */
+const SUSTAINED = 6 * 60 * 60_000;
+/** 两次失败轮询之间最多算这么久：退避上限加两分钟余量。睡眠、拨快时钟不整段计入 */
+const MAX_GAP = MAX_BACKOFF + 2 * MIN_POLL;
 const LOW_RATE = 50;
 const GAP = 30 * 60_000;
 const SUMMARY_AT = 10;
@@ -67,6 +71,32 @@ const MAX_QUEUE = 200;
 const RETRY_MS = 5_000;
 const MAX_RETRY_MS = 5 * 60_000;
 const FAIL_NOTIFY_AT = 5;
+
+/** 轮询错误类别。quiet：网络层瞬时失败，提示不叫醒会话；其余要用户动手，照旧叫醒 */
+const ERROR_KINDS = {
+  network: { label: '网络', quiet: true },
+  server: { label: 'GitHub 服务端 5xx', quiet: true },
+  auth: { label: '鉴权', quiet: false, hint: '请确认 token 没过期、有这个仓库的权限' },
+  rate_limit: { label: '限流', quiet: false, hint: '请检查同一 token 是否被别处大量使用' },
+  not_found: { label: '仓库不存在或无权访问', quiet: false, hint: '请确认仓库名和 token 的仓库权限' },
+  client: { label: '请求被拒', quiet: false, hint: '请用 github_watch_status 查看错误' },
+  unknown: { label: '未知', quiet: false, hint: '请用 github_watch_status 查看错误' },
+};
+const NETWORK_RE =
+  /fetch failed|socket hang up|network|timed? ?out|超时|\b(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|EHOSTUNREACH|EPIPE|UND_ERR_\w+)\b/i;
+
+/** 只有带 HTTP 状态 5xx 或认得出的网络错误算瞬时；认不出的一律按要处理算，宁可多叫一次 */
+export function errorKindOf(e) {
+  const status = e?.status;
+  const text = `${e?.code ?? ''} ${e?.message ?? e ?? ''}`;
+  if (e?.code === 'NO_CREDENTIAL' || status === 401) return 'auth';
+  if (status === 429 || (status === 403 && /rate limit/i.test(text))) return 'rate_limit';
+  if (status === 403) return 'auth';
+  if (status === 404) return 'not_found';
+  if (status >= 500) return 'server';
+  if (status >= 400) return 'client';
+  return NETWORK_RE.test(text) ? 'network' : 'unknown';
+}
 
 const same = (a, b) => a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase();
 const anyOf = (list, v) => (list ?? []).some((x) => same(x, v));
@@ -318,6 +348,34 @@ const stamp = (t) => {
   const p = (x) => String(x).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
+
+const span = (ms) => (ms >= 3_600_000 ? `${(ms / 3_600_000).toFixed(1)} 小时` : `${Math.max(1, Math.round(ms / 60_000))} 分钟`);
+
+/**
+ * 轮询故障的提示，文案刻意不用 0.6.1 的「轮询连续失败 N 次：…（恢复后自动继续）」，
+ * 免得宿主 githubPollQuiet 的文案解析再接手计时、补发第二条摘要。
+ */
+const OUTAGE_ITEMS = {
+  quiet: (repo, rs, k) => ({
+    title: `轮询暂时失败（${k.label}）：已连续 ${rs.failures} 次，最近错误 ${clean(rs.error)}；会自动重试，恢复后另行说明，现在无需处理`,
+    wake: false,
+  }),
+  wake: (repo, rs, k) => ({
+    title: `轮询失败，需要处理（${k.label}）：已连续 ${rs.failures} 次，最近错误 ${clean(rs.error)}；${k.hint}`,
+    wake: true,
+  }),
+  sustained: (repo, rs, k) => ({
+    title: `轮询持续失败约 ${span(rs.failingMs)}（${stamp(rs.failingSince)} 起）：共失败 ${rs.failures} 次，最近错误类别 ${k.label}（${clean(rs.error)}）；这期间的 GitHub 动态会延迟，请检查网络或代理，可用 github_watch_status 查看`,
+    wake: true,
+  }),
+  recovered: (repo, rs) => ({
+    title: `轮询已恢复：此前连续失败 ${rs.failures} 次、约 ${span(rs.failingMs ?? 0)}，之后的动态照常投递`,
+    wake: false,
+  }),
+};
+const outageItem = (type, repo, rs) => ({ repo, kind: 'alert', events: {}, ...OUTAGE_ITEMS[type](repo, rs, ERROR_KINDS[rs.errorKind] ?? ERROR_KINDS.unknown) });
+/** 提示类型 → 这次故障里记下的进度 */
+const OUTAGE_FLAG = { quiet: 'noted', wake: 'woke', sustained: 'summarized' };
 
 /** 把 session.list 的结果贴到监听上。列表失败或已满 cap 时无法判断会话是否还在。 */
 export function attachSessions(watches, listed, cap = 200) {
@@ -616,6 +674,7 @@ export function createWatcher({ request, login, inject, notify, load, save, clai
     const facts = [];
     const run = { wait: MIN_POLL, truncated: false };
     const prevOk = rs.lastOkAt;
+    const prevPollAt = rs.lastPollAt;
     let failure = null;
     rs.lastPollAt = now();
     try {
@@ -675,24 +734,50 @@ export function createWatcher({ request, login, inject, notify, load, save, clai
         diffRuns(repo, rs, branch, got, facts);
         got.commit();
       }
-      Object.assign(rs, { lastOkAt: now(), nextPollAt: now() + run.wait, failures: 0, error: undefined });
-      for (const w of watchersOf(repo)) delete w.alerted[repo];
+      for (const w of watchersOf(repo)) {
+        if (!w.alerted[repo]) continue;
+        delete w.alerted[repo];
+        delete w.queue[`${repo}!alert`];
+        enqueue(w, `${repo}!recovered`, outageItem('recovered', repo, rs));
+      }
+      Object.assign(rs, { lastOkAt: now(), nextPollAt: now() + run.wait, failures: 0, error: undefined, errorKind: undefined, failingSince: undefined, failingMs: undefined });
     } catch (e) {
       if (!e.limited) {
         failure = e;
+        if (rs.failures) rs.failingMs = (rs.failingMs ?? 0) + Math.min(Math.max(now() - (prevPollAt ?? now()), 0), MAX_GAP);
+        else rs.failingMs = 0;
+        if (!rs.failures || rs.failingSince == null) rs.failingSince = now();
         rs.failures = (rs.failures ?? 0) + 1;
         rs.error = e.message;
+        rs.errorKind = errorKindOf(e);
         rs.nextPollAt = now() + Math.min(MIN_POLL * 2 ** (rs.failures - 1), MAX_BACKOFF);
-        if (rs.failures >= ALERT_AT)
-          for (const w of watchersOf(repo)) {
-            if (w.alerted[repo]) continue;
-            w.alerted[repo] = true;
-            enqueue(w, `${repo}!alert`, { repo, kind: 'alert', title: `轮询连续失败 ${rs.failures} 次：${e.message}（恢复后自动继续）`, events: {} });
-          }
+        if (rs.failures >= ALERT_AT) for (const w of watchersOf(repo)) noteOutage(w, repo, rs);
       }
     }
     await dispatch(repo, facts, run.truncated, prevOk);
     return failure;
+  }
+
+  /**
+   * 一次故障里每个会话的提示进度（w.alerted[repo]）：
+   * 瞬时类先发一条不叫醒的提示（noted），累计满 SUSTAINED 再发一条叫醒的摘要（summarized）；
+   * 要用户动手的类别直接叫醒一次（woke），叫醒过就不再补摘要。恢复时清掉并发一条不叫醒的说明。
+   * 三种提示共用一个队列键，没送出的旧提示被新的覆盖；进了队列才记进度。
+   * 队列满时这次不放、也不算溢出，下次失败再试：它没丢，算进「另有 N 条」会让条数一轮轮虚增。
+   */
+  function noteOutage(w, repo, rs) {
+    const a = w.alerted[repo] ?? {};
+    const kind = ERROR_KINDS[rs.errorKind] ?? ERROR_KINDS.unknown;
+    if (a.woke) return;
+    const key = `${repo}!alert`;
+    if (!w.queue[key] && Object.keys(w.queue).length >= MAX_QUEUE) return;
+    let type = null;
+    if (!kind.quiet) type = 'wake';
+    else if (!a.summarized && rs.failingMs >= SUSTAINED) type = 'sustained';
+    else if (!a.noted && !a.summarized) type = 'quiet';
+    if (!type) return;
+    enqueue(w, key, outageItem(type, repo, rs));
+    w.alerted[repo] = { ...a, [OUTAGE_FLAG[type]]: true };
   }
 
   function enqueue(w, key, item) {
@@ -965,12 +1050,15 @@ export function createWatcher({ request, login, inject, notify, load, save, clai
     }
     try {
       const keys = [...new Set(items.flatMap(claimKeysOf))];
+      const quiet = !w.overflow && items.every((it) => it.kind === 'alert' && it.wake === false);
       const result = await inject(
         compact({
           sessionId: sid,
           text: formatDelivery(w, items),
           deliverAs: 'followUp',
-          triggerTurn: true,
+          triggerTurn: !quiet,
+          // 机器可读标记：整批都是插件自己的轮询状态提示，叫不叫醒看 triggerTurn，宿主不必再解析文案
+          kind: items.length && items.every((it) => it.kind === 'alert') ? 'alert' : undefined,
           sender: senderOfDelivery(items, w.overflow),
           claimKey: keys[0],
           claimLabel: items.find((it) => it.claimKey === keys[0])?.claimLabel,
@@ -1022,6 +1110,9 @@ export function createWatcher({ request, login, inject, notify, load, save, clai
       w.queue ??= {};
       w.ready ??= {};
       w.alerted ??= {};
+      // 0.6.1 及以前记的是 true：那条提示已发过，按「瞬时提示已发」接着走，满 6 小时照样补摘要。
+      // 宿主 #804 的计时在内存里，重启或收到本插件任何新文案就作废，不能指望它补
+      for (const [repo, a] of Object.entries(w.alerted)) if (a === true) w.alerted[repo] = { noted: true };
       w.reported = { ...blankReported(), ...(w.reported ?? {}) };
     }
     prune();
@@ -1039,6 +1130,8 @@ export function createWatcher({ request, login, inject, notify, load, save, clai
       nextPollAt: iso(rs.nextPollAt),
       failures: rs.failures ?? 0,
       error: rs.error,
+      errorKind: rs.errorKind,
+      failingSince: iso(rs.failingSince),
     });
   const deliveryOf = (w) =>
     compact({
@@ -1070,7 +1163,9 @@ export function createWatcher({ request, login, inject, notify, load, save, clai
         let dirty = false;
         for (const repo of repos) {
           if (state.rate.until > now()) break;
-          if (now() < (state.repos[repo]?.nextPollAt ?? 0) - SLACK) continue;
+          const next = state.repos[repo]?.nextPollAt ?? 0;
+          // 下次轮询远超退避上限，只能是时钟回拨过：立即轮询，别等墙钟追回来
+          if (now() < next - SLACK && next - now() <= MAX_GAP) continue;
           await pollRepo(repo);
           dirty = true;
         }
@@ -1098,6 +1193,9 @@ export function createWatcher({ request, login, inject, notify, load, save, clai
         const old = state.watches[sid];
         // 重新订阅继承已报事件的去重状态：同一 head 的 pr_ready、同一次关闭不因重订再报一遍
         if (old?.reported) w.reported = { ...blankReported(), ...old.reported };
+        // 故障提示进度和还没送出的提示也继承，免得重订后再叫醒一次或漏掉恢复说明
+        if (old?.alerted) w.alerted = Object.fromEntries(Object.entries(old.alerted).filter(([repo]) => w.repos.includes(repo)));
+        for (const [key, it] of Object.entries(old?.queue ?? {})) if (it.kind === 'alert' && w.repos.includes(it.repo)) enqueue(w, key, it);
         state.watches[sid] = w;
         prune();
         arm(sid);
