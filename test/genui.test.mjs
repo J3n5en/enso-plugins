@@ -76,6 +76,33 @@ function show(tools, args, sessionId) {
   return tools.get('ui_show')(args, { sessionId });
 }
 
+function exampleFromDescription(description) {
+  const marker = 'Example: ';
+  const at = description.indexOf(marker);
+  assert.notEqual(at, -1, 'ui_show description has no Example');
+  const start = description.indexOf('{', at);
+  assert.notEqual(start, -1, 'Example is not JSON');
+  let depth = 0;
+  let inString = false;
+  let escape = false;
+  for (let i = start; i < description.length; i += 1) {
+    const ch = description[i];
+    if (inString) {
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return JSON.parse(description.slice(start, i + 1));
+    }
+  }
+  throw new Error('Example JSON did not close');
+}
+
 test('清单里的工具、权限、视图和方法与注册一致', async () => {
   const { tools, handlers, dataDir } = await setup();
   try {
@@ -111,6 +138,41 @@ test('清单里的工具、权限、视图和方法与注册一致', async () =>
     assert.match(tool.description, /"event"/);
     assert.deepEqual([...handlers.keys()].sort(), ['dismiss', 'forms', 'submit']);
     for (const method of manifest.contributes.methods) assert.equal(handlers.has(method.name), true);
+  } finally {
+    await cleanup(dataDir);
+  }
+});
+
+test('清单里的 ui_show 示例能通过校验并显示', async () => {
+  const { tools, dataDir } = await setup();
+  try {
+    const manifest = JSON.parse(
+      await readFile(new URL('../packages/enso.genui/enso-plugin.json', import.meta.url), 'utf8'),
+    );
+    const tool = manifest.contributes.agentTools.find((item) => item.name === 'ui_show');
+    const example = exampleFromDescription(tool.description);
+    const shown = await show(tools, example, 's-example');
+    assert.equal(shown.status, 'shown');
+    assert.match(shown.formId, /^f_[0-9a-f]{12}$/);
+
+    const create = example.messages[0].createSurface;
+    const byId = new Map(create.components.map((item) => [item.id, item]));
+    const root = byId.get('root');
+    assert.equal(root.component, 'Column');
+    const kids = root.children.map((id) => byId.get(id));
+    const prompt = kids.find((item) => item?.component === 'Text');
+    const field = kids.find((item) => item?.component === 'TextField');
+    const button = kids.find((item) => item?.component === 'Button');
+    assert.ok(prompt, 'Column is missing a Text prompt');
+    assert.ok(field, 'Column is missing a TextField');
+    assert.deepEqual(field.value, { '@path': '/name' });
+    assert.ok(button, 'Column is missing a Button');
+    assert.deepEqual(button.action, { event: { name: 'submit' } });
+    const label = byId.get(button.child);
+    assert.equal(label?.component, 'Text');
+    assert.notEqual(button.child, prompt.id);
+    assert.notEqual(label.text, prompt.text);
+    assert.equal(Object.prototype.hasOwnProperty.call(create.dataModel, 'name'), true);
   } finally {
     await cleanup(dataDir);
   }
