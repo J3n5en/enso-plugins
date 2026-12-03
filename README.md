@@ -195,7 +195,7 @@ CI 里没有 enso-code 仓库，所以这一步只在本地运行。
 PR 合并到 `main` 后，`.github/workflows/publish.yml` 依次执行：
 
 1. 若已有 `dist` 分支，先取出其中的 `v1/`，保留历史 zip 和索引。
-2. `build` + `sign`。带 `package-lock.json` 的插件会先执行 `npm ci --omit=dev`，依赖打进 zip，不提交 `node_modules`。
+2. `build` + `sign`。带 `package-lock.json` 的插件会先用固定的 npm 10.9.9 执行 `npm ci --omit=dev`，依赖打进 zip，不提交 `node_modules`。
 3. 把 `out/v1` 提交并推到 `dist`：`v1/index.json`、`v1/index.json.sig`、`v1/packages/<id>/<version>.zip` 与 `<version>.readme.md`。
 
 客户端内置公钥，源可以是 Worker、jsDelivr 或 GitHub raw，但内容必须对得上同一份签名。
