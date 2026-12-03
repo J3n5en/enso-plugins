@@ -38,6 +38,9 @@ export function indexNow(env = process.env) {
   return date.toISOString();
 }
 
+// CI 发布用的 npm 版本，已发布包的哈希依赖它，改动会让已发布版本重打出不同内容
+const PACKAGE_DEPS_NPM = '10.9.9';
+
 /** 有 package-lock.json 的插件在打包前安装依赖。依赖进发布包，不进 Git。 */
 export function installPackageDeps(root) {
   const packagesDir = join(root, 'packages');
@@ -45,7 +48,10 @@ export function installPackageDeps(root) {
   for (const name of readdirSync(packagesDir)) {
     const dir = join(packagesDir, name);
     if (!existsSync(join(dir, 'package-lock.json'))) continue;
-    const npm = spawnSync('npm', ['ci', '--omit=dev', '--ignore-scripts'], { cwd: dir, encoding: 'utf8' });
+    const npm = spawnSync('npx', ['--yes', `npm@${PACKAGE_DEPS_NPM}`, 'ci', '--omit=dev', '--ignore-scripts'], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
     if (npm.status !== 0) throw new Error(`${name}: npm ci 失败\n${npm.stderr || npm.stdout || ''}`);
   }
 }
