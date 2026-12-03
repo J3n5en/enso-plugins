@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Fenbi Tools</title>
+    <link rel="stylesheet" href="view.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <h1 class="study-brand"><img src="assets/fenbi-study.png" width="24" height="24" alt="" />Fenbi Tools</h1>
+      <button id="account-settings" type="button" class="quiet" hidden>账号设置</button>
+    </header>
+
+    <main>
+      <div id="status" class="notice" role="status"></div>
+      <div id="error" class="notice error" role="alert"></div>
+      <details id="request-diagnostic" class="disclosure" hidden>
+        <summary>请求诊断（脱敏）</summary>
+        <p id="request-note" class="muted" hidden></p>
+        <textarea id="request-summary" aria-label="脱敏请求摘要" rows="4" readonly spellcheck="false"></textarea>
+        <div class="actions"><button id="select-request-summary" type="button">选中摘要</button></div>
+        <p id="request-copy-help" role="status" class="muted"></p>
+      </details>
+
+      <fieldset id="controls" class="controls">
+        <legend class="sr-only">Fenbi Tools 操作</legend>
+
+        <section id="account-panel" aria-labelledby="account-title">
+          <h2 id="account-title" tabindex="-1">账号设置</h2>
+          <p id="account-state" class="muted"></p>
+          <form id="account-form" autocomplete="off" class="stack">
+            <label for="cookie">粉笔 Cookie</label>
+            <input id="cookie" type="password" autocomplete="off" spellcheck="false" maxlength="8192" required aria-describedby="account-help" />
+            <p id="account-help" class="muted">填写自己账号的 Cookie 值。粉笔确认登录失效后才需更换。</p>
+            <label id="remember-field" hidden><input id="remember-login" type="checkbox" /> 在此设备记住登录</label>
+            <label id="new-passphrase-field" class="stack" for="new-passphrase" hidden>设置本地解锁口令
+              <input id="new-passphrase" type="password" autocomplete="off" minlength="10" maxlength="256" />
+            </label>
+            <p id="remember-help" class="muted" hidden></p>
+            <div class="actions">
+              <button id="save-account" type="button" class="primary">保存账号</button>
+              <button id="check-account" type="button" hidden>检查登录</button>
+              <button id="clear-account" type="button" hidden>清除本机记录</button>
+              <button id="return-from-settings" type="button" class="quiet" hidden>返回学习</button>
+            </div>
+          </form>
+          <div id="unlock-panel" class="stack" hidden>
+            <label id="unlock-passphrase-field" class="stack" for="unlock-passphrase">本地解锁口令
+              <input id="unlock-passphrase" type="password" autocomplete="off" maxlength="256" />
+            </label>
+            <div class="actions"><button id="unlock-account" type="button">解锁本机登录</button></div>
+          </div>
+        </section>
+
+        <section id="browse-panel" aria-labelledby="browse-title" hidden>
+          <h2 id="browse-title" tabindex="-1">选择练习</h2>
+          <section class="target-settings" aria-label="目标题库">
+            <div class="study-toolbar">
+              <p id="target-summary" class="muted"></p>
+              <button id="edit-target" type="button" aria-controls="target-picker" aria-expanded="false">选择题库</button>
+            </div>
+            <div id="target-picker" class="stack" hidden>
+              <div id="exam-levels" class="stack"></div>
+              <label id="target-subject-field" class="stack" for="target-subject" hidden>科目<select id="target-subject"></select></label>
+              <p id="target-picker-status" class="muted" role="status"></p>
+              <div class="actions">
+                <button id="apply-target" type="button" class="primary" disabled>使用该题库</button>
+                <button id="use-current-target" type="button">沿用官网当前考试</button>
+                <button id="close-target" type="button" class="quiet">取消</button>
+              </div>
+            </div>
+            <details class="disclosure" id="subject-diagnostic">
+              <summary>科目发现详情</summary>
+              <p id="discovery-status" class="muted"></p>
+              <ul id="discovery-subjects"></ul>
+            </details>
+          </section>
+          <div class="filters">
+            <label for="subject">科目<select id="subject" aria-describedby="subject-region"></select><span id="subject-region" class="muted" hidden></span></label>
+            <label for="kind">题目来源
+              <select id="kind">
+                <option value="practice">专项练习</option>
+                <option value="paper">历年真题</option>
+                <option value="mistakes">错题</option>
+                <option value="favorites">收藏</option>
+                <option value="history">历史记录</option>
+              </select>
+            </label>
+            <label id="paper-label-field" for="paper-label" hidden><span id="catalog-label-title">试卷标签</span><select id="paper-label"></select></label>
+            <label id="question-page-field" for="question-page" hidden><span id="question-page-label">题目页</span><input id="question-page" type="number" min="1" max="1000" step="1" value="1" required /></label>
+          </div>
+          <p id="source-scope" class="muted"></p>
+          <div class="actions browse-actions">
+            <button id="reload" type="button">刷新</button>
+            <div id="saved-attempts" class="actions" aria-label="当前会话未交卷练习" hidden></div>
+            <button id="resume-report" type="button" hidden>查看上次解析</button>
+          </div>
+
+          <ul id="practice-shortcuts" class="entries" aria-label="快捷练习入口" hidden></ul>
+          <nav id="tree-path" class="tree-path" aria-label="分类路径" hidden></nav>
+          <div id="category-actions" class="actions" hidden>
+            <label id="count-field" class="actions" for="count" hidden>知识点专项题量<input id="count" type="number" min="1" max="50" step="1" value="10" required /></label>
+            <button id="start-folder" type="button" hidden disabled>开始此分类</button>
+          </div>
+          <ul id="entries" class="entries" aria-label="题目列表"></ul>
+          <p id="browse-empty" class="empty" hidden></p>
+          <nav id="pagination" class="pagination" aria-label="列表翻页" hidden>
+            <button id="page-prev" type="button">上一页</button>
+            <span id="page-number"></span>
+            <button id="page-next" type="button">下一页</button>
+          </nav>
+        </section>
+
+        <section id="study-panel" aria-labelledby="study-title" hidden>
+          <div class="study-toolbar">
+            <button id="back-to-list" type="button" class="quiet">返回列表</button>
+            <button id="favorite-question" type="button" aria-pressed="false" hidden>收藏</button>
+          </div>
+          <h2 id="study-title" tabindex="-1"></h2>
+          <p id="attempt-scope" class="muted" hidden></p>
+          <p id="exercise-count" class="muted" hidden></p><p id="study-progress" class="muted" role="status"></p>
+          <p id="report-warning" class="notice warning" hidden></p>
+          <details id="report-details" class="disclosure" hidden>
+            <summary>详细报告</summary>
+            <dl id="report-stats" class="stat-list"></dl>
+          </details>
+          <div id="paper-materials" class="stack" hidden></div>
+          <div id="interview-notes" class="stack" hidden></div>
+          <div id="interview-media" class="stack" hidden></div>
+          <nav id="interview-pagination" class="pagination" aria-label="面试题翻页" hidden>
+            <button id="interview-prev" type="button">上一道面试题</button>
+            <span id="interview-number"></span>
+            <button id="interview-next" type="button">下一道面试题</button>
+          </nav>
+          <div id="study-modes" class="study-modes" hidden>
+            <div class="actions" role="group" aria-label="作答视图">
+              <button id="layout-single" type="button" aria-pressed="true">逐题</button>
+              <button id="layout-all" type="button" aria-pressed="false">整页</button>
+              <button id="open-board" type="button" aria-keyshortcuts="D">画板</button>
+            </div>
+            <div id="timer-controls" class="actions" hidden>
+              <time id="study-timer" aria-label="作答用时" datetime="PT0S">00:00</time>
+              <button id="toggle-timer" type="button" aria-keyshortcuts="P">暂停计时</button>
+            </div>
+          </div>
+          <p id="study-empty" class="empty" hidden>这里没有可显示的题目。</p>
+
+          <details id="question-picker" class="disclosure">
+            <summary>题目导航</summary>
+            <div id="question-map" class="question-map" aria-label="题目编号"></div>
+          </details>
+
+          <div id="question-list"></div>
+          <template id="question-template">
+          <article id="question" class="study-question" aria-labelledby="question-title">
+            <h3 id="question-title" class="question-title" tabindex="-1"></h3>
+            <details id="material" class="disclosure" hidden>
+              <summary>查看材料</summary>
+              <p id="question-material" class="plain-text"></p>
+            </details>
+            <p id="question-stem" class="question-stem plain-text"></p>
+            <fieldset id="question-options" class="question-options" hidden>
+              <legend id="option-legend" class="option-legend"></legend>
+              <div id="options" class="options"></div>
+            </fieldset>
+            <div id="text-answer-field" class="stack" hidden>
+              <label for="text-answer">你的作答</label>
+              <textarea id="text-answer" rows="5" maxlength="12000"></textarea>
+            </div>
+            <p id="unsupported-answer" class="muted" hidden>此题型可以查看题干，当前无法作答。</p>
+
+            <section id="question-result" class="question-result" aria-labelledby="result-title" hidden>
+              <h4 id="result-title">答案与解析</h4>
+              <dl>
+                <dt>你的作答</dt><dd id="chosen-answer" class="plain-text"></dd>
+                <dt>参考答案</dt><dd id="reference-answer" class="plain-text"></dd>
+                <dt>结果</dt><dd id="answer-outcome"></dd>
+              </dl>
+              <dl id="question-stats" class="stat-list" hidden></dl>
+              <p id="explanation" class="plain-text"></p>
+              <div id="question-supplements" class="stack" hidden></div>
+            </section>
+          </article>
+          </template>
+
+          <nav id="question-pagination" class="pagination" aria-label="题目翻页">
+            <button id="question-prev" type="button" aria-keyshortcuts="ArrowLeft">上一题</button>
+            <span id="question-number"></span>
+            <button id="question-next" type="button" aria-keyshortcuts="ArrowRight">下一题</button>
+          </nav>
+          <div class="actions study-actions">
+            <button id="submit-attempt" type="button" class="primary" hidden>交卷</button>
+            <button id="retry-analysis" type="button" hidden>重试读取解析</button>
+          </div>
+        </section>
+      </fieldset>
+
+      <section id="confirm-panel" class="confirm-panel" aria-labelledby="confirm-title" hidden>
+        <h2 id="confirm-title" tabindex="-1"></h2>
+        <p id="confirm-description"></p>
+        <label id="smart-year-field" class="stack" for="smart-year" hidden>出题年份
+          <select id="smart-year">
+            <option value="0">不限</option>
+            <option value="5">近 5 年</option>
+            <option value="10">近 10 年</option>
+          </select>
+        </label>
+        <div class="actions">
+          <button id="confirm-cancel" type="button">取消</button>
+          <button id="confirm-action" type="button" class="primary"></button>
+        </div>
+      </section>
+      <dialog id="image-preview" aria-labelledby="image-title">
+        <div class="study-toolbar">
+          <h2 id="image-title">题图预览</h2>
+          <button id="image-close" type="button">关闭</button>
+        </div>
+        <img id="image-content" alt="" />
+      </dialog>
+      <dialog id="media-dialog" aria-labelledby="media-title">
+        <div class="study-toolbar">
+          <h2 id="media-title">面试媒体</h2>
+          <button id="media-close" type="button">关闭</button>
+        </div>
+        <p id="media-status" class="notice" role="status"></p>
+        <video id="media-video" controls preload="none" playsinline></video>
+      </dialog>
+      <dialog id="drawing-board" aria-labelledby="board-title">
+        <div class="study-toolbar">
+          <h2 id="board-title">草稿画板</h2>
+          <div class="actions">
+            <button id="clear-board" type="button">清空</button>
+            <button id="close-board" type="button">关闭</button>
+          </div>
+        </div>
+        <canvas id="board-canvas" width="800" height="540" aria-label="用鼠标或触控绘制的临时画板"></canvas>
+      </dialog>
+    </main>
+    <script src="assets/hls.min.js"></script>
+    <script src="media-player.js"></script>
+    <script src="view.js"></script>
+  </body>
+</html>
