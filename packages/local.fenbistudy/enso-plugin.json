@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "id": "local.fenbistudy",
+  "name": "Fenbi Tools",
+  "version": "0.1.9",
+  "description": "在 EnsoCode 侧栏使用自己的粉笔账号练习和查看解析。",
+  "icon": "assets/fenbi-study.png",
+  "main": "main.mjs",
+  "engines": { "enso": ">=0.3.14" },
+  "resident": true,
+  "permissions": ["ui.view", "net.fetch", "process.background"],
+  "net": { "domains": ["tiku.fenbi.com", "*.fenbi.com", "*.fbstatic.cn"] },
+  "contributes": {
+    "views": [{ "id": "study", "title": "Fenbi Tools", "entry": "view.html", "scope": "global" }],
+    "methods": [
+      { "name": "status", "timeoutMs": 20000 },
+      { "name": "saveAccount", "timeoutMs": 30000 },
+      { "name": "checkAccount", "timeoutMs": 20000 },
+      { "name": "unlockAccount", "timeoutMs": 30000 },
+      { "name": "drafts", "timeoutMs": 5000 },
+      { "name": "saveDraft", "timeoutMs": 7000 },
+      { "name": "openDraft", "timeoutMs": 85000 },
+      { "name": "clearAccount", "timeoutMs": 2000 },
+      { "name": "subjects", "timeoutMs": 115000 },
+      { "name": "examRoots", "timeoutMs": 16000 },
+      { "name": "examNode", "timeoutMs": 30000 },
+      { "name": "selectExam", "timeoutMs": 110000 },
+      { "name": "browse", "timeoutMs": 60000 },
+      { "name": "start", "timeoutMs": 85000 },
+      { "name": "submit", "timeoutMs": 120000 },
+      { "name": "analysis", "timeoutMs": 80000 },
+      { "name": "mediaList", "timeoutMs": 70000 },
+      { "name": "mediaOpen", "timeoutMs": 70000 },
+      { "name": "mediaLoad", "timeoutMs": 18000 },
+      { "name": "mediaChunk", "timeoutMs": 10000 },
+      { "name": "mediaClose", "timeoutMs": 5000 },
+      { "name": "image", "timeoutMs": 18000 },
+      { "name": "favorite", "timeoutMs": 18000 }
+    ]
+  }
+}
