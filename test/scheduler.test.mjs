@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -21,6 +21,7 @@ async function setup(dataDir, overrides = {}) {
     schedules: { register: (id, fn) => schedules.set(id, fn) },
     session: { inject: overrides.inject ?? (async (input) => injected.push(input)) },
     ui: { notify: async (title, body) => notified.push({ title, body }) },
+    ...(overrides.config ? { config: { get: async () => ({ ...overrides.config }) } } : {}),
   };
   await activate(enso);
   return { tools, handlers, schedules, injected, notified, dataDir: enso.dataDir };
@@ -59,6 +60,19 @@ test('工具清单与 manifest 声明一致', async () => {
     assert.ok(manifest.permissions.includes('agent.injectTrusted'));
     assert.deepEqual(manifest.contributes.skills, ['skills/loop']);
     assert.equal(manifest.engines?.enso, '>=0.3.14');
+    // 宿主对工具描述的硬上限
+    for (const t of manifest.contributes.agentTools) assert.ok(t.description.length <= 1024, t.name);
+    // 脚本模式的总开关缺省关闭；手动运行脚本要比默认 2 秒长的方法超时
+    const allow = manifest.contributes.configuration.find((c) => c.key === 'allowScripts');
+    assert.equal(allow.type, 'boolean');
+    assert.equal(allow.default, false);
+    assert.ok(allow.description.length <= 500);
+    const methods = Object.fromEntries(manifest.contributes.methods.map((m) => [m.name, m.timeoutMs]));
+    assert.ok(methods.runNow >= 115_000 && methods.runNow <= 120_000);
+    assert.ok(methods.save >= 115_000 && methods.save <= 120_000);
+    // 一次唤醒：守候 55 秒 + 脚本最长 110 秒，得在宿主的单次超时之内
+    assert.ok(manifest.contributes.schedules[0].timeoutMs >= 55_000 + 110_000 + 10_000);
+    assert.deepEqual(manifest.contributes.agentTools.find((t) => t.name === 'cron_create').parameters.required, ['name', 'prompt']);
     const skillText = await readFile(
       new URL('../packages/enso.scheduler/skills/loop/SKILL.md', import.meta.url),
       'utf8'
@@ -475,4 +489,347 @@ test('侧栏编辑已有任务时不改它的到期时间；新建默认 7 天',
   ctx.openEditor({ ...base, expiresAt: null });
   await ctx.submit();
   assert.equal(saved().expiresInDays, undefined);
+});
+
+// ---- 一次性任务 ----
+
+/** 本地时间 ISO（不带时区），minutes 分钟后，精确到分钟 */
+function localIso(minutes) {
+  const d = new Date(Date.now() + minutes * 60_000);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+test('一次性任务：到点只跑一次，跑完自动停用', async () => {
+  const { tools, schedules, injected, dataDir } = await setup();
+  const ctx = { sessionId: 's1' };
+  try {
+    const runAt = localIso(90);
+    const created = await tools.get('cron_create')({ name: '发版提醒', runAt, prompt: '检查发版' }, ctx);
+    const expected = new Date(runAt).getTime();
+    assert.equal(created.task.schedule, null);
+    assert.equal(created.task.runAt, expected);
+    assert.equal(created.task.nextRunAt, expected);
+    assert.match(created.task.description, /一次/);
+    // 一次性任务不套 7 天到期
+    assert.equal(created.task.expiresAt, null);
+    assert.equal(created.followingAt, null);
+
+    // 模拟到点
+    await tamper(dataDir, created.task.id, { runAt: Date.now() - 1000, nextRunAt: Date.now() - 1000 });
+    await schedules.get('tick')();
+    assert.equal(injected.length, 1);
+    assert.equal(injected[0].text, '检查发版');
+    let [after] = (await tools.get('cron_list')({}, ctx)).tasks;
+    assert.equal(after.enabled, false);
+    assert.equal(after.stopReason, 'done');
+    assert.equal(after.nextRunAt, null);
+    assert.equal(after.lastStatus, 'ok');
+
+    // 再唤醒不会重跑
+    await schedules.get('tick')();
+    assert.equal(injected.length, 1);
+
+    // 时间已过的一次性任务不能直接重新启用，改时间就能救回
+    const { handlers } = await setup(dataDir);
+    await assert.rejects(handlers.get('toggle')({ id: after.id }, ctx), /执行时间已过/);
+    const renewed = await tools.get('cron_create')({ id: after.id, name: '发版提醒', runAt: localIso(30), prompt: '检查发版' }, ctx);
+    assert.equal(renewed.task.enabled, true);
+    assert.equal(renewed.task.stopReason, null);
+    [after] = (await tools.get('cron_list')({}, ctx)).tasks;
+    assert.ok(after.nextRunAt > Date.now());
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('一次性任务：参数校验与错过不补跑', async () => {
+  const { tools, schedules, injected, dataDir } = await setup();
+  const ctx = { sessionId: 's1' };
+  try {
+    const create = tools.get('cron_create');
+    await assert.rejects(create({ name: 'n', runAt: localIso(-5), prompt: 'x' }, ctx), /未来/);
+    await assert.rejects(create({ name: 'n', runAt: localIso(60).slice(0, 10), prompt: 'x' }, ctx), /具体时刻/);
+    await assert.rejects(create({ name: 'n', runAt: 'later', prompt: 'x' }, ctx), /runAt/);
+    await assert.rejects(create({ name: 'n', schedule: '0 9 * * *', runAt: localIso(60), prompt: 'x' }, ctx), /只能二选一/);
+    await assert.rejects(create({ name: 'n', prompt: 'x' }, ctx), /执行时间/);
+    await assert.rejects(create({ name: 'n', runAt: localIso(60), prompt: 'x', fireImmediately: true }, ctx), /fireImmediately/);
+
+    const { task } = await create({ name: '错过', runAt: localIso(60), prompt: 'x' }, ctx);
+    const late = Date.now() - 30 * 60_000;
+    await tamper(dataDir, task.id, { runAt: late, nextRunAt: late });
+    await schedules.get('tick')();
+    assert.equal(injected.length, 0);
+    const [after] = (await tools.get('cron_list')({}, ctx)).tasks;
+    assert.equal(after.enabled, false);
+    assert.equal(after.stopReason, 'missed');
+    assert.equal(after.lastStatus, 'missed');
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+// ---- 运行历史 ----
+
+test('运行历史落盘：重启插件后还能看到时间、结果、耗时与错误', async () => {
+  let fail = false;
+  const inject = async () => {
+    if (fail) throw Object.assign(new Error('会话已关闭'), { code: 'NO_SESSION' });
+  };
+  const first = await setup(undefined, { inject });
+  const ctx = { sessionId: 's1' };
+  const dataDir = first.dataDir;
+  try {
+    const { task } = await first.tools.get('cron_create')({ name: '巡检', schedule: '*/10 * * * *', prompt: 'x' }, ctx);
+    await first.handlers.get('runNow')({ id: task.id }, ctx);
+    fail = true;
+    await first.handlers.get('runNow')({ id: task.id }, ctx);
+
+    // 模拟重启：同一个数据目录重新激活
+    const second = await setup(dataDir);
+    const { entries } = await second.handlers.get('history')({ id: task.id }, ctx);
+    assert.equal(entries.length, 2);
+    assert.equal(entries[0].status, 'error');
+    assert.match(entries[0].error, /会话不可用/);
+    assert.equal(entries[1].status, 'ok');
+    for (const e of entries) {
+      assert.ok(Number.isFinite(e.at));
+      assert.ok(Number.isFinite(e.durationMs));
+      assert.equal(e.trigger, 'manual');
+    }
+    // 只能看自己会话的任务
+    await assert.rejects(second.handlers.get('history')({ id: task.id }, { sessionId: 's2' }), /任务不存在/);
+
+    // 最多保留 20 条
+    for (let i = 0; i < 25; i++) await second.handlers.get('runNow')({ id: task.id }, ctx);
+    const { entries: capped } = await second.handlers.get('history')({ id: task.id }, ctx);
+    assert.equal(capped.length, 20);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+// ---- 脚本模式 ----
+
+const scriptTask = (dir, extra = {}) => ({
+  name: '脚本',
+  action: 'script',
+  command: 'echo hello',
+  cwd: dir,
+  timeoutSec: 10,
+  schedule: '*/10 * * * *',
+  confirmScript: true,
+  ...extra,
+});
+
+test('脚本模式默认关闭：设置里没开时不能建，也不能经 Agent 工具建或改', async () => {
+  const config = { allowScripts: false };
+  const { tools, handlers, dataDir } = await setup(undefined, { config });
+  const ctx = { sessionId: 's1' };
+  try {
+    await assert.rejects(handlers.get('save')(scriptTask(dataDir), ctx), /允许脚本任务/);
+    const listed = await handlers.get('list')({}, ctx);
+    assert.equal(listed.allowScripts, false);
+
+    config.allowScripts = true;
+    // 每次建或改命令都要用户明确确认
+    await assert.rejects(handlers.get('save')(scriptTask(dataDir, { confirmScript: false }), ctx), /确认/);
+    await assert.rejects(handlers.get('save')(scriptTask(dataDir, { cwd: 'relative/dir' }), ctx), /绝对路径/);
+    await assert.rejects(handlers.get('save')(scriptTask(dataDir, { timeoutSec: 0 }), ctx), /超时/);
+    await assert.rejects(handlers.get('save')(scriptTask(dataDir, { command: '  ' }), ctx), /命令/);
+    const view = await handlers.get('save')(scriptTask(dataDir), ctx);
+    const task = view.tasks[0];
+    assert.equal(task.action, 'script');
+    assert.equal(task.command, 'echo hello');
+
+    // Agent 工具不能建脚本任务，也不能改已有脚本任务
+    await assert.rejects(
+      tools.get('cron_create')({ name: 'x', schedule: '* * * * *', prompt: 'rm -rf ~', action: 'script' }, ctx),
+      /侧栏/
+    );
+    await assert.rejects(
+      tools.get('cron_create')({ id: task.id, name: 'x', schedule: '* * * * *', prompt: 'y' }, ctx),
+      /侧栏/
+    );
+    // 只改名字和时间、不改命令时不用再确认
+    const renamed = await handlers.get('save')({ ...scriptTask(dataDir), id: task.id, name: '改名', confirmScript: false }, ctx);
+    assert.equal(renamed.tasks[0].name, '改名');
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('脚本模式：运行结果、退出码与截断后的输出写进历史，重启后可读', async () => {
+  const config = { allowScripts: true };
+  const { handlers, dataDir } = await setup(undefined, { config });
+  const ctx = { sessionId: 's1' };
+  try {
+    const ok = (await handlers.get('save')(scriptTask(dataDir, { command: 'echo hello; echo warn >&2' }), ctx)).tasks[0];
+    const bad = (
+      await handlers.get('save')(
+        scriptTask(dataDir, { name: '失败', command: `node -e "process.stdout.write('x'.repeat(20000)); process.stderr.write('boom\\n'); process.exit(3)"` }),
+        ctx
+      )
+    ).tasks[0];
+    await handlers.get('runNow')({ id: ok.id }, ctx);
+    const res = await handlers.get('runNow')({ id: bad.id }, ctx);
+    // 列表里不带大段输出，避免超过界面调用的体积上限
+    assert.ok(res.tasks.every((t) => (t.history ?? []).every((h) => h.output === undefined)));
+
+    const again = await setup(dataDir, { config });
+    const okRuns = (await again.handlers.get('history')({ id: ok.id }, ctx)).entries;
+    assert.equal(okRuns[0].status, 'ok');
+    assert.equal(okRuns[0].exitCode, 0);
+    assert.match(okRuns[0].output, /hello/);
+    assert.match(okRuns[0].output, /warn/);
+
+    const badRuns = (await again.handlers.get('history')({ id: bad.id }, ctx)).entries;
+    assert.equal(badRuns[0].status, 'error');
+    assert.equal(badRuns[0].exitCode, 3);
+    assert.match(badRuns[0].error, /退出码 3/);
+    assert.match(badRuns[0].error, /boom/);
+    assert.equal(badRuns[0].truncated, true);
+    assert.ok(badRuns[0].output.length <= 4000);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('脚本模式：超时会结束整个进程组并记为失败', async () => {
+  const config = { allowScripts: true };
+  const { handlers, dataDir } = await setup(undefined, { config });
+  const ctx = { sessionId: 's1' };
+  const marker = join(dataDir, 'child-survived');
+  try {
+    // 子进程（后台 sleep）也要被一起结束，否则超时后还会写出 marker
+    const command = `(sleep 3; touch "${marker}") & echo started; sleep 30`;
+    const task = (await handlers.get('save')(scriptTask(dataDir, { command, timeoutSec: 1 }), ctx)).tasks[0];
+    const started = Date.now();
+    await handlers.get('runNow')({ id: task.id }, ctx);
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 5000, `超时后应及时返回，实际 ${elapsed}ms`);
+    const [run] = (await handlers.get('history')({ id: task.id }, ctx)).entries;
+    assert.equal(run.status, 'error');
+    assert.match(run.error, /超时/);
+    assert.equal(run.exitCode, null);
+    assert.match(run.output, /started/);
+    await new Promise((r) => setTimeout(r, 3500));
+    await assert.rejects(access(marker), 'sleep 的子进程应随超时一起结束');
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('脚本模式：之后在设置里关掉开关，到点也不再执行', async () => {
+  const config = { allowScripts: true };
+  const { handlers, schedules, dataDir } = await setup(undefined, { config });
+  const ctx = { sessionId: 's1' };
+  const marker = join(dataDir, 'ran');
+  try {
+    const task = (await handlers.get('save')(scriptTask(dataDir, { command: `touch "${marker}"` }), ctx)).tasks[0];
+    config.allowScripts = false;
+    await tamper(dataDir, task.id, { nextRunAt: Date.now() - 1000 });
+    await schedules.get('tick')();
+    await assert.rejects(access(marker));
+    const [run] = (await handlers.get('history')({ id: task.id }, ctx)).entries;
+    assert.equal(run.status, 'error');
+    assert.match(run.error, /允许脚本任务/);
+    assert.equal(run.trigger, 'schedule');
+    // 关着开关也不能重新启用或手动运行
+    await handlers.get('toggle')({ id: task.id }, ctx);
+    await assert.rejects(handlers.get('toggle')({ id: task.id }, ctx), /允许脚本任务/);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('侧栏：一次性任务提交 runAt，脚本任务提交命令与确认', async () => {
+  const { ctx, calls } = await bootView();
+  const saved = () => calls.filter((c) => c.method === 'save').at(-1).args;
+  const runAt = Date.now() + 3 * 3_600_000;
+  ctx.openEditor({ id: 'o1', name: 'once', prompt: 'p', action: 'prompt', schedule: null, runAt, expiresAt: null });
+  await ctx.submit();
+  assert.equal(saved().runAt, Math.floor(runAt / 60_000) * 60_000);
+  assert.equal(saved().schedule, undefined);
+
+  ctx.openEditor({ id: 's1', name: 'sh', prompt: '', action: 'script', command: 'echo hi', cwd: '/tmp', timeoutSec: 20, schedule: '0 9 * * *', expiresAt: null });
+  await ctx.submit();
+  assert.equal(saved().action, 'script');
+  assert.equal(saved().command, 'echo hi');
+  assert.equal(saved().cwd, '/tmp');
+  assert.equal(saved().timeoutSec, 20);
+  assert.equal(saved().schedule, '0 9 * * *');
+});
+
+test('同一个任务不会同时跑两份：上一次没跑完时手动运行被拒绝', async () => {
+  const config = { allowScripts: true };
+  const { handlers, dataDir } = await setup(undefined, { config });
+  const ctx = { sessionId: 's1' };
+  try {
+    const task = (await handlers.get('save')(scriptTask(dataDir, { command: 'sleep 1' }), ctx)).tasks[0];
+    const first = handlers.get('runNow')({ id: task.id }, ctx);
+    await new Promise((r) => setTimeout(r, 100));
+    await assert.rejects(handlers.get('runNow')({ id: task.id }, ctx), /正在运行/);
+    await first;
+    const { entries } = await handlers.get('history')({ id: task.id }, ctx);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].status, 'ok');
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('脚本自己退出后，留在后台占着输出的子进程不会让这次运行变成超时', async () => {
+  const config = { allowScripts: true };
+  const { handlers, dataDir } = await setup(undefined, { config });
+  const ctx = { sessionId: 's1' };
+  try {
+    const task = (await handlers.get('save')(scriptTask(dataDir, { command: 'sleep 30 & echo done', timeoutSec: 5 }), ctx)).tasks[0];
+    const started = Date.now();
+    await handlers.get('runNow')({ id: task.id }, ctx);
+    assert.ok(Date.now() - started < 3000);
+    const [run] = (await handlers.get('history')({ id: task.id }, ctx)).entries;
+    assert.equal(run.status, 'ok');
+    assert.equal(run.exitCode, 0);
+    assert.match(run.output, /done/);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('跑到一半插件进程没了：下次唤醒在历史里记一条中断，一次性任务不会悄悄显示成功', async () => {
+  const { tools, schedules, injected, dataDir } = await setup();
+  const ctx = { sessionId: 's1' };
+  try {
+    const { task } = await tools.get('cron_create')({ name: '一次', runAt: localIso(60), prompt: 'x' }, ctx);
+    const at = Date.now() - 5000;
+    // 模拟：上一个进程认领了这次运行（已停用、记了开始时间），还没写回结果就退出了
+    await tamper(dataDir, task.id, { enabled: false, nextRunAt: null, stopReason: 'done', runningSince: at });
+    const fresh = await setup(dataDir);
+    await fresh.schedules.get('tick')();
+    assert.equal(injected.length, 0);
+    const [after] = (await fresh.tools.get('cron_list')({}, ctx)).tasks;
+    assert.equal(after.lastStatus, 'error');
+    assert.match(after.lastError, /中断/);
+    const { entries } = await fresh.handlers.get('history')({ id: task.id }, ctx);
+    assert.equal(entries[0].at, at);
+    // 只记一次
+    await schedules.get('tick')();
+    assert.equal((await fresh.handlers.get('history')({ id: task.id }, ctx)).entries.length, 1);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('一次性任务改成周期任务时，和新建一样默认 7 天到期', async () => {
+  const { tools, dataDir } = await setup();
+  const ctx = { sessionId: 's1' };
+  try {
+    const { task } = await tools.get('cron_create')({ name: '一次', runAt: localIso(60), prompt: 'x' }, ctx);
+    const changed = await tools.get('cron_create')({ id: task.id, name: '一次', schedule: '0 9 * * *', prompt: 'x' }, ctx);
+    assert.equal(changed.task.runAt, null);
+    assert.ok(changed.task.expiresAt > Date.now() + 6 * DAY);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
 });

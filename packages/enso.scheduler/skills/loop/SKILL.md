@@ -44,6 +44,10 @@ description: Repeat a check or task on a cadence or schedule (/skill:loop [inter
      - `fireImmediately`: 仅当用户要求立刻先跑一次时传 `true`
    - **旧版宿主**（`remind_me` 没有 `every`）：定时任务到点发回会话要用户在 设置 → 插件 → Scheduler 打开「允许向任意运行中的会话发送消息」，没开时到点只弹系统通知、提示词进不了会话。创建后在确认回复里如实告诉用户这一点，由用户决定是否打开；不要声称它会自动发回会话。只需要几天、两次之间不超过 24 小时的日历提醒，也可以改用 `remind_me({ at, label, prompt })` 每轮排下一次。
 
+5. **某个日历时刻只跑一次**（如「12 月 8 日 9 点提醒我检查发版」）
+   - 24 小时内的用 `remind_me({ at, label, prompt })`；更远的调用 `plugin_enso-scheduler__cron_create`，传 `runAt`（如 `2026-12-08T09:00`，本地时间，要带时刻）代替 `schedule`，跑完自动停用，不用传到期和次数。
+   - 用户要「到点跑一条命令」时，告诉用户在侧栏「定时任务」里用「运行脚本」自己建；`cron_create` 不能建脚本任务。
+
 ## 2. 每次循环唤醒的执行约定
 
 - **用可观察证据判断状态**：通过命令退出码、CI/API 查询或文件状态判断条件是否达成，不靠猜测。
