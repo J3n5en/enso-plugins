@@ -452,7 +452,7 @@ export function createPrStatus(deps) {
   }
 
   async function pushBadges(ids) {
-    const updates = [];
+    let updates = [];
     for (const id of ids) {
       const snap = snapshotOf(tracked.get(id));
       if (snap === undefined) continue;
@@ -461,13 +461,23 @@ export function createPrStatus(deps) {
       if (sent.get(id) === serial) continue;
       updates.push({ sessionId: id, id: 'pr', badge, serial });
     }
-    for (let i = 0; i < updates.length; i += BADGE_BATCH) {
-      const part = updates.slice(i, i + BADGE_BATCH);
+    while (updates.length) {
+      const part = updates.slice(0, BADGE_BATCH);
       try {
         await deps.setBadges(part.map(({ sessionId, id, badge }) => ({ sessionId, id, badge })));
         for (const item of part) sent.set(item.sessionId, item.serial);
+        updates = updates.slice(BADGE_BATCH);
       } catch (error) {
+        // 宿主整批校验：一个已删除的会话会让整批被拒，忘掉它再发剩下的
+        const gone = error?.code === 'NOT_FOUND' ? part.find((item) => String(error.message).endsWith(`：${item.sessionId}`)) : null;
+        if (gone) {
+          tracked.delete(gone.sessionId);
+          sent.delete(gone.sessionId);
+          updates = updates.filter((item) => item !== gone);
+          continue;
+        }
         deps.log?.(error);
+        updates = updates.slice(BADGE_BATCH);
       }
     }
   }
