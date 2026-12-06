@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-06T06:11:48.671Z",
-  "sequence": 175,
+  "generatedAt": "2026-12-06T16:02:08.767Z",
+  "sequence": 176,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -866,6 +866,45 @@
           "sha256": "00a994ad3ce59e5db5941b33c9146c8131c77f619446f4676b3e582324e1d333",
           "size": 2294768,
           "publishedAt": "2026-11-13T08:54:37.122Z"
+        }
+      ]
+    },
+    {
+      "id": "enso.diskdiet",
+      "name": "C盘瘦身",
+      "description": "给 AI 定的 5 条硬盘规矩：依赖只装一份、开工建草稿夹、干完收尾、每月体检隐藏目录、删除一律进回收站。系统盘不再被过程垃圾塞满。",
+      "tier": "community",
+      "tags": [
+        "diskdiet",
+        "trash",
+        "cleanup",
+        "disk",
+        "瘦身"
+      ],
+      "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.diskdiet.svg",
+      "category": "agent",
+      "readme": {
+        "path": "packages/enso.diskdiet/1.0.0.readme.md",
+        "sha256": "45e2ad68a3e7f871d501c874f01e72590bb04b48b4860ec4975f82b865edc519",
+        "size": 6396
+      },
+      "latest": "1.0.0",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "engines": {
+            "enso": ">=0.3.0"
+          },
+          "permissions": [
+            "agent.tool",
+            "agent.intercept",
+            "ui.notify",
+            "process.background"
+          ],
+          "path": "packages/enso.diskdiet/1.0.0.zip",
+          "sha256": "9163238634eab7b976716588d01fb1be91fb25e8593bc1b8da502e49d2542bf8",
+          "size": 81071,
+          "publishedAt": "2026-12-06T16:02:08.767Z"
         }
       ]
     },
