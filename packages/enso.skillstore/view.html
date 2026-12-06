@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>技能商店</title>
+    <link rel="stylesheet" href="enso-ui.css" />
+    <style>
+      [hidden] { display: none !important; }
+      body { padding: 12px; display: flex; flex-direction: column; gap: 10px; min-height: 100vh; }
+      h1 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
+      .sub { margin: 2px 0 0; font-size: 11.5px; color: var(--muted-foreground); }
+      .tabs { display: flex; gap: 6px; }
+      .status { font-size: 12px; color: var(--muted-foreground); }
+      .status.error { color: var(--destructive); }
+      .list { display: flex; flex-direction: column; gap: 8px; }
+      .card { padding: 10px 12px; text-align: left; width: 100%; cursor: pointer; }
+      .card-top { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
+      .name { font-weight: 600; font-size: 13px; min-width: 0; }
+      .meta { margin-top: 4px; font-size: 11.5px; color: var(--muted-foreground); }
+      .detail, .confirm { display: flex; flex-direction: column; gap: 8px; }
+      .detail h2, .detail p, .confirm p { margin: 0; }
+      .confirm { padding: 10px 12px; }
+      .block { font-size: 12px; line-height: 1.5; }
+      .warn { color: var(--warning); font-size: 12px; }
+      .files { margin: 0; padding-left: 16px; font-size: 11.5px; color: var(--muted-foreground); }
+      pre.md { margin: 0; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 11.5px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--muted); }
+      .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>技能商店</h1>
+      <p class="sub">浏览 skills.sh，确认后安装到本机技能目录。</p>
+    </header>
+    <input id="q" class="ui-input" type="search" placeholder="搜索技能，至少两个字符" />
+    <div id="tabs" class="tabs">
+      <button id="tab-all" type="button" class="ui-btn ui-btn--sm">全部</button>
+      <button id="tab-installed" type="button" class="ui-btn ui-btn--sm">已安装</button>
+    </div>
+    <div id="status" class="status"></div>
+    <div id="browser">
+      <div id="list" class="list"></div>
+      <button id="more" type="button" class="ui-btn" hidden>加载更多</button>
+    </div>
+    <div id="confirm" class="confirm ui-card" hidden></div>
+    <div id="detail" class="detail" hidden></div>
+    <script src="enso-ui.js"></script>
+    <script src="view.js"></script>
+  </body>
+</html>
