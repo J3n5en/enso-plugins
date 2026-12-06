@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Api } from '../packages/enso.tgclient/vendor/gramjs.mjs';
+import { mountMain } from './enso-testing.mjs';
 import { activate, connectRetryDelay, deactivate, useTelegramClient, withTimeout } from '../packages/enso.tgclient/main.mjs';
 
 // 假 session，只用来让插件走「已登录、启动即连接」的路径，不会真的连 Telegram
@@ -79,17 +80,18 @@ async function setup(t, plan, { getDialogs, retryMs = [30, 60] } = {}) {
     useTelegramClient(null);
     await rm(dataDir, { recursive: true, force: true });
   });
-  await activate(
-    {
-      dataDir,
-      config: { get: async () => ({ notify: false }) },
-      ui: { notify: async () => {}, openExternal: async () => {} },
-      renderer: { handle: (name, fn) => handlers.set(name, fn) },
-      tools: { register: () => {} },
-      session: {},
-    },
-    { connectTimeoutMs: 80, retryMs, listTimeoutMs: 80 },
-  );
+  await mountMain((enso) => {
+    const handle = enso.renderer.handle.bind(enso.renderer);
+    enso.renderer.handle = (name, fn) => {
+      handlers.set(name, fn);
+      return handle(name, fn);
+    };
+    return activate(enso, { connectTimeoutMs: 80, retryMs, listTimeoutMs: 80 });
+  }, {
+    dir: new URL('../packages/enso.tgclient/', import.meta.url),
+    dataDir,
+    config: { notify: false },
+  });
   const call = (name, args = {}) => handlers.get(name)(args);
   const saved = async () => JSON.parse(await readFile(join(dataDir, 'account.json'), 'utf8'));
   return { clients, call, saved };

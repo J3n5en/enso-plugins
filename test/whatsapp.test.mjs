@@ -7,6 +7,7 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import test, { describe } from 'node:test';
 import vm from 'node:vm';
+import { mountMain } from './enso-testing.mjs';
 import { activate, deactivate, loadProtocol } from '../packages/enso.whatsapp/main.mjs';
 
 const SECRET = 'SECRET-NOISE-KEY-0123456789abcdef';
@@ -163,42 +164,53 @@ async function withPlugin(opts, fn) {
     const fetches = [];
     const handlers = {};
     const bag = { unregistered: 0 };
-    const enso = {
-      dataDir: dir,
-      net: {
-        fetch: async (url, init) => {
-          fetches.push({ url, init });
-          if (init?.responseType === 'base64' && opts.media) return opts.media(url, init);
-          return { status: 200, headers: {}, body: JSON.stringify({ url: 'https://mmg.whatsapp.net/d/x', direct_path: '/d/x' }) };
-        },
+    const host = {
+      'net.fetch': async (url, init) => {
+        fetches.push({ url, init });
+        if (init?.responseType === 'base64' && opts.media) return opts.media(url, init);
+        return { status: 200, headers: {}, body: JSON.stringify({ url: 'https://mmg.whatsapp.net/d/x', direct_path: '/d/x' }) };
       },
-      renderer: { handle: (name, fn) => (handlers[name] = fn) },
-      ui: { view: { emit: (name, data) => events.push({ name, data }) } },
-      contact: {
-        register: async (id, channel) => {
-          handlers.channel = { id, ...channel };
-          return () => {
-            bag.unregistered += 1;
-          };
-        },
-        inbound: async (id, msg) => {
-          if (opts.inbound) await opts.inbound(msg);
-          inbounds.push({ id, msg });
-        },
-        setStatus: async (id, st) => statuses.push({ id, ...st }),
+      'ui.view.emit': (name, data) => events.push({ name, data }),
+      'contact.inbound': async (id, msg) => {
+        if (opts.inbound) await opts.inbound(msg);
+        inbounds.push({ id, msg });
       },
+      'contact.setStatus': async (id, st) => statuses.push({ id, ...st }),
     };
-    const hooks = await activate(enso, {
-      protocol: proto,
-      connectTimeoutMs: 300,
-      loginWaitMs: 200,
-      qrStaleMs: 1000,
-      typingIdleMs: 40,
-      chunkGapMs: 0,
-      backoff: { start: 30, max: 120 },
-      random: () => 0.5,
-      now: () => 1700000100000,
-      ...opts.options,
+    let hooks;
+    await mountMain((enso) => {
+      const handle = enso.renderer.handle.bind(enso.renderer);
+      enso.renderer.handle = (name, fn) => {
+        handlers[name] = fn;
+        return handle(name, fn);
+      };
+      const register = enso.contact.register.bind(enso.contact);
+      enso.contact.register = async (id, channel) => {
+        await register(id, channel);
+        handlers.channel = { id, ...channel };
+        return () => {
+          bag.unregistered += 1;
+        };
+      };
+      return activate(enso, {
+        protocol: proto,
+        connectTimeoutMs: 300,
+        loginWaitMs: 200,
+        qrStaleMs: 1000,
+        typingIdleMs: 40,
+        chunkGapMs: 0,
+        backoff: { start: 30, max: 120 },
+        random: () => 0.5,
+        now: () => 1700000100000,
+        ...opts.options,
+      }).then((value) => {
+        hooks = value;
+        return value;
+      });
+    }, {
+      dir: new URL('../packages/enso.whatsapp/', import.meta.url),
+      dataDir: dir,
+      host,
     });
     const sock = () => proto.sockets.at(-1);
     const ctx = { dir, proto, sock, statuses, inbounds, events, fetches, handlers, bag, hooks, logs };

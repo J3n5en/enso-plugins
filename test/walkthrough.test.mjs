@@ -16,6 +16,7 @@ import {
   unquoteGitPath,
 } from '../packages/enso.walkthrough/diff.mjs';
 import { activate } from '../packages/enso.walkthrough/main.mjs';
+import { mountMain } from './enso-testing.mjs';
 
 function git(cwd, args, input) {
   return execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], {
@@ -307,19 +308,36 @@ test('侧栏可以生成讲解并改步骤文字', async () => {
     const commands = {};
     const clipboard = [];
     const opened = [];
-    activate({
+    await mountMain((enso) => {
+      const registerTool = enso.tools.register.bind(enso.tools);
+      const handle = enso.renderer.handle.bind(enso.renderer);
+      const registerCommand = enso.commands.register.bind(enso.commands);
+      enso.tools.register = (name, fn, meta) => {
+        tools[name] = fn;
+        return registerTool(name, fn, meta);
+      };
+      enso.renderer.handle = (name, fn) => {
+        handlers[name] = fn;
+        return handle(name, fn);
+      };
+      enso.commands.register = (id, fn, meta) => {
+        commands[id] = fn;
+        return registerCommand(id, fn, meta);
+      };
+      return activate(enso);
+    }, {
+      dir: new URL('../packages/enso.walkthrough/', import.meta.url),
       dataDir,
-      tools: { register: (name, fn) => (tools[name] = fn) },
-      renderer: { handle: (name, fn) => (handlers[name] = fn) },
-      commands: { register: (id, fn) => (commands[id] = fn) },
-      session: { list: async () => ({ current: 'sess', sessions: [] }) },
-      fs: { readText: readTextAt(cwd) },
-      ui: {
-        view: {
-          emit: async () => {},
-          open: async (id) => opened.push(id),
+      host: {
+        'session.list': async () => ({ current: 'sess', sessions: [] }),
+        'fs.readText': readTextAt(cwd),
+        'ui.view.emit': async () => {},
+        'ui.view.open': async (id) => {
+          opened.push(id);
         },
-        clipboard: { writeText: async (text) => clipboard.push(text) },
+        'ui.clipboard.writeText': async (text) => {
+          clipboard.push(text);
+        },
       },
     });
     const ctx = { projectRoot: cwd, sessionId: 'sess' };

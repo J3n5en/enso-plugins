@@ -18,6 +18,7 @@ import {
   renderTemplate,
   suggestBranch,
 } from '../packages/enso.tasklauncher/main.mjs';
+import { mountMain } from './enso-testing.mjs';
 
 const exec = promisify(execFile);
 const ISSUE = {
@@ -114,35 +115,45 @@ test('matchIssue 与损坏的模板存储', () => {
   assert.equal(normalizeStore(null).templates[0].id, 'default');
 });
 
-function plugin(dataDir, routes, extra = {}) {
+async function plugin(dataDir, routes, extra = {}) {
   const tools = {};
   const handlers = {};
   const net = [];
-  activate(
-    {
-      dataDir,
-      config: { get: async () => ({ token: 'pat' }) },
-      net: {
-        fetch: async (url, init) => {
-          net.push({ url, auth: init.headers.authorization });
-          const hit = Object.entries(routes).find(([key]) => url.includes(key));
-          return hit ? { status: 200, body: JSON.stringify(hit[1]) } : { status: 404, body: '{"message":"no"}' };
-        },
+  const session = extra.session ?? { create: async () => ({ sessionId: 'ses_1' }), focus: async () => {} };
+  await mountMain((enso) => {
+    const register = enso.tools.register.bind(enso.tools);
+    const handle = enso.renderer.handle.bind(enso.renderer);
+    enso.tools.register = (name, fn, meta) => {
+      tools[name] = fn;
+      return register(name, fn, meta);
+    };
+    enso.renderer.handle = (name, fn) => {
+      handlers[name] = fn;
+      return handle(name, fn);
+    };
+    return activate(enso, extra.opts);
+  }, {
+    dir: new URL('../packages/enso.tasklauncher/', import.meta.url),
+    dataDir,
+    config: { token: 'pat' },
+    host: {
+      'net.fetch': async (url, init) => {
+        net.push({ url, auth: init.headers.authorization });
+        const hit = Object.entries(routes).find(([key]) => url.includes(key));
+        return hit ? { status: 200, body: JSON.stringify(hit[1]) } : { status: 404, body: '{"message":"no"}' };
       },
-      ui: { openExternal: async () => {} },
-      tools: { register: (name, fn) => (tools[name] = fn) },
-      renderer: { handle: (name, fn) => (handlers[name] = fn) },
-      session: extra.session ?? { create: async () => ({ sessionId: 'ses_1' }), focus: async () => {} },
+      'ui.openExternal': async () => {},
+      'session.create': (...args) => session.create(...args),
+      'session.focus': (...args) => session.focus(...args),
     },
-    extra.opts,
-  );
+  });
   return { tools, handlers, net };
 }
 
 test('list 去掉 PR，并带上 PAT', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'tl-data-'));
   try {
-    const { tools, net } = plugin(dataDir, { '/repos/o/r/issues?': [ISSUE, PR] });
+    const { tools, net } = await plugin(dataDir, { '/repos/o/r/issues?': [ISSUE, PR] });
     const listed = await tools.task_list({ repo: 'o/r', query: 'bug' });
     assert.deepEqual(listed.items.map((issue) => issue.number), [7]);
     assert.equal(listed.items[0].suggestedBranch, 'issue/7-fix-the-thing');
@@ -159,7 +170,7 @@ test('list 去掉 PR，并带上 PAT', async () => {
 test('模板按仓库记住选择，不能删光', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'tl-data-'));
   try {
-    const { handlers } = plugin(dataDir, {});
+    const { handlers } = await plugin(dataDir, {});
     const created = await handlers.saveTemplate({ repo: 'p/q', name: '另一套', body: 'B {{issue_number}}' });
     await handlers.selectTemplate({ repo: 'o/r', id: 'default' });
     const origin = await handlers.templates({ repo: 'o/r' });
@@ -181,14 +192,27 @@ test('只打开 github.com 链接', async () => {
   try {
     const opened = [];
     const local = {};
-    activate({
+    await mountMain((enso) => {
+      const register = enso.tools.register.bind(enso.tools);
+      const handle = enso.renderer.handle.bind(enso.renderer);
+      enso.tools.register = (name, fn, meta) => register(name, fn, meta);
+      enso.renderer.handle = (name, fn) => {
+        local[name] = fn;
+        return handle(name, fn);
+      };
+      return activate(enso);
+    }, {
+      dir: new URL('../packages/enso.tasklauncher/', import.meta.url),
       dataDir,
-      config: { get: async () => ({}) },
-      net: { fetch: async () => ({ status: 404, body: '' }) },
-      ui: { openExternal: async (url) => opened.push(url) },
-      tools: { register: () => {} },
-      renderer: { handle: (name, fn) => (local[name] = fn) },
-      session: { create: async () => ({ sessionId: 's' }), focus: async () => {} },
+      config: {},
+      host: {
+        'net.fetch': async () => ({ status: 404, body: '' }),
+        'ui.openExternal': async (url) => {
+          opened.push(url);
+        },
+        'session.create': async () => ({ sessionId: 's' }),
+        'session.focus': async () => {},
+      },
     });
     await local.open({ url: 'https://github.com/o/r/issues/7' });
     assert.deepEqual(opened, ['https://github.com/o/r/issues/7']);
@@ -258,7 +282,7 @@ test('干净工作区创建分支后 session.create 并 focus，且不调用 wor
   const argv = [];
   const sessions = [];
   try {
-    const { handlers } = repoPlugin(root, dataDir, argv, sessions);
+    const { handlers } = await repoPlugin(root, dataDir, argv, sessions);
     const result = await handlers.launch(
       { repo: 'o/r', number: 7, createBranch: true, cwd: '/tmp/not-the-repo', projectRoot: '/tmp/not-the-repo' },
       { projectRoot: root },
@@ -289,7 +313,7 @@ test('同名分支改为切换；脏工作区需要换分支时不创建会话',
   const sessions = [];
   try {
     await git(['branch', 'issue/7-fix-the-thing']);
-    const { handlers } = repoPlugin(root, dataDir, argv, sessions);
+    const { handlers } = await repoPlugin(root, dataDir, argv, sessions);
     const switched = await handlers.launch({ repo: 'o/r', number: 7, createBranch: true }, { projectRoot: root });
     assert.equal(switched.action, 'switch');
     assert.equal(await git(['branch', '--show-current']), 'issue/7-fix-the-thing');
@@ -322,7 +346,7 @@ test('不创建分支时脏工作区也能开会话，Pull Request 会被拒绝'
   const sessions = [];
   try {
     await writeFile(join(root, 'dirty.txt'), 'wip\n');
-    const { handlers } = repoPlugin(root, dataDir, argv, sessions);
+    const { handlers } = await repoPlugin(root, dataDir, argv, sessions);
     const result = await handlers.launch(
       { number: 7, createBranch: false, body: '看 {{issue_url}}，停在 {{branch}}' },
       { projectRoot: root },

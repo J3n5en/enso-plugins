@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, test } from 'node:test';
+import { mountMain } from './enso-testing.mjs';
 import { activate, deactivate, mediaRoots } from '../packages/enso.tgclient/main.mjs';
 import { Api, getPeerId } from '../packages/enso.tgclient/vendor/gramjs.mjs';
 
@@ -56,13 +57,18 @@ async function setup() {
       return true;
     },
   };
-  await activate({
+  await mountMain((enso) => {
+    const register = enso.tools.register.bind(enso.tools);
+    enso.tools.register = (name, fn, meta) => {
+      tools.set(name, fn);
+      return register(name, fn, meta);
+    };
+    return activate(enso, { client });
+  }, {
+    dir: new URL('../packages/enso.tgclient/', import.meta.url),
     dataDir,
-    config: { get: async () => ({ notify: false }) },
-    ui: { notify: async () => {}, openExternal: async () => {} },
-    renderer: { handle: () => {} },
-    tools: { register: (name, fn) => tools.set(name, fn) },
-  }, { client });
+    config: { notify: false },
+  });
   const file = async (name, data) => {
     const p = join(dir, name);
     await writeFile(p, data);

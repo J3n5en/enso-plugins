@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { mock } from 'node:test';
 import { Api } from '../packages/enso.tgclient/vendor/gramjs.mjs';
+import { mountMain } from './enso-testing.mjs';
 import { activate, deactivate, useTelegramClient } from '../packages/enso.tgclient/main.mjs';
 
 const session = (() => {
@@ -16,6 +17,24 @@ const session = (() => {
   const key = Buffer.alloc(256, 1);
   return `1${Buffer.concat([dc, alen, addr, port, key]).toString('base64')}`;
 })();
+
+function hostApis(inject, injected, bag) {
+  const host = {
+    'session.inject': async (input) => {
+      const result = await inject?.(input);
+      injected.push(input);
+      return result;
+    },
+  };
+  const claims = bag?.claims;
+  if (claims) {
+    for (const name of ['claim', 'renew', 'list', 'release']) {
+      if (typeof claims[name] === 'function') host[`claims.${name}`] = (...args) => claims[name](...args);
+    }
+  }
+  if (typeof bag?.threads?.open === 'function') host['threads.open'] = (...args) => bag.threads.open(...args);
+  return host;
+}
 
 async function withWatch(t, fn, { blankId = false, forum = false, inject, host } = {}) {
   let dataDir;
@@ -74,20 +93,22 @@ async function withWatch(t, fn, { blankId = false, forum = false, inject, host }
   }
   useTelegramClient(FakeClient);
   const tools = new Map();
-  await activate({
+  await mountMain((enso) => {
+    const register = enso.tools.register.bind(enso.tools);
+    enso.tools.register = (name, fn, meta) => {
+      tools.set(name, fn);
+      return register(name, fn, meta);
+    };
+    if (!host?.claims) {
+      for (const key of ['claim', 'renew', 'list', 'release']) delete enso.claims[key];
+    }
+    if (!host?.threads) delete enso.threads.open;
+    return activate(enso);
+  }, {
+    dir: new URL('../packages/enso.tgclient/', import.meta.url),
     dataDir,
-    config: { get: async () => ({ notify: false }) },
-    ui: { notify: async () => {}, openExternal: async () => {} },
-    renderer: { handle: () => {} },
-    tools: { register: (name, fn) => tools.set(name, fn) },
-    session: {
-      inject: async (input) => {
-        const result = await inject?.(input);
-        injected.push(input);
-        return result;
-      },
-    },
-    ...host,
+    config: { notify: false },
+    host: hostApis(inject, injected, host),
   });
   await tools.get('tg_watch')({ debounceSec: 30, minIntervalSec: 60 }, { sessionId: 's1' });
   let n = 0;

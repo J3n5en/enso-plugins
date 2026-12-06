@@ -3,10 +3,11 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { mountMain } from './enso-testing.mjs';
 import { activate, deactivate } from '../packages/enso.telegram/main.mjs';
 
-/** 假宿主 + 假 Bot API：记录每次调用，按队列返回 getUpdates */
-async function setup({ injectError, sessions, dataDir, configSet, answerAsk, focus, status, options, chatAdmins } = {}) {
+/** 假 Bot API：记录每次调用，按队列返回 getUpdates */
+async function setup({ injectError, sessions, dataDir: dataDirOpt, configSet, answerAsk, focus, status, options, chatAdmins } = {}) {
   const calls = [];
   const updates = [];
   const injected = [];
@@ -17,85 +18,118 @@ async function setup({ injectError, sessions, dataDir, configSet, answerAsk, foc
   const handlers = { events: {}, renderer: {}, tools: {} };
   const opened = [];
   let token = 'T';
-  const enso = {
-    dataDir: dataDir ?? (await mkdtemp(join(tmpdir(), 'tg-'))),
-    config: {
-      get: async () => ({ botToken: token }),
-      ...(configSet !== false
-        ? {
-            set: async (patch) => {
-              configWrites.push(patch);
-              token = patch.botToken;
-            },
-          }
-        : {}),
+  const dataDir = dataDirOpt ?? (await mkdtemp(join(tmpdir(), 'tg-')));
+  const slots = {
+    fetch: async (url, init) => {
+      if (url.includes('/file/bot')) {
+        calls.push({ method: 'download', url, init });
+        return { status: 200, body: 'iVBORw0K' };
+      }
+      const method = url.split('/').pop();
+      let body = {};
+      try {
+        body = init?.bodyEncoding === 'base64' ? { __upload: true, ...multipartFields(init.body) } : JSON.parse(init.body ?? '{}');
+      } catch {
+        body = {};
+      }
+      calls.push({ method, body });
+      const ok = (result) => ({ status: 200, body: JSON.stringify({ ok: true, result }) });
+      if (method === 'getMe') return ok({ id: 99, username: 'enso_bot', can_read_all_group_messages: true });
+      if (method === 'getUpdates') return ok(updates.splice(0));
+      if (method === 'getFile' && String(body.file_id).startsWith('GONE'))
+        return { status: 400, body: JSON.stringify({ ok: false, description: 'Bad Request: file is too big' }) };
+      if (method === 'getFile') return ok({ file_path: `photos/${body.file_id}.jpg` });
+      if (method === 'getChatAdministrators' && chatAdmins) {
+        const res = chatAdmins(body.chat_id);
+        if (res instanceof Error) return { status: 400, body: JSON.stringify({ ok: false, description: res.message }) };
+        return ok(res);
+      }
+      if (body.parse_mode === 'HTML' && body.text?.includes('<b>坏'))
+        return { status: 400, body: JSON.stringify({ ok: false, description: "can't parse entities" }) };
+      if (method === 'sendMessage') {
+        const id = nextId++;
+        calls[calls.length - 1].resultMessageId = id;
+        return ok({ message_id: id });
+      }
+      return ok(true);
     },
-    net: {
-      fetch: async (url, init) => {
-        if (url.includes('/file/bot')) {
-          calls.push({ method: 'download', url, init });
-          return { status: 200, body: 'iVBORw0K' };
-        }
-        const method = url.split('/').pop();
-        let body = {};
-        try {
-          body = init?.bodyEncoding === 'base64' ? { __upload: true, ...multipartFields(init.body) } : JSON.parse(init.body ?? '{}');
-        } catch {
-          body = {};
-        }
-        calls.push({ method, body });
-        const ok = (result) => ({ status: 200, body: JSON.stringify({ ok: true, result }) });
-        if (method === 'getMe') return ok({ id: 99, username: 'enso_bot', can_read_all_group_messages: true });
-        if (method === 'getUpdates') return ok(updates.splice(0));
-        if (method === 'getFile' && String(body.file_id).startsWith('GONE'))
-          return { status: 400, body: JSON.stringify({ ok: false, description: 'Bad Request: file is too big' }) };
-        if (method === 'getFile') return ok({ file_path: `photos/${body.file_id}.jpg` });
-        if (method === 'getChatAdministrators' && chatAdmins) {
-          const res = chatAdmins(body.chat_id);
-          if (res instanceof Error) return { status: 400, body: JSON.stringify({ ok: false, description: res.message }) };
-          return ok(res);
-        }
-        if (body.parse_mode === 'HTML' && body.text?.includes('<b>坏'))
-          return { status: 400, body: JSON.stringify({ ok: false, description: "can't parse entities" }) };
-        if (method === 'sendMessage') {
-          const id = nextId++;
-          calls[calls.length - 1].resultMessageId = id;
-          return ok({ message_id: id });
-        }
-        return ok(true);
-      },
+    list: async (opts) => {
+      if (!sessions) throw Object.assign(new Error('x'), { code: 'NO_SESSION' });
+      return { current: 's1', sessions, scope: opts?.scope };
     },
-    session: {
-      list: async (opts) => {
-        if (!sessions) throw Object.assign(new Error('x'), { code: 'NO_SESSION' });
-        return { current: 's1', sessions, scope: opts?.scope };
-      },
-      create: async () => ({ sessionId: 'new1' }),
-      abort: async (sessionId) => {
-        if (injectError) throw Object.assign(new Error('x'), { code: 'ABORT_FAILED' });
-        injected.push({ abort: sessionId });
-      },
-      inject: async (input) => {
-        if (injectError) throw Object.assign(new Error('会话不在运行'), { code: injectError });
-        injected.push(input);
-      },
-      ...(focus !== false ? { focus: focus ?? (async (id) => void focused.push(id)) } : {}),
-      ...(status ? { status: async (id) => status(id) } : {}),
-      ...(answerAsk !== false
-        ? {
-            answerAsk: async (input) => {
-              askAnswers.push(input);
-              return { ok: true };
-            },
-          }
-        : {}),
+    create: async () => ({ sessionId: 'new1' }),
+    abort: async (sessionId) => {
+      if (injectError) throw Object.assign(new Error('x'), { code: 'ABORT_FAILED' });
+      injected.push({ abort: sessionId });
     },
-    ui: { notify: async () => {}, openExternal: async (url) => opened.push(url) },
-    events: { on: (name, fn) => (handlers.events[name] = fn) },
-    renderer: { handle: (id, fn) => (handlers.renderer[id] = fn) },
-    tools: { register: (id, fn) => (handlers.tools[id] = fn) },
+    inject: async (input) => {
+      if (injectError) throw Object.assign(new Error('会话不在运行'), { code: injectError });
+      injected.push(input);
+    },
+    focus: typeof focus === 'function' ? focus : async (id) => void focused.push(id),
+    answerAsk: async (input) => {
+      askAnswers.push(input);
+      return { ok: true };
+    },
+    configGet: async () => ({ botToken: token }),
+    configSet: async (patch) => {
+      configWrites.push(patch);
+      token = patch.botToken;
+    },
+    openExternal: async (url) => opened.push(url),
   };
-  const handle0 = activate(enso, { loop: false, ...options });
+  const host = {
+    'net.fetch': (...args) => slots.fetch(...args),
+    'session.list': (...args) => slots.list(...args),
+    'session.create': (...args) => slots.create(...args),
+    'session.abort': (...args) => slots.abort(...args),
+    'session.inject': (...args) => slots.inject(...args),
+    'session.focus': (...args) => slots.focus(...args),
+    'session.answerAsk': (...args) => slots.answerAsk(...args),
+    'config.get': (...args) => slots.configGet(...args),
+    'config.set': (...args) => slots.configSet(...args),
+    'ui.openExternal': (...args) => slots.openExternal(...args),
+  };
+  if (status) host['session.status'] = async (id) => status(id);
+  let handle0;
+  const mounted = await mountMain((enso) => {
+    const on = enso.events.on.bind(enso.events);
+    enso.events.on = (name, fn) => {
+      const off = on(name, fn);
+      handlers.events[name] = fn;
+      return off;
+    };
+    const handle = enso.renderer.handle.bind(enso.renderer);
+    enso.renderer.handle = (id, fn) => {
+      const off = handle(id, fn);
+      handlers.renderer[id] = fn;
+      return off;
+    };
+    const register = enso.tools.register.bind(enso.tools);
+    enso.tools.register = (id, fn, meta) => {
+      const off = register(id, fn, meta);
+      handlers.tools[id] = fn;
+      return off;
+    };
+    handle0 = activate(enso, { loop: false, ...options });
+    return handle0;
+  }, {
+    dir: new URL('../packages/enso.telegram/', import.meta.url),
+    dataDir,
+    host,
+  });
+  if (configSet === false) delete mounted.enso.config.set;
+  if (answerAsk === false) delete mounted.enso.session.answerAsk;
+  if (focus === false) delete mounted.enso.session.focus;
+  if (!status) delete mounted.enso.session.status;
+  const session = {};
+  const net = {};
+  const config = {};
+  Object.defineProperty(session, 'list', { get: () => slots.list, set: (fn) => { slots.list = fn; }, enumerable: true, configurable: true });
+  Object.defineProperty(session, 'inject', { get: () => slots.inject, set: (fn) => { slots.inject = fn; }, enumerable: true, configurable: true });
+  Object.defineProperty(net, 'fetch', { get: () => slots.fetch, set: (fn) => { slots.fetch = fn; }, enumerable: true, configurable: true });
+  Object.defineProperty(config, 'get', { get: () => slots.configGet, set: (fn) => { slots.configGet = fn; }, enumerable: true, configurable: true });
+  const enso = { dataDir, session, net, config };
   /** 返回这条入站消息的 message_id */
   const message = (text, extra = {}) => {
     const id = nextId++;
@@ -114,6 +148,7 @@ async function setup({ injectError, sessions, dataDir, configSet, answerAsk, foc
   return {
     enso,
     ...handle0,
+    host,
     calls,
     injected,
     opened,
@@ -470,7 +505,7 @@ test('/session 按钮切会话（含秘书会话分组）；session.list 用新�
   ];
   let listOpts = null;
   const t = await setup({ sessions });
-  t.enso.session.list = async (opts) => {
+  t.host["session.list"] = async (opts) => {
     listOpts = opts;
     return { current: 's1', sessions };
   };
@@ -491,7 +526,7 @@ test('/session 按钮切会话（含秘书会话分组）；session.list 用新�
 test('session.list 旧宿主回退：scope all 抛错后用无参 list', async () => {
   const t = await setup({ sessions: [{ id: 's1', title: '主线' }] });
   let n = 0;
-  t.enso.session.list = async (opts) => {
+  t.host["session.list"] = async (opts) => {
     n += 1;
     if (opts?.scope) throw Object.assign(new Error('unknown args'), { code: 'INVALID_ARGS' });
     return { current: 's1', sessions: [{ id: 's1', title: '主线' }] };
@@ -507,8 +542,8 @@ test('session.list 旧宿主回退：scope all 抛错后用无参 list', async (
 test('排队与补投：会话没运行时排队，恢复后补投', async () => {
   const t = await setup();
   await t.pair();
-  const realInject = t.enso.session.inject;
-  t.enso.session.inject = async () => {
+  const realInject = t.host["session.inject"];
+  t.host["session.inject"] = async () => {
     throw Object.assign(new Error('会话不在运行'), { code: 'INJECT_FAILED' });
   };
   t.message('先排着');
@@ -516,7 +551,7 @@ test('排队与补投：会话没运行时排队，恢复后补投', async () =>
   assert.match(t.of('editMessageText').at(-1).body.text, /已排队/);
   await t.flush();
   assert.equal(t.injected.length, 0);
-  t.enso.session.inject = realInject;
+  t.host["session.inject"] = realInject;
   await t.flush();
   assert.equal(t.injected.length, 1);
   assert.match(t.injected[0].text, /先排着$/);
@@ -603,9 +638,9 @@ test('connect 换 Bot：重置 offset 与 commandsVersion；connect 返回完整
   await runPoll(t);
   // 模拟已经跑了一阵
   let meId = 99;
-  const origFetch = t.enso.net.fetch;
+  const origFetch = t.host["net.fetch"];
   // connect 到另一个 Bot（id 不同）
-  t.enso.net.fetch = async (url, init) => {
+  t.host["net.fetch"] = async (url, init) => {
     if (url.includes('/getMe')) return { status: 200, body: JSON.stringify({ ok: true, result: { id: 555, username: 'new_bot', can_read_all_group_messages: true } }) };
     return origFetch(url, init);
   };
@@ -623,16 +658,16 @@ test('token 不做内存阴影缓存：设置页改 Token 后下一轮即用新�
   await t.pair();
   await runPoll(t);
   let usedToken = null;
-  const origFetch = t.enso.net.fetch;
-  t.enso.net.fetch = async (url, init) => {
+  const origFetch = t.host["net.fetch"];
+  t.host["net.fetch"] = async (url, init) => {
     const m = /bot([^/]+)\//.exec(url);
     if (m) usedToken = m[1];
     return origFetch(url, init);
   };
   // 设置页直接改了 token（不经过 connect）
-  const cfg = await t.enso.config.get();
+  const cfg = await t.host["config.get"]();
   cfg.botToken = '777777:NEWTOKENNEWTOKENNEWTOKEN';
-  t.enso.config.get = async () => cfg;
+  t.host["config.get"] = async () => cfg;
   await runPoll(t);
   assert.equal(usedToken, '777777:NEWTOKENNEWTOKENNEWTOKEN', '新一轮轮询用新 token');
 });
@@ -780,8 +815,8 @@ test('media 分块：单批字节超 14MB 自动拆批；上传失败如实回�
   assert.ok(groups.length + t.of('sendPhoto').length >= 2, `拆批发送（sendMediaGroup=${groups.length}, sendPhoto=${t.of('sendPhoto').length}）`);
 
   // 上传 5xx：回报失败原因，不静默成功
-  const origFetch = t.enso.net.fetch;
-  t.enso.net.fetch = async (url, init) => {
+  const origFetch = t.host["net.fetch"];
+  t.host["net.fetch"] = async (url, init) => {
     if (url.includes('sendPhoto') || url.includes('sendMediaGroup')) {
       return { status: 500, body: JSON.stringify({ ok: false, description: 'server error' }) };
     }
@@ -795,7 +830,7 @@ test('media 分块：单批字节超 14MB 自动拆批；上传失败如实回�
     '回执不明不能静默报成功'
   );
   // 混杂：一个能发一个失败时结果文案里带失败说明
-  t.enso.net.fetch = origFetch;
+  t.host["net.fetch"] = origFetch;
 });
 
 test('filename 头注入防护：引号/换行被替换', async () => {
@@ -806,8 +841,8 @@ test('filename 头注入防护：引号/换行被替换', async () => {
   await t.pair();
   await runPoll(t);
   let raw = null;
-  const origFetch = t.enso.net.fetch;
-  t.enso.net.fetch = async (url, init) => {
+  const origFetch = t.host["net.fetch"];
+  t.host["net.fetch"] = async (url, init) => {
     if (init?.bodyEncoding === 'base64') raw = Buffer.from(init.body, 'base64').toString('latin1');
     return origFetch(url, init);
   };
@@ -910,8 +945,8 @@ test('宿主拒绝可信投递（旧宿主/未授权）：降级为外部消息�
   const t = await setup();
   await t.pair();
   await runPoll(t);
-  const real = t.enso.session.inject;
-  t.enso.session.inject = async (input) => {
+  const real = t.host["session.inject"];
+  t.host["session.inject"] = async (input) => {
     if (input.trusted) throw Object.assign(new Error('agent.injectTrusted 未授权'), { code: 'PERMISSION_DENIED' });
     return real(input);
   };
@@ -929,14 +964,14 @@ test('排队期间被取消管理员：补投时按最新名单降级为不可�
   const t = await setup();
   await t.pair();
   await runPoll(t);
-  const real = t.enso.session.inject;
-  t.enso.session.inject = async () => {
+  const real = t.host["session.inject"];
+  t.host["session.inject"] = async () => {
     throw Object.assign(new Error('会话不在运行'), { code: 'INJECT_FAILED' });
   };
   t.message('先排着');
   await runPoll(t);
   await t.handlers.renderer.admin({ userId: 7, on: false }, { sessionId: 's1' });
-  t.enso.session.inject = real;
+  t.host["session.inject"] = real;
   await t.flush();
   assert.equal(t.injected.length, 1);
   assert.equal(t.injected[0].trusted, false);
@@ -1077,14 +1112,14 @@ test('进度提示关闭：不发占位/插入/进度/静默处理/正在输入�
   await finish(t, '攒批的回复');
 
   // 排队与补投：排队提示照发（它不是进度），补投不发「▶️」
-  const realInject = t.enso.session.inject;
-  t.enso.session.inject = async () => {
+  const realInject = t.host["session.inject"];
+  t.host["session.inject"] = async () => {
     throw Object.assign(new Error('会话不在运行'), { code: 'INJECT_FAILED' });
   };
   t.message('先排着');
   await runPoll(t);
   assert.match(t.of('sendMessage').at(-1).body.text, /已排队/);
-  t.enso.session.inject = realInject;
+  t.host["session.inject"] = realInject;
   await t.flush();
   assert.match(t.injected.at(-1).text, /先排着$/);
   await tickTyping(t);
@@ -1155,13 +1190,13 @@ test('进度提示开启：攒批回执、补投与静默处理的过程提示�
   await t.handlers.events.agent_end({ text: 'x', silent: true }, { sessionId: 's1', agent: null });
   assert.match(t.of('editMessageText').at(-1).body.text, /🤫 本轮已在别处静默处理/);
   await t.handlers.renderer.route({ key: '42', patch: { debounceSec: 0 } }, { sessionId: 's1' });
-  const realInject = t.enso.session.inject;
-  t.enso.session.inject = async () => {
+  const realInject = t.host["session.inject"];
+  t.host["session.inject"] = async () => {
     throw Object.assign(new Error('会话不在运行'), { code: 'INJECT_FAILED' });
   };
   t.message('先排着');
   await runPoll(t);
-  t.enso.session.inject = realInject;
+  t.host["session.inject"] = realInject;
   await t.flush();
   // 「⏸ 已排队」那条占位原地改成「▶️」，接着当这一轮的占位
   const queuedNotice = t.of('editMessageText').find((c) => c.body.text?.startsWith('⏸'));
@@ -1244,14 +1279,14 @@ test('关掉开关：丢掉攒批里没投出去的消息，排队的补投也�
   // 排队中的消息：关掉后补投直接丢弃
   await mute(t, '42', true);
   await t.handlers.renderer.route({ key: '42', patch: { debounceSec: 0 } }, { sessionId: 's1' });
-  const real = t.enso.session.inject;
-  t.enso.session.inject = async () => {
+  const real = t.host["session.inject"];
+  t.host["session.inject"] = async () => {
     throw Object.assign(new Error('会话不在运行'), { code: 'INJECT_FAILED' });
   };
   t.message('排着的');
   await runPoll(t);
   await mute(t, '42');
-  t.enso.session.inject = real;
+  t.host["session.inject"] = real;
   await t.flush();
   assert.equal(t.injected.length, 0);
   const raw = JSON.parse(await (await import('node:fs/promises')).readFile(join(t.enso.dataDir, 'state.json'), 'utf8'));
@@ -1393,8 +1428,8 @@ test('引用不了时降级为普通发送：引用被拒、占位被删都不�
   await t.pair();
   await runPoll(t);
   const rejected = [];
-  const orig = t.enso.net.fetch;
-  t.enso.net.fetch = async (url, init) => {
+  const orig = t.host["net.fetch"];
+  t.host["net.fetch"] = async (url, init) => {
     const method = url.split('/').pop();
     const body = init?.bodyEncoding === 'base64' ? multipartFields(init.body) : JSON.parse(init?.body ?? '{}');
     if (body.reply_parameters) {
@@ -1521,8 +1556,8 @@ test('工具 replyTo：文本与图片引用指定消息且只引第一条；多
   assert.deepEqual(sent.reply_parameters, Q(5));
 
   // 引用被拒：去掉引用照发
-  const orig = t.enso.net.fetch;
-  t.enso.net.fetch = async (url, init) => {
+  const orig = t.host["net.fetch"];
+  t.host["net.fetch"] = async (url, init) => {
     const body = init?.bodyEncoding === 'base64' ? multipartFields(init.body) : JSON.parse(init?.body ?? '{}');
     if (body.reply_parameters) return { status: 400, body: JSON.stringify({ ok: false, description: 'Bad Request: message to be replied not found' }) };
     return orig(url, init);

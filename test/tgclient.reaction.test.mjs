@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
+import { mountMain } from './enso-testing.mjs';
 import { activate, deactivate } from '../packages/enso.tgclient/main.mjs';
 import { Api, getPeerId } from '../packages/enso.tgclient/vendor/gramjs.mjs';
 
@@ -108,19 +109,28 @@ async function setup({ reactError, status = 'idle', injectResult } = {}) {
       return true;
     },
   };
-  const enso = {
+  await mountMain((enso) => {
+    const register = enso.tools.register.bind(enso.tools);
+    enso.tools.register = (name, fn, meta) => {
+      tools.set(name, fn);
+      return register(name, fn, meta);
+    };
+    const onTurnEnd = enso.session.onTurnEnd.bind(enso.session);
+    enso.session.onTurnEnd = (fn) => {
+      listeners.push(fn);
+      return onTurnEnd(fn);
+    };
+    for (const key of ['claim', 'renew', 'list', 'release']) delete enso.claims[key];
+    return activate(enso, { client, now: clk.now, setTimer: clk.setTimer, clearTimer: clk.clearTimer });
+  }, {
+    dir: new URL('../packages/enso.tgclient/', import.meta.url),
     dataDir,
-    config: { get: async () => ({ notify: false }) },
-    ui: { notify: async () => {}, openExternal: async () => {} },
-    renderer: { handle: () => {} },
-    tools: { register: (name, fn) => tools.set(name, fn) },
-    session: {
-      inject: async (input) => { order.push('inject'); injected.push(input); return injectResult; },
-      onTurnEnd: (fn) => { listeners.push(fn); return () => {}; },
-      status: async (sessionId) => ({ sessionId, state: typeof status === 'function' ? status() : status }),
+    config: { notify: false },
+    host: {
+      'session.inject': async (input) => { order.push('inject'); injected.push(input); return injectResult; },
+      'session.status': async (sessionId) => ({ sessionId, state: typeof status === 'function' ? status() : status }),
     },
-  };
-  await activate(enso, { client, now: clk.now, setTimer: clk.setTimer, clearTimer: clk.clearTimer });
+  });
   const watch = (args, sessionId = 's1') => tools.get('tg_watch')({ debounceSec: 1, ...args }, { sessionId });
   const push = async (chatId, id, out = false) => handlers[0]({ message: incomingMessage(id, chatId, 'hi', out) });
   const holdSend = () => {

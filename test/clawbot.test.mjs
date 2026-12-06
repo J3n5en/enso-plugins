@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test, { describe } from 'node:test';
 import vm from 'node:vm';
 import { createDecipheriv, createHash } from 'node:crypto';
+import { mountMain } from './enso-testing.mjs';
 import { acceptedWeixinBase } from '../packages/enso.clawbot/lib/ilink.mjs';
 import { activate, deactivate } from '../packages/enso.clawbot/main.mjs';
 
@@ -60,46 +61,57 @@ async function setup({ dataDir, state, queues, activateOptions } = {}) {
     upload: [...(queues?.upload ?? [])],
     cdn: [...(queues?.cdn ?? [])],
   };
-  const enso = {
-    dataDir: dir,
-    net: {
-      fetch: async (url, init = {}) => {
-        if (init.bodyEncoding === 'base64') {
-          calls.push({ url, method: init.method, headers: init.headers ?? {}, raw: Buffer.from(init.body, 'base64') });
-          const res = shift(q.cdn, url);
-          if (res instanceof Error) throw res;
-          return { body: '', ...res };
-        }
-        const body = init.body ? JSON.parse(init.body) : undefined;
-        calls.push({ url, method: init.method, headers: init.headers ?? {}, body });
-        let data;
-        if (url.includes('/get_bot_qrcode')) data = shift(q.qrcode, url);
-        else if (url.includes('/get_qrcode_status')) data = shift(q.status, url);
-        else if (url.includes('/getupdates')) data = shift(q.updates, url);
-        else if (url.includes('/sendmessage')) data = shift(q.send, url);
-        else if (url.includes('/getconfig')) data = shift(q.config, url);
-        else if (url.includes('/sendtyping')) data = shift(q.typing, url);
-        else if (url.includes('/getuploadurl')) data = shift(q.upload, url);
-        else throw new Error(`未预期的请求 ${url}`);
-        if (typeof data === 'function') data = await data();
-        if (data instanceof Error) throw data;
-        return { status: 200, headers: {}, body: JSON.stringify(data) };
-      },
+  const host = {
+    'net.fetch': async (url, init = {}) => {
+      if (init.bodyEncoding === 'base64') {
+        calls.push({ url, method: init.method, headers: init.headers ?? {}, raw: Buffer.from(init.body, 'base64') });
+        const res = shift(q.cdn, url);
+        if (res instanceof Error) throw res;
+        return { body: '', ...res };
+      }
+      const body = init.body ? JSON.parse(init.body) : undefined;
+      calls.push({ url, method: init.method, headers: init.headers ?? {}, body });
+      let data;
+      if (url.includes('/get_bot_qrcode')) data = shift(q.qrcode, url);
+      else if (url.includes('/get_qrcode_status')) data = shift(q.status, url);
+      else if (url.includes('/getupdates')) data = shift(q.updates, url);
+      else if (url.includes('/sendmessage')) data = shift(q.send, url);
+      else if (url.includes('/getconfig')) data = shift(q.config, url);
+      else if (url.includes('/sendtyping')) data = shift(q.typing, url);
+      else if (url.includes('/getuploadurl')) data = shift(q.upload, url);
+      else throw new Error(`未预期的请求 ${url}`);
+      if (typeof data === 'function') data = await data();
+      if (data instanceof Error) throw data;
+      return { status: 200, headers: {}, body: JSON.stringify(data) };
     },
-    renderer: { handle: (name, fn) => (handlers[name] = fn) },
-    ui: { view: { emit: (name, data) => events.push({ name, data }) } },
-    contact: {
-      register: async (id, channel) => {
-        handlers.channel = { id, ...channel };
-        return () => {
-          bag.unregistered += 1;
-        };
-      },
-      inbound: async (id, msg) => inbounds.push({ id, msg }),
-      setStatus: async (id, st) => statuses.push({ id, ...st }),
-    },
+    'ui.view.emit': (name, data) => events.push({ name, data }),
+    'contact.inbound': async (id, msg) => inbounds.push({ id, msg }),
+    'contact.setStatus': async (id, st) => statuses.push({ id, ...st }),
   };
-  const { tick } = await activate(enso, { loop: false, ...activateOptions });
+  let tick;
+  await mountMain((enso) => {
+    const handle = enso.renderer.handle.bind(enso.renderer);
+    enso.renderer.handle = (name, fn) => {
+      handlers[name] = fn;
+      return handle(name, fn);
+    };
+    const register = enso.contact.register.bind(enso.contact);
+    enso.contact.register = async (id, channel) => {
+      await register(id, channel);
+      handlers.channel = { id, ...channel };
+      return () => {
+        bag.unregistered += 1;
+      };
+    };
+    return activate(enso, { loop: false, ...activateOptions }).then((value) => {
+      tick = value.tick;
+      return value;
+    });
+  }, {
+    dir: new URL('../packages/enso.clawbot/', import.meta.url),
+    dataDir: dir,
+    host,
+  });
   return { dir, tick, calls, statuses, inbounds, events, handlers, bag };
 }
 

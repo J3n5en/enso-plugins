@@ -22,6 +22,7 @@ import {
   unpin,
 } from '../packages/enso.chatboard/board.mjs';
 import { activate } from '../packages/enso.chatboard/main.mjs';
+import { mountMain } from './enso-testing.mjs';
 
 const session = (id, state, extra = {}) => ({ id, state, title: extra.title ?? id, ...extra });
 
@@ -204,22 +205,30 @@ async function host(initial) {
   const handlers = new Map();
   const calls = [];
   const state = { current: initial.current ?? null, sessions: initial.sessions ?? [] };
-  const enso = {
+  await mountMain((enso) => {
+    const handle = enso.renderer.handle.bind(enso.renderer);
+    enso.renderer.handle = (name, fn) => {
+      handlers.set(name, fn);
+      return handle(name, fn);
+    };
+    activate(enso);
+  }, {
+    dir: new URL('../packages/enso.chatboard/', import.meta.url),
     dataDir,
-    renderer: { handle: (name, fn) => handlers.set(name, fn) },
-    session: {
-      list: async (options) => {
+    host: {
+      'session.list': async (options) => {
         calls.push(['list', options]);
         return { current: state.current, sessions: state.sessions };
       },
-      focus: async (id) => calls.push(['focus', id]),
-      create: async (input) => {
+      'session.focus': async (id) => {
+        calls.push(['focus', id]);
+      },
+      'session.create': async (input) => {
         calls.push(['create', input ?? null]);
         return { sessionId: 'created' };
       },
     },
-  };
-  activate(enso);
+  });
   return {
     dataDir,
     handlers,

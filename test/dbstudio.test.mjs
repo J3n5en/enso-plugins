@@ -21,6 +21,7 @@ import { configFileFromDataDir, redact, vaultFileFromDataDir } from '../packages
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { mountMain } from './enso-testing.mjs';
 
 const manifest = JSON.parse(readFileSync(new URL('../packages/enso.dbstudio/enso-plugin.json', import.meta.url), 'utf8'));
 
@@ -33,12 +34,16 @@ async function harness(options = {}) {
   const texts = new Map();
   const config = { envVar: 'DATABASE_URL', rowLimit: 100, queryTimeout: 30, ...(options.config || {}) };
   const events = [];
-  const enso = {
-    pluginId: 'enso.dbstudio',
+  let app;
+  await mountMain((enso) => {
+    app = createApp(enso, options.deps || {});
+    return app.ready;
+  }, {
+    dir: new URL('../packages/enso.dbstudio/', import.meta.url),
     dataDir,
-    config: { get: async () => ({ ...config }) },
-    fs: {
-      readText: async (path) => {
+    host: {
+      'config.get': async () => ({ ...config }),
+      'fs.readText': async (path) => {
         if (!texts.has(path)) {
           const error = new Error('missing');
           error.code = 'NOT_FOUND';
@@ -46,13 +51,12 @@ async function harness(options = {}) {
         }
         return texts.get(path);
       },
+      'ui.view.emit': (name, data) => {
+        events.push({ name, data });
+      },
     },
-    ui: { view: { emit: (name, data) => events.push({ name, data }) } },
-    renderer: { handle() {} },
-  };
-  const app = createApp(enso, options.deps || {});
-  await app.ready;
-  return { root, project, dataDir, texts, config, enso, app, events };
+  });
+  return { root, project, dataDir, texts, config, app, events };
 }
 
 test('清单只申请侧栏和项目读取，版本是 0.1.2，密码走 vault.json', () => {

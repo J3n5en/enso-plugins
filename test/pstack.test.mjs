@@ -4,18 +4,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { activate } from '../packages/enso.pstack/main.mjs';
+import { mountMain } from './enso-testing.mjs';
 
 async function harness(dir) {
-  const handlers = {};
   let onInput;
-  await activate({
+  const mounted = await mountMain((enso) => {
+    const on = enso.events.on.bind(enso.events);
+    enso.events.on = (event, fn) => {
+      if (event === 'input') onInput = fn;
+      return on(event, fn);
+    };
+    return activate(enso);
+  }, {
+    dir: new URL('../packages/enso.pstack/', import.meta.url),
     dataDir: dir,
-    renderer: { handle: (name, fn) => (handlers[name] = fn) },
-    events: { on: (event, fn) => event === 'input' && (onInput = fn) },
   });
   return {
-    session: (sessionId, pstack = true) => handlers.session({ sessionId, pstack }),
-    toggle: (sessionId, pstack = true) => handlers.toggle({ sessionId, pstack }),
+    session: (sessionId, pstack = true) => mounted.method('session', { sessionId, pstack }),
+    toggle: (sessionId, pstack = true) => mounted.method('toggle', { sessionId, pstack }),
     input: (text, ctx) => onInput({ text }, ctx),
   };
 }

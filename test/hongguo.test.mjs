@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { activate } from '../packages/enso.hongguo/main.mjs';
+import { mountMain } from './enso-testing.mjs';
 
 const err = (code) => Object.assign(new Error(`sdk ${code}`), { code, retryable: false });
 
 /** 假 SDK：每个方法按队列依次返回结果或抛错，记录 createClient 选项与 resetDevice 次数 */
 async function setup(script) {
-  const handlers = {};
   const state = { resets: 0, options: null, calls: {} };
   const next = (name) => {
     state.calls[name] = (state.calls[name] ?? 0) + 1;
@@ -26,12 +26,12 @@ async function setup(script) {
     resolvePlayback: () => next('resolvePlayback'),
     resetDevice: async () => void state.resets++,
   };
-  const enso = {
-    dataDir: await mkdtemp(join(tmpdir(), 'hg-')),
-    renderer: { handle: (id, fn) => (handlers[id] = fn) },
-  };
-  activate(enso, { createClient: async (options) => ((state.options = options), client) });
-  return { call: (id, args) => handlers[id](args, {}), state };
+  const dataDir = await mkdtemp(join(tmpdir(), 'hg-'));
+  const mounted = await mountMain(
+    (enso) => activate(enso, { createClient: async (options) => ((state.options = options), client) }),
+    { dir: new URL('../packages/enso.hongguo/', import.meta.url), dataDir },
+  );
+  return { call: (id, args) => mounted.method(id, args, {}), state };
 }
 
 const page = { items: [{ id: 's1', title: '剧', cover_url: 'https://x/c', episode_count: 3 }], cursor: 'c2', has_more: true };
