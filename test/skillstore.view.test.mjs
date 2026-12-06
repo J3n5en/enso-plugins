@@ -229,6 +229,30 @@ test('列表用文本显示名字，确认后才安装', async () => {
   assert.deepEqual(args.expect.files, [{ path: 'SKILL.md', sha: 'a'.repeat(40) }]);
 });
 
+test('详情的安装按钮在 SKILL.md 之前，确认面板排在详情上方', async () => {
+  const page = await mount((method) => {
+    if (method === 'list') return { skills: [entry], count: 1, hasMore: false, origin: 'search' };
+    if (method === 'installed') return { skills: [] };
+    if (method === 'detail') return plan({ skillMd: 'x\n'.repeat(400) });
+    return { skills: [] };
+  });
+  page.ids.list.querySelector('.card').click();
+  await settle();
+  const order = [];
+  walk(page.ids.detail, (node) => {
+    if (node.tag === 'pre') order.push('pre');
+    if (node.tag === 'button' && textOf(node) === '安装') order.push('install');
+  });
+  assert.deepEqual(order, ['install', 'pre']);
+  const html = await readFile(new URL('../packages/enso.skillstore/view.html', import.meta.url), 'utf8');
+  assert.ok(html.indexOf('id="confirm"') < html.indexOf('id="detail"'));
+});
+
+test('页面让 hidden 属性压过组件自带的 display', async () => {
+  const html = await readFile(new URL('../packages/enso.skillstore/view.html', import.meta.url), 'utf8');
+  assert.match(html, /\[hidden\]\s*\{\s*display:\s*none\s*!important;?\s*\}/);
+});
+
 test('已安装技能要再次确认才覆盖，卸载也要确认', async () => {
   const page = await mount((method) => {
     if (method === 'list') return { skills: [entry], count: 1, hasMore: false, origin: 'directory' };
