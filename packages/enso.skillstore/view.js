@@ -206,6 +206,9 @@ function renderList() {
 function actionFor(plan) {
   if (plan.state === 'absent') return { label: '安装', enabled: true };
   if (plan.state === 'store-same') return { label: '重新安装', enabled: true };
+  if (plan.state === 'store-changed') {
+    return { label: `你改过这些文件，商店不会覆盖：${(plan.changed || []).join('、')}`, enabled: false };
+  }
   if (plan.state === 'store-other') return { label: '请先卸载同目录的其他技能', enabled: false };
   if (plan.state === 'local') return { label: '本机技能，不能覆盖', enabled: false };
   return { label: '目标路径不可用', enabled: false };
@@ -303,12 +306,13 @@ function render() {
   $('tab-all').className = state.tab === 'all' ? 'ui-btn ui-btn--sm ui-btn--primary' : 'ui-btn ui-btn--sm';
   $('tab-installed').className = state.tab === 'installed' ? 'ui-btn ui-btn--sm ui-btn--primary' : 'ui-btn ui-btn--sm';
   const browsing = state.view === 'list';
+  const detailShown = state.view === 'detail' || (state.view === 'confirm' && state.confirm === 'install');
   $('browser').hidden = !browsing;
-  $('detail').hidden = state.view === 'list';
+  $('detail').hidden = !detailShown;
   $('confirm').hidden = state.view !== 'confirm';
   renderStatus();
   if (browsing) renderList();
-  if (state.view === 'detail' || state.view === 'confirm') renderDetail();
+  if (detailShown) renderDetail();
   if (state.view === 'confirm') renderConfirm();
 }
 

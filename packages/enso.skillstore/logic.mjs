@@ -9,10 +9,12 @@ const LIMIT_FILES = 200;
 const LIMIT_FILE = 2 * 1024 * 1024;
 const LIMIT_TOTAL = 5 * 1024 * 1024;
 const SKILL_NAME_RE = /^(?!.*--)[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const RECORD_FILE = '.skillstore.json';
 
 const INSTALL_BLOCK = {
   absent: null,
   'store-same': 'overwrite',
+  'store-changed': '你改过这个技能目录里的文件，商店不会覆盖。请先备份或移走改动后再试',
   'store-other': '这个目录装的是另一个来源的技能，请先卸载',
   local: '这个目录是本机技能，商店不会覆盖。请改名，或在设置里移除后再安装',
   invalid: '安装目标不是普通目录，已拒绝',
@@ -234,7 +236,8 @@ export function createStore(deps) {
     }
     if (st.isSymbolicLink()) return { kind: 'symlink', record: null, target };
     if (!st.isDirectory()) return { kind: 'file', record: null, target };
-    return { kind: 'dir', record: await readRecord(target), target };
+    const record = await readRecord(target);
+    return { kind: 'dir', record, target, changed: record ? await localChanges(target, record) : [] };
   }
 
   async function buildPlan(source, skillId, ctx) {
@@ -242,6 +245,8 @@ export function createStore(deps) {
     assertSkillId(skillId);
     const tree = await loadTree(source);
     const located = await locateSkill(tree, source, skillId);
+    const blob = tree.tree.find((entry) => entry.path === located.path);
+    if (!blob || gitBlobSha(Buffer.from(located.text)) !== blob.sha) throw new Error('文件校验失败：SKILL.md');
     const fm = assertFrontmatter(parseFrontmatter(located.text), skillId);
     const repoDir = dirName(located.path);
     const files = collectFiles(tree, repoDir);
@@ -261,7 +266,8 @@ export function createStore(deps) {
       skillMd: located.text,
       sourceUrl: githubSourceUrl(source, repoDir),
       target: inspected.target,
-      state: classifyTarget({ kind: inspected.kind, record: inspected.record, id }),
+      state: classifyTarget({ ...inspected, id }),
+      changed: inspected.changed ?? [],
       shadows: await shadowPaths(projectOf(ctx), name),
     };
   }
@@ -340,7 +346,7 @@ export function createStore(deps) {
     const name = String(args?.name ?? '').trim();
     if (!SKILL_NAME_RE.test(name)) throw new Error('技能名不合法');
     const inspected = await inspectTarget(name);
-    const blocked = uninstallBlock(name, inspected.kind, inspected.record);
+    const blocked = uninstallBlock(name, inspected);
     if (blocked) throw new Error(blocked);
     const target = resolveInside(skillsRoot(), name);
     await rm(target, { recursive: true });
@@ -452,6 +458,7 @@ function collectFiles(tree, repoDir) {
   if (repoDir && !safeRel(repoDir)) throw new Error(`技能文件路径不安全：${repoDir}`);
   const prefix = repoDir ? `${repoDir}/` : '';
   const files = [];
+  const seen = new Set();
   for (const entry of tree.tree) {
     if (repoDir ? !entry.path.startsWith(prefix) : false) continue;
     if (entry.type === 'tree') continue;
@@ -460,6 +467,9 @@ function collectFiles(tree, repoDir) {
     if (entry.type !== 'blob') throw new Error(`技能目录包含不支持的条目：${entry.path}`);
     const rel = repoDir ? entry.path.slice(prefix.length) : entry.path;
     if (!safeRel(rel)) throw new Error(`技能文件路径不安全：${entry.path}`);
+    const key = rel.normalize('NFC').toLowerCase();
+    if (seen.has(key)) throw new Error(`技能文件路径只差大小写或字符写法，装到本机会互相覆盖：${rel}`);
+    seen.add(key);
     if (!/^[0-9a-f]{40}$/.test(entry.sha)) throw new Error(`技能文件缺少校验值：${rel}`);
     if (entry.size > LIMIT_FILE) throw new Error(`技能文件超过 2MB：${rel}`);
     files.push({ path: rel, sha: entry.sha, size: entry.size, executable: entry.mode === '100755' });
@@ -476,15 +486,17 @@ function safeRel(rel) {
   if (typeof rel !== 'string' || rel.length === 0 || rel.length > 512) return false;
   if (rel.includes('\\') || rel.includes('\0')) return false;
   if (rel.startsWith('/') || /^[A-Za-z]:/.test(rel)) return false;
-  return rel.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+  return rel
+    .split('/')
+    .every((part) => part !== '' && part !== '.' && part !== '..' && !part.includes(':') && !/[. ]$/.test(part));
 }
 
-function classifyTarget({ kind, record, id }) {
+function classifyTarget({ kind, record, changed, id }) {
   if (kind === 'missing') return 'absent';
   if (kind !== 'dir') return 'invalid';
   if (!record || typeof record.id !== 'string') return 'local';
-  if (record.id === id) return 'store-same';
-  return 'store-other';
+  if (record.id !== id) return 'store-other';
+  return changed?.length ? 'store-changed' : 'store-same';
 }
 
 function installBlock(state, overwrite) {
@@ -495,11 +507,12 @@ function installBlock(state, overwrite) {
   return rule;
 }
 
-function uninstallBlock(name, kind, record) {
+function uninstallBlock(name, { kind, record, changed }) {
   if (!SKILL_NAME_RE.test(name)) return '技能名不合法';
   if (kind === 'missing') return '没有找到该技能';
   if (kind !== 'dir') return '目标不是技能目录';
   if (!record || typeof record.id !== 'string') return '只会卸载技能商店安装的技能';
+  if (changed?.length) return `这些文件改过或是后加的，商店不会删除：${changed.join('、')}`;
   return null;
 }
 
@@ -554,12 +567,44 @@ function gitBlobSha(bytes) {
 
 async function readRecord(dir) {
   try {
-    const data = JSON.parse(await readFile(join(dir, '.skillstore.json'), 'utf8'));
+    const data = JSON.parse(await readFile(join(dir, RECORD_FILE), 'utf8'));
     if (!data || typeof data.id !== 'string') return null;
     return data;
   } catch {
     return null;
   }
+}
+
+async function localChanges(dir, record) {
+  const expected = new Map();
+  for (const file of Array.isArray(record.files) ? record.files : []) {
+    if (typeof file?.path === 'string' && typeof file?.sha === 'string') expected.set(file.path, file.sha);
+  }
+  const changed = [];
+  let visited = 0;
+  const walk = async (rel) => {
+    for (const entry of await readdir(rel ? join(dir, rel) : dir, { withFileTypes: true })) {
+      if (changed.length >= 5) return;
+      const path = rel ? `${rel}/${entry.name}` : entry.name;
+      if (path === RECORD_FILE) continue;
+      visited += 1;
+      if (visited > LIMIT_FILES * 5) {
+        changed.push(path);
+        return;
+      }
+      if (entry.isDirectory()) {
+        await walk(path);
+        continue;
+      }
+      const sha = expected.get(path);
+      const full = join(dir, path);
+      if (!entry.isFile() || !sha || (await lstat(full)).size > LIMIT_FILE || gitBlobSha(await readFile(full)) !== sha) {
+        changed.push(path);
+      }
+    }
+  };
+  await walk('');
+  return changed;
 }
 
 async function writeInstall({ skillsRoot, inspectTarget, name, blobs, record, overwrite }) {
@@ -576,9 +621,9 @@ async function writeInstall({ skillsRoot, inspectTarget, name, blobs, record, ov
       await writeFile(dest, blob.bytes, { mode: blob.executable ? 0o755 : 0o644 });
       if (blob.executable) await chmod(dest, 0o755);
     }
-    await writeFile(join(tmp, '.skillstore.json'), `${JSON.stringify(record, null, 2)}\n`);
+    await writeFile(join(tmp, RECORD_FILE), `${JSON.stringify(record, null, 2)}\n`);
     const inspected = await inspectTarget(name);
-    const state = classifyTarget({ kind: inspected.kind, record: inspected.record, id: record.id });
+    const state = classifyTarget({ ...inspected, id: record.id });
     const blocked = installBlock(state, overwrite);
     if (blocked) throw new Error(blocked);
     if (overwrite) await swapOverwrite(tmp, target, root);
