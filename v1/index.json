@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-06T05:32:57.487Z",
-  "sequence": 172,
+  "generatedAt": "2026-12-06T05:36:51.217Z",
+  "sequence": 173,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -2201,6 +2201,43 @@
           "sha256": "6078d0e6ba8360f1f6fa428e579e7660f37a72a956bb28875d48d1ceb5b402c3",
           "size": 85053,
           "publishedAt": "2026-11-12T05:54:40.245Z"
+        }
+      ]
+    },
+    {
+      "id": "enso.promptlibrary",
+      "name": "提示词库",
+      "description": "自动记录你发出的提示词（启用后开始），可搜索、收藏、删除，一键插回输入框；数据只存在本机插件目录。",
+      "tier": "official",
+      "tags": [
+        "prompts",
+        "composer",
+        "history",
+        "ui"
+      ],
+      "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.promptlibrary.svg",
+      "category": "productivity",
+      "readme": {
+        "path": "packages/enso.promptlibrary/0.1.0.readme.md",
+        "sha256": "b82c7a0beb8962d216137bc664f3f87f4b69352e64f8207798c11a4d431a5d62",
+        "size": 3182
+      },
+      "latest": "0.1.0",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "engines": {
+            "enso": ">=0.3.4"
+          },
+          "permissions": [
+            "ui.view",
+            "composer.draft",
+            "agent.intercept"
+          ],
+          "path": "packages/enso.promptlibrary/0.1.0.zip",
+          "sha256": "3760f9fefcc4959f31e6388f9359ae9f17d420e9d9b265f564232d488bce2b38",
+          "size": 52434,
+          "publishedAt": "2026-12-06T05:36:51.217Z"
         }
       ]
     },
