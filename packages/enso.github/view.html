@@ -22,6 +22,7 @@
       .dot.open { background: #22c55e; }
       .dot.closed { background: #a855f7; }
       .dot.draft { background: var(--muted-foreground); }
+      .dot.merged { background: #a855f7; }
       .dot.wait { background: #eab308; }
       .dot.fail { background: var(--destructive); }
       h2 { margin: 0; font-size: 13.5px; font-weight: 600; word-break: break-word; }
@@ -58,6 +59,8 @@
       #watch .row { flex-wrap: wrap; }
       #watch .name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       #watch .bad { border-color: var(--destructive); }
+      .pr-now { gap: 6px; padding: 8px 10px; }
+      .pr-now .item { padding: 2px 0; }
     </style>
   </head>
   <body>
@@ -137,6 +140,10 @@
         ui.error = '';
         render();
         try {
+          if (forcePr) {
+            forcePr = false;
+            ui.auth = await call('state', { refresh: true });
+          }
           await fn();
         } catch (e) {
           ui.error = e?.message ?? String(e);
@@ -145,6 +152,7 @@
           render();
         }
       }
+      let forcePr = false;
       const repoArg = () => (ui.repo ? { repo: ui.repo } : {});
       const loadList = () => act(async () => {
         const r = ui.kind === 'actions' ? await call('runs', repoArg()) : await call('list', { ...repoArg(), kind: ui.kind, state: ui.state });
@@ -157,10 +165,10 @@
         ui.detail = { kind: 'run', run: await call('run', { ...repoArg(), id }) };
       });
 
-      async function refreshAuth() {
+      async function refreshAuth(refresh) {
         const prev = JSON.stringify(ui.auth);
         try {
-          ui.auth = await call('state');
+          ui.auth = await call('state', refresh ? { refresh: true } : {});
         } catch (e) {
           ui.error = e?.message ?? String(e);
         }
@@ -189,6 +197,11 @@
       }
 
       function listView() {
+        const pr = ui.auth?.pr;
+        const chip = (c) => (c?.text ? `<span class="ui-badge${c.tone ? ` ui-badge--${c.tone}` : ''}">${esc(c.text)}</span>` : '');
+        const prCard = pr
+          ? `<div class="ui-card card pr-now" data-pr="${esc(pr.number)}"><div class="row"><span class="dot ${esc(pr.state)}"></span><button class="item grow" data-open="${esc(pr.url)}"><span class="title"><span class="no">#${esc(pr.number)}</span> ${esc(pr.title)}</span></button></div><div class="row">${chip(pr.labels?.state)}${chip(pr.labels?.checks)}${chip(pr.labels?.review)}${chip(pr.labels?.merge)}</div><div class="m ui-mono">${esc(pr.headRefName)} → ${esc(pr.baseRefName)}</div></div>`
+          : '';
         const seg = (k, v, label) => `<button aria-pressed="${ui[k] === v}" data-set="${k}:${v}">${label}</button>`;
         const actions = ui.kind === 'actions';
         const items = ui.items == null
@@ -201,7 +214,7 @@
               ? '<div class="ui-empty">没有运行</div>'
               : `<div class="ui-empty">没有${ui.state === 'open' ? '打开的' : ui.state === 'closed' ? '已关闭的' : ''}${ui.kind === 'pr' ? ' PR' : ' issue'}</div>`;
         const stateSeg = actions ? '' : `<div class="ui-seg">${seg('state', 'open', '打开')}${seg('state', 'closed', '关闭')}${seg('state', 'all', '全部')}</div>`;
-        return `<div class="row"><div class="ui-seg">${seg('kind', 'issue', 'Issues')}${seg('kind', 'pr', 'PR')}${seg('kind', 'actions', 'Actions')}</div>
+        return `${prCard}<div class="row"><div class="ui-seg">${seg('kind', 'issue', 'Issues')}${seg('kind', 'pr', 'PR')}${seg('kind', 'actions', 'Actions')}</div>
           <span class="grow"></span>${stateSeg}</div>
           <div class="ui-card card">${items}</div>`;
       }
@@ -289,7 +302,12 @@
         else if ('logout' in d) act(async () => { await call('logout'); ui.items = null; ui.detail = null; ui.logs = {}; await refreshAuth(); });
         else if ('watch' in d) openWatch();
         else if (d.open) call('open', { url: d.open });
-        else if ('reload' in d) ui.detail?.kind === 'run' ? loadRun(ui.detail.run.id) : ui.detail ? loadDetail(ui.detail.number) : loadList();
+        else if ('reload' in d) {
+          forcePr = true;
+          if (ui.detail?.kind === 'run') loadRun(ui.detail.run.id);
+          else if (ui.detail) loadDetail(ui.detail.number);
+          else loadList();
+        }
         else if ('back' in d) { ui.detail = null; ui.logs = {}; loadList(); }
         else if (d.set) {
           const [k, v] = d.set.split(':');
@@ -334,7 +352,7 @@
         loadList();
       });
 
-      refreshAuth();
+      refreshAuth(true);
       // 登录轮询中频繁刷新，平时低频跟随项目切换
       (function loop() {
         setTimeout(async () => {
