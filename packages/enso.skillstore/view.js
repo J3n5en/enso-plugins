@@ -224,15 +224,11 @@ function renderDetail() {
     render();
   });
   const title = state.entry && state.entry.name ? state.entry.name : plan.name;
-  host.append(back, el('h2', 'name', title), el('p', 'block', plan.description || ''));
+  const bar = el('div', 'actions');
+  bar.append(back);
+  host.append(bar, el('h2', 'name', title), el('p', 'block', plan.description || ''));
   host.append(el('p', 'meta', `${plan.source} / ${plan.repoDir || '仓库根目录'}`));
   host.append(el('p', 'meta', `tree ${(plan.treeSha || '').slice(0, 7)}`));
-  const files = el('ul', 'files');
-  for (const file of plan.files || []) files.append(el('li', '', `${file.path} · ${formatBytes(file.size)}`));
-  host.append(files);
-  const pre = el('pre', 'md');
-  pre.textContent = plan.skillMd || '';
-  host.append(pre);
   host.append(el('p', 'meta', plan.target || ''));
   if (plan.shadows && plan.shadows.length) {
     host.append(el('p', 'warn', `项目里有同名技能，会话会优先用这些路径：${plan.shadows.join('，')}`));
@@ -240,16 +236,22 @@ function renderDetail() {
   const action = actionFor(plan);
   if (!action.enabled) {
     host.append(el('p', 'warn', action.label));
-    return;
+  } else if (state.view !== 'confirm') {
+    const button = el('button', 'ui-btn ui-btn--sm ui-btn--primary', action.label);
+    button.type = 'button';
+    button.addEventListener('click', () => {
+      state.confirm = 'install';
+      state.view = 'confirm';
+      render();
+    });
+    bar.append(button);
   }
-  const button = el('button', 'ui-btn ui-btn--primary', action.label);
-  button.type = 'button';
-  button.addEventListener('click', () => {
-    state.confirm = 'install';
-    state.view = 'confirm';
-    render();
-  });
-  host.append(button);
+  const files = el('ul', 'files');
+  for (const file of plan.files || []) files.append(el('li', '', `${file.path} · ${formatBytes(file.size)}`));
+  host.append(files);
+  const pre = el('pre', 'md');
+  pre.textContent = plan.skillMd || '';
+  host.append(pre);
 }
 
 function renderConfirm() {
