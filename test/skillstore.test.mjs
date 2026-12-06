@@ -294,9 +294,19 @@ test('blob sha 或确认清单不一致时不留下目录', async () => {
   try {
     const bad = githubFetch({ files: { 'skills/demo-skill/SKILL.md': `${doc}\nchanged\n` }, tree });
     const store = createStore({ fetch: bad.fetch, homeDir: home, dataDir: data });
-    const plan = await store.detail({ source: 'acme/widgets', skillId });
-    const expect = { treeSha: plan.treeSha, files: plan.files.map((file) => ({ path: file.path, sha: file.sha })) };
+    await assert.rejects(() => store.detail({ source: 'acme/widgets', skillId }), /文件校验失败/);
+    const expect = { treeSha: tree.sha, files: [{ path: 'SKILL.md', sha: tree.tree[0].sha }] };
     await assert.rejects(() => store.install({ source: 'acme/widgets', skillId, expect }), /文件校验失败/);
+    assert.deepEqual(await namesOf(home), []);
+
+    const good = githubFetch({ files, tree });
+    const flip = {
+      fetch: (url, init) => (init?.responseType === 'base64' ? bad.fetch(url, init) : good.fetch(url, init)),
+    };
+    const flipped = createStore({ fetch: flip.fetch, homeDir: home, dataDir: data });
+    const plan = await flipped.detail({ source: 'acme/widgets', skillId });
+    assert.equal(plan.skillMd, doc);
+    await assert.rejects(() => flipped.install({ source: 'acme/widgets', skillId, expect }), /文件校验失败/);
     assert.deepEqual(await namesOf(home), []);
 
     const ok = githubFetch({ files, tree });
@@ -419,10 +429,82 @@ test('五种安装状态里，本机技能和其他来源不会被覆盖', async
 
     await store.install({ source: 'acme/widgets', skillId, expect });
     await writeFile(join(target, 'old.txt'), 'old');
+    await assert.rejects(() => store.install({ source: 'acme/widgets', skillId, expect, overwrite: true }), /改过/);
+    assert.equal(await readFile(join(target, 'old.txt'), 'utf8'), 'old');
+    await rm(join(target, 'old.txt'));
     await store.install({ source: 'acme/widgets', skillId, expect, overwrite: true });
-    await assert.rejects(() => readFile(join(target, 'old.txt'), 'utf8'), { code: 'ENOENT' });
     assert.equal(await readFile(join(target, 'SKILL.md'), 'utf8'), doc);
     assert.deepEqual(await namesOf(home), [skillId]);
+  } finally {
+    await cleanup([home, data]);
+  }
+});
+
+test('大小写或 Unicode 规范化后同名、Windows 会吞掉的尾点尾空格，都算路径冲突', async () => {
+  const skillId = 'demo-skill';
+  const doc = skillDoc(skillId, '一个演示技能');
+  const base = treeFrom({ 'skills/demo-skill/SKILL.md': doc }).tree;
+  const blob = (path) => ({ path, mode: '100644', type: 'blob', sha: '5'.repeat(40), size: 4 });
+  const cases = [
+    [blob('skills/demo-skill/skill.md')],
+    [blob('skills/demo-skill/refs/caf\u00e9.md'), blob('skills/demo-skill/refs/cafe\u0301.md')],
+    [blob('skills/demo-skill/SKILL.md.')],
+    [blob('skills/demo-skill/SKILL.md ')],
+  ];
+  const { home, data } = await temps();
+  try {
+    for (const extra of cases) {
+      const dataDir = await mkdtemp(join(tmpdir(), 'skillstore-data-'));
+      const net = githubFetch({
+        files: { 'skills/demo-skill/SKILL.md': doc },
+        tree: { sha: 'f'.repeat(40), truncated: false, tree: [...base, ...extra] },
+      });
+      const store = createStore({ fetch: net.fetch, homeDir: home, dataDir });
+      await assert.rejects(() => store.detail({ source: 'acme/widgets', skillId }), /路径/, extra[extra.length - 1].path);
+      assert.deepEqual(await namesOf(home), []);
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  } finally {
+    await cleanup([home, data]);
+  }
+});
+
+test('改过或后加了文件的技能，卸载和覆盖都不会动它', async () => {
+  const skillId = 'demo-skill';
+  const doc = skillDoc(skillId, '一个演示技能');
+  const files = { 'skills/demo-skill/SKILL.md': doc, 'skills/demo-skill/refs/a.md': '附注' };
+  const { home, data } = await temps();
+  const root = skillsDir(home);
+  try {
+    const store = createStore({ fetch: githubFetch({ files, tree: treeFrom(files) }).fetch, homeDir: home, dataDir: data });
+    const plan = await store.detail({ source: 'acme/widgets', skillId });
+    const expect = { treeSha: plan.treeSha, files: plan.files.map((file) => ({ path: file.path, sha: file.sha })) };
+    const { target } = await store.install({ source: 'acme/widgets', skillId, expect });
+
+    await mkdir(join(target, 'notes'), { recursive: true });
+    await writeFile(join(target, 'notes', 'mine.txt'), '我的笔记');
+    await assert.rejects(() => store.uninstall({ name: skillId }), /改过.*notes\/mine\.txt/);
+    await assert.rejects(() => store.install({ source: 'acme/widgets', skillId, expect, overwrite: true }), /改过/);
+    const again = await store.detail({ source: 'acme/widgets', skillId });
+    assert.notEqual(again.state, 'store-same');
+    assert.deepEqual(again.changed, ['notes/mine.txt']);
+    assert.equal(await readFile(join(target, 'notes', 'mine.txt'), 'utf8'), '我的笔记');
+    await rm(join(target, 'notes'), { recursive: true });
+
+    await writeFile(join(target, 'SKILL.md'), `${doc}\n我加的一行\n`);
+    await assert.rejects(() => store.uninstall({ name: skillId }), /改过.*SKILL\.md/);
+    assert.match(await readFile(join(target, 'SKILL.md'), 'utf8'), /我加的一行/);
+    await writeFile(join(target, 'SKILL.md'), doc);
+
+    await store.uninstall({ name: skillId });
+    await assert.rejects(() => lstat(target), { code: 'ENOENT' });
+
+    const fake = join(root, 'fake-skill');
+    await mkdir(fake, { recursive: true });
+    await writeFile(join(fake, 'SKILL.md'), 'mine');
+    await writeFile(join(fake, '.skillstore.json'), JSON.stringify({ id: 'acme/widgets/fake-skill' }));
+    await assert.rejects(() => store.uninstall({ name: 'fake-skill' }), /改过/);
+    assert.equal(await readFile(join(fake, 'SKILL.md'), 'utf8'), 'mine');
   } finally {
     await cleanup([home, data]);
   }

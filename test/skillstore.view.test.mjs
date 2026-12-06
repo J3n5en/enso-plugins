@@ -9,6 +9,13 @@ function textOf(node) {
   return (node.children || []).map(textOf).join('');
 }
 
+function visibleText(node) {
+  if (node == null || node === false) return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (node.hidden) return '';
+  return (node.children || []).map(visibleText).join('');
+}
+
 function matches(node, sel) {
   if (!node || typeof node === 'string') return false;
   if (sel.startsWith('.')) {
@@ -304,4 +311,42 @@ test('列表失败时可以重试', async () => {
   findByText(page.ids.status, '重试').click();
   await settle();
   assert.match(textOf(page.ids.list), /acme\/widgets/);
+});
+
+test('卸载确认只显示要删的技能，不带上次看过的详情', async () => {
+  const page = await mount((method) => {
+    if (method === 'list') return { skills: [entry], count: 1, hasMore: false, origin: 'directory' };
+    if (method === 'installed') {
+      return { skills: [{ name: 'other-skill', id: 'acme/tools/other-skill', source: 'acme/tools', target: '/tmp/skills/other-skill' }] };
+    }
+    if (method === 'detail') return plan();
+    return { skills: [] };
+  });
+  page.ids.list.querySelector('.card').click();
+  await settle();
+  findByText(page.ids.detail, '返回').click();
+  await settle();
+  page.ids['tab-installed'].click();
+  await settle();
+  findByText(page.body, '卸载').click();
+  await settle();
+  const shown = visibleText(page.body);
+  assert.match(shown, /将删除 \/tmp\/skills\/other-skill/);
+  assert.doesNotMatch(shown, /<img src=x/);
+  assert.doesNotMatch(shown, /demo-skill/);
+  assert.doesNotMatch(shown, /目标路径不可用/);
+});
+
+test('改过的商店技能在详情里说明原因，不给覆盖按钮', async () => {
+  const page = await mount((method) => {
+    if (method === 'list') return { skills: [entry], count: 1, hasMore: false, origin: 'directory' };
+    if (method === 'installed') return { skills: [] };
+    if (method === 'detail') return plan({ state: 'store-changed', changed: ['notes/mine.txt'] });
+    return { skills: [] };
+  });
+  page.ids.list.querySelector('.card').click();
+  await settle();
+  assert.equal(findByText(page.ids.detail, '安装'), null);
+  assert.equal(findByText(page.ids.detail, '重新安装'), null);
+  assert.match(visibleText(page.ids.detail), /改过.*notes\/mine\.txt/);
 });
