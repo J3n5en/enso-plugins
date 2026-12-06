@@ -228,6 +228,29 @@ test('sweep 不跟着项目里的符号链接跑到项目外', { skip: !POSIX },
   assert.equal(fs.readFileSync(path.join(outside, 'debug', 'keep.bin'), 'utf8'), 'precious');
 });
 
+test('rm 放行草稿夹时按真实位置判断，符号链接指到项目外的照样拦', { skip: !POSIX }, async (t) => {
+  const { project, base } = sandbox(t);
+  const outside = path.join(base, 'outside');
+  write(path.join(outside, 'draft', 'thesis.docx'), 'precious');
+  const ctx = { projectRoot: project };
+  const command = (cmd) => ({ toolName: 'bash', input: { command: cmd } });
+
+  fs.symlinkSync(outside, path.join(project, 'Temp'));
+  let mounted = await mount();
+  const viaTemp = await mounted.fire('tool_call', command('rm -rf Temp/draft'), ctx);
+  assert.equal(viaTemp.block, true, 'Temp 是指到项目外的链接');
+  deactivate();
+
+  fs.unlinkSync(path.join(project, 'Temp'));
+  fs.mkdirSync(path.join(project, 'Temp', 'draft'), { recursive: true });
+  fs.symlinkSync(outside, path.join(project, 'Temp', 'draft', 'link'));
+  mounted = await mount();
+  const viaLink = await mounted.fire('tool_call', command('rm -rf Temp/draft/link/draft'), ctx);
+  assert.equal(viaLink.block, true, '草稿夹里的链接指到项目外');
+  const plain = await mounted.fire('tool_call', command('rm -rf Temp/draft/link'), ctx);
+  assert.notEqual(plain.block, true, 'rm 链接本身只删链接，应放行');
+});
+
 test('跨磁盘移动失败时不复制、不删除原文件', async (t) => {
   const { project } = sandbox(t);
   const target = path.join(project, 'big');
