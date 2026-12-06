@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import vm from 'node:vm';
 import { activate } from '../packages/enso.github/main.mjs';
 import { attachSessions, createWatcher, EVENTS } from '../packages/enso.github/watch.mjs';
+import { mountMain } from './enso-testing.mjs';
 
 const T0 = Date.parse('2025-03-01T00:00:00Z');
 const MIN = 60_000;
@@ -220,33 +221,39 @@ test('watches 只读本地状态，stopWatch 卸下订阅和独占仓库', async
   };
   const tools = {};
   const handlers = {};
-  activate({
+  await mountMain((enso) => {
+    const registerTool = enso.tools.register.bind(enso.tools);
+    enso.tools.register = (name, fn) => {
+      tools[name] = fn;
+      return registerTool(name, fn);
+    };
+    const registerHandler = enso.renderer.handle.bind(enso.renderer);
+    enso.renderer.handle = (name, fn) => {
+      handlers[name] = fn;
+      return registerHandler(name, fn);
+    };
+    return activate(enso);
+  }, {
+    dir: new URL('../packages/enso.github/', import.meta.url),
     dataDir,
-    config: { get: async () => ({ token: 'pat' }) },
-    net: {
-      fetch: async (url, init) => {
+    config: { token: 'pat' },
+    host: {
+      'net.fetch': async (url, init) => {
         fetches.push(url);
         const path = url.replace('https://api.github.com', '');
         if (path === '/user') return { status: 200, headers: {}, body: '{"login":"me"}' };
         const res = await gh.request(path, { etag: init.headers?.['if-none-match'] });
         return { status: res.status, headers: res.headers, body: res.data == null ? '' : JSON.stringify(res.data) };
       },
-    },
-    ui: { openExternal: async () => {}, notify: async () => {} },
-    session: {
-      inject: async () => {},
-      list: async () => {
+      'session.list': async () => {
         if (gate.error) throw gate.error;
         return listed;
       },
-      focus: async (id) => {
+      'session.focus': async (id) => {
         gate.focused.push(id);
         return { ok: true };
       },
     },
-    tools: { register: (name, fn) => (tools[name] = fn) },
-    renderer: { handle: (name, fn) => (handlers[name] = fn) },
-    schedules: { register: () => {} },
   });
 
   await tools.github_watch({ repos: ['o/a', 'o/b'], events: ['pr_opened'] }, { sessionId: 's1', projectRoot: '/work/proj' });

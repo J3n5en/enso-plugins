@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { activate } from '../packages/enso.skillusage/main.mjs';
+import { mountMain } from './enso-testing.mjs';
 import { loadReport } from '../packages/enso.skillusage/lib/disk.mjs';
 import { userDataCandidates } from '../packages/enso.skillusage/lib/paths.mjs';
 import { buildReport } from '../packages/enso.skillusage/lib/report.mjs';
@@ -306,11 +307,18 @@ test('从 Enso 的 userData 出报告，不扫 ~/.claude 的会话和密钥', as
   }
 });
 
-test('activate 注册 report', () => {
+test('activate 注册 report', async () => {
   let name = '';
-  activate({
+  await mountMain((enso) => {
+    const handle = enso.renderer.handle.bind(enso.renderer);
+    enso.renderer.handle = (method, fn) => {
+      name = method;
+      return handle(method, fn);
+    };
+    return activate(enso);
+  }, {
+    dir: new URL('../packages/enso.skillusage/', import.meta.url),
     dataDir: '/tmp/enso-skillusage-test',
-    renderer: { handle(method) { name = method; } },
   });
   assert.equal(name, 'report');
 });

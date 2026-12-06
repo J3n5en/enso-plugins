@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { activate } from '../packages/enso.linear/main.mjs';
+import { mountMain } from './enso-testing.mjs';
 import {
   OAUTH_REDIRECT,
   assembleList,
@@ -96,11 +97,24 @@ async function setup(options = {}) {
   const opened = [];
   const sessions = [];
   const drafts = [];
-  activate({
+  await mountMain((enso) => {
+    const registerTool = enso.tools.register.bind(enso.tools);
+    enso.tools.register = (name, fn) => {
+      tools[name] = fn;
+      return registerTool(name, fn);
+    };
+    const registerHandler = enso.renderer.handle.bind(enso.renderer);
+    enso.renderer.handle = (name, fn) => {
+      handlers[name] = fn;
+      return registerHandler(name, fn);
+    };
+    return activate(enso);
+  }, {
+    dir: new URL('../packages/enso.linear/', import.meta.url),
     dataDir,
-    config: { get: async () => options.config ?? { apiKey: 'lin_api_testkey123456' } },
-    net: {
-      fetch: async (url, init = {}) => {
+    config: options.config ?? { apiKey: 'lin_api_testkey123456' },
+    host: {
+      'net.fetch': async (url, init = {}) => {
         calls.push({ url, method: init.method, headers: init.headers, body: init.body ?? '' });
         if (options.fetch) return options.fetch(url, init);
         if (String(url).endsWith('/oauth/token')) {
@@ -113,12 +127,10 @@ async function setup(options = {}) {
         if (!data) return { status: 200, body: JSON.stringify({ errors: [{ message: 'unmocked' }] }) };
         return { status: 200, body: JSON.stringify({ data }) };
       },
+      'ui.openExternal': async (url) => opened.push(String(url)),
+      'session.create': async (input) => { sessions.push(input); return { sessionId: 'sess-1' }; },
+      'composer.insertText': async (input) => { drafts.push(input); },
     },
-    ui: { openExternal: async (url) => opened.push(String(url)) },
-    tools: { register: (name, fn) => (tools[name] = fn) },
-    renderer: { handle: (name, fn) => (handlers[name] = fn) },
-    session: { create: async (input) => { sessions.push(input); return { sessionId: 'sess-1' }; } },
-    composer: { insertText: async (input) => { drafts.push(input); } },
   });
   return { calls, tools, handlers, opened, sessions, drafts, dataDir };
 }

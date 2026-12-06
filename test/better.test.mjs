@@ -9,26 +9,31 @@ import {
   stepOf,
 } from '../packages/enso.better/main.mjs';
 import { mergeDraft } from '../packages/enso.better/ui.js';
+import { mountMain } from './enso-testing.mjs';
 
-function setup({ config = {} } = {}) {
+async function setup({ config = {} } = {}) {
   const closed = [];
   const handlers = new Map();
   const emitted = [];
   const runs = [];
-  const enso = {
-    renderer: { handle: (name, fn) => handlers.set(name, fn) },
-    config: { get: async () => config },
-    ui: {
-      view: {
-        emit: async (name, data) => emitted.push({ name, data }),
-        open: async () => {},
-        close: async (viewId) => closed.push(viewId),
+  await mountMain((enso) => {
+    const handle = enso.renderer.handle.bind(enso.renderer);
+    enso.renderer.handle = (name, fn) => {
+      handlers.set(name, fn);
+      return handle(name, fn);
+    };
+    activate(enso);
+  }, {
+    dir: new URL('../packages/enso.better/', import.meta.url),
+    config,
+    host: {
+      'ui.view.emit': async (name, data) => {
+        emitted.push({ name, data });
       },
-      clipboard: { writeText: async () => {} },
-    },
-    composer: { insertText: async () => ({ rev: 1 }) },
-    agent: {
-      run: (input) =>
+      'ui.view.close': async (viewId) => {
+        closed.push(viewId);
+      },
+      'agent.run': (input) =>
         new Promise((resolve, reject) => {
           runs.push({ input, resolve, reject });
           input.signal.addEventListener('abort', () =>
@@ -36,8 +41,7 @@ function setup({ config = {} } = {}) {
           );
         }),
     },
-  };
-  activate(enso);
+  });
   const call = (name, args, sessionId = 's1') => handlers.get(name)(args, { sessionId });
   return { handlers, emitted, runs, call, closed };
 }
@@ -48,7 +52,7 @@ test('清单声明的方法都已注册', async () => {
   const manifest = JSON.parse(
     await readFile(new URL('../packages/enso.better/enso-plugin.json', import.meta.url), 'utf8')
   );
-  const { handlers } = setup();
+  const { handlers } = await setup();
   assert.deepEqual(
     [...handlers.keys()].sort(),
     manifest.contributes.methods.map((m) => m.name).sort()
@@ -88,7 +92,7 @@ test('保留等待期间新输入的内容', () => {
 });
 
 test('start 立即返回，wait 在跑完后给出提示词；同会话复用进行中的改写', async () => {
-  const s = setup({ config: { context: 'none' } });
+  const s = await setup({ config: { context: 'none' } });
   const { runId } = await s.call('start', { text: '  修 bug  ' });
   assert.equal(s.runs.length, 1);
   assert.equal(s.runs[0].input.context, 'none');
@@ -139,12 +143,12 @@ test('start 立即返回，wait 在跑完后给出提示词；同会话复用进
 });
 
 test('autoClose 为 0 时不自动关闭', async () => {
-  const s = setup({ config: { autoClose: 0 } });
+  const s = await setup({ config: { autoClose: 0 } });
   assert.equal((await s.call('snapshot', {})).autoClose, 0);
 });
 
 test('空草稿总带对话；取消后状态为 cancelled；缺块报错', async () => {
-  const s = setup({ config: { context: 'none' } });
+  const s = await setup({ config: { context: 'none' } });
   const first = await s.call('start', { text: '' });
   assert.equal(s.runs[0].input.context, 'fork');
   await s.call('cancel', { runId: first.runId });

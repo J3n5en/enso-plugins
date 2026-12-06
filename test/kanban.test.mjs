@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { activate } from '../packages/enso.kanban/main.mjs';
+import { mountMain } from './enso-testing.mjs';
 
 async function setup() {
   const dataDir = await mkdtemp(join(tmpdir(), 'kanban-'));
@@ -12,20 +13,34 @@ async function setup() {
   const injected = [];
   const inserted = [];
   const created = [];
-  const enso = {
+  await mountMain((enso) => {
+    const register = enso.tools.register.bind(enso.tools);
+    const handle = enso.renderer.handle.bind(enso.renderer);
+    enso.tools.register = (name, fn, meta) => {
+      tools.set(name, fn);
+      return register(name, fn, meta);
+    };
+    enso.renderer.handle = (name, fn) => {
+      handlers.set(name, fn);
+      return handle(name, fn);
+    };
+    return activate(enso);
+  }, {
+    dir: new URL('../packages/enso.kanban/', import.meta.url),
     dataDir,
-    tools: { register: (name, fn) => tools.set(name, fn) },
-    renderer: { handle: (name, fn) => handlers.set(name, fn) },
-    session: {
-      inject: async (input) => injected.push(input),
-      create: async (input) => {
+    host: {
+      'session.inject': async (input) => {
+        injected.push(input);
+      },
+      'session.create': async (input) => {
         created.push(input);
         return { sessionId: 'new-1' };
       },
+      'composer.insertText': async (input) => {
+        inserted.push(input);
+      },
     },
-    composer: { insertText: async (input) => inserted.push(input) },
-  };
-  await activate(enso);
+  });
   return { tools, handlers, injected, inserted, created, dataDir };
 }
 

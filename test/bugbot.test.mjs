@@ -14,6 +14,7 @@ import {
   parseFindingsFromText,
   parseGeneratedAttrs,
 } from '../packages/enso.bugbot/main.mjs';
+import { mountMain } from './enso-testing.mjs';
 
 async function withTemp(fn) {
   const dir = await mkdtemp(join(tmpdir(), 'bugbot-test-'));
@@ -24,7 +25,7 @@ async function withTemp(fn) {
   }
 }
 
-function createHarness(dataDir, initialDraft = '') {
+async function createHarness(dataDir, initialDraft = '') {
   const tools = {};
   const handlers = {};
   const commands = {};
@@ -37,33 +38,43 @@ function createHarness(dataDir, initialDraft = '') {
   const draftCalls = [];
   const viewEvents = [];
 
-  activate({
+  await mountMain((enso) => {
+    const registerTool = enso.tools.register.bind(enso.tools);
+    enso.tools.register = (name, fn) => {
+      tools[name] = fn;
+      return registerTool(name, fn);
+    };
+    const registerHandler = enso.renderer.handle.bind(enso.renderer);
+    enso.renderer.handle = (name, fn) => {
+      handlers[name] = fn;
+      return registerHandler(name, fn);
+    };
+    const registerCommand = enso.commands.register.bind(enso.commands);
+    enso.commands.register = (id, fn) => {
+      commands[id] = fn;
+      return registerCommand(id, fn);
+    };
+    return activate(enso);
+  }, {
+    dir: new URL('../packages/enso.bugbot/', import.meta.url),
     dataDir,
-    tools: { register: (name, fn) => (tools[name] = fn) },
-    renderer: { handle: (name, fn) => (handlers[name] = fn) },
-    commands: { register: (id, fn) => (commands[id] = fn) },
-    composer: {
-      readDraft: async () => ({ ...draft }),
-      insertText: async (input) => {
+    host: {
+      'composer.readDraft': async () => ({ ...draft }),
+      'composer.insertText': async (input) => {
         draftCalls.push({ op: 'insertText', input });
         draft = { ...draft, text: `${draft.text}${input.text}`, rev: 'r2' };
         return { rev: draft.rev };
       },
-      replaceDraft: async (input) => {
+      'composer.replaceDraft': async (input) => {
         draftCalls.push({ op: 'replaceDraft', input });
         draft = { ...draft, text: input.text, rev: 'r2' };
         return { rev: draft.rev };
       },
-    },
-    ui: {
-      view: {
-        emit: async (name, data) => {
-          viewEvents.push({ name, data });
-        },
+      'ui.view.emit': async (name, data) => {
+        viewEvents.push({ name, data });
       },
     },
   });
-
   return { tools, handlers, commands, draftCalls, viewEvents, getDraft: () => draft };
 }
 
@@ -180,7 +191,7 @@ test('bugbot_prepare + bugbot_report + 面板交互（剔除 generated、10 行�
     git('add', '.');
     git('commit', '-m', 'init');
 
-    const { tools, handlers, commands, draftCalls, viewEvents, getDraft } = createHarness(dataDir);
+    const { tools, handlers, commands, draftCalls, viewEvents, getDraft } = await createHarness(dataDir);
 
     // 仅改动 2 行有效代码 + 20 行 generated 文件 → 过滤后不足 10 行，自动跳过
     await writeFile(join(repo, 'src', 'index.ts'), 'export const v = 2;\n');
@@ -302,7 +313,7 @@ test('branch diff 分开提交与工作区，且 diff 失败不会报成改动�
     await writeFile(join(repo, 'src', 'big.ts'), 'x'.repeat(1024 * 1024 + 1));
     await writeFile(join(repo, 'src', 'bin.dat'), Buffer.from([0, 1, 2, 3]));
 
-    const { tools } = createHarness(dataDir);
+    const { tools } = await createHarness(dataDir);
     const prepared = await tools.bugbot_prepare(
       { mode: 'branch_changes', baseBranch: 'main', minChangedLines: 1 },
       { projectRoot: repo }
@@ -367,7 +378,7 @@ test('快照按会话隔离，别的会话 running 不会出现在这边', async
       await writeFile(join(dir, 'src', 'index.ts'), 'const a = 1;\nconst b = 2;\n');
     }
 
-    const { tools, handlers } = createHarness(dataDir);
+    const { tools, handlers } = await createHarness(dataDir);
     const mine = await tools.bugbot_prepare(
       { mode: 'uncommitted_changes', minChangedLines: 1 },
       { projectRoot: repo, sessionId: 's1' }

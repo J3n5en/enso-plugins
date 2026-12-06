@@ -17,6 +17,7 @@ import {
   summarize,
 } from '../packages/enso.agentinbox/inbox.mjs';
 import { activate } from '../packages/enso.agentinbox/main.mjs';
+import { mountMain } from './enso-testing.mjs';
 
 const session = (id, extra = {}) => ({
   id,
@@ -141,7 +142,7 @@ async function withDir(run) {
   }
 }
 
-function createHarness(dir, options = {}) {
+async function createHarness(dir, options = {}) {
   const renderer = {};
   const events = {};
   const schedules = {};
@@ -161,37 +162,56 @@ function createHarness(dir, options = {}) {
     far: { sessionId: 'far', state: 'error', pendingAsks: 0, pendingApprovals: 0 },
     idle: { sessionId: 'idle', state: 'idle', pendingAsks: 0, pendingApprovals: 0 },
   };
-  const enso = {
-    pluginId: 'enso.agentinbox',
+  await mountMain((enso) => {
+    const on = enso.events.on.bind(enso.events);
+    enso.events.on = (name, fn) => {
+      events[name] = fn;
+      return on(name, fn);
+    };
+    const registerSchedule = enso.schedules.register.bind(enso.schedules);
+    enso.schedules.register = (id, fn) => {
+      schedules[id] = fn;
+      return registerSchedule(id, fn);
+    };
+    const registerCommand = enso.commands.register.bind(enso.commands);
+    enso.commands.register = (id, fn) => {
+      commands[id] = fn;
+      return registerCommand(id, fn);
+    };
+    const handle = enso.renderer.handle.bind(enso.renderer);
+    enso.renderer.handle = (name, fn) => {
+      renderer[name] = fn;
+      return handle(name, fn);
+    };
+    activate(enso);
+  }, {
+    dir: new URL('../packages/enso.agentinbox/', import.meta.url),
     dataDir: dir,
-    events: { on: (name, fn) => { events[name] = fn; } },
-    schedules: { register: (id, fn) => { schedules[id] = fn; } },
-    commands: { register: (id, fn) => { commands[id] = fn; } },
-    renderer: { handle: (name, fn) => { renderer[name] = fn; } },
-    session: {
-      list: async (args) => {
+    host: {
+      'session.list': async (args) => {
         listCalls.push(args);
         if (options.listError) throw Object.assign(new Error('列不出来'), { code: 'UNSUPPORTED' });
         return { current: null, sessions };
       },
-      status: async (id) => {
+      'session.status': async (id) => {
         if (!statuses[id]) throw Object.assign(new Error('没有这个会话'), { code: 'NOT_FOUND' });
         return statuses[id];
       },
-      focus: async (id) => {
+      'session.focus': async (id) => {
         if (options.focusError) throw Object.assign(new Error('会话不存在或不在本项目'), { code: 'NOT_FOUND' });
         focused.push(id);
       },
-    },
-    ui: {
-      status: { update: async (id, patch) => { status.push({ id, patch }); } },
-      view: {
-        emit: async (name, data) => { emitted.push({ name, data }); },
-        open: async (id) => { opened.push(id); },
+      'ui.status.update': async (id, patch) => {
+        status.push({ id, patch });
+      },
+      'ui.view.emit': async (name, data) => {
+        emitted.push({ name, data });
+      },
+      'ui.view.open': async (id) => {
+        opened.push(id);
       },
     },
-  };
-  activate(enso);
+  });
   return {
     renderer, events, schedules, commands, focused, emitted, status, opened, listCalls, statuses,
     setSessions(next) { sessions = next; },
@@ -202,7 +222,7 @@ const ctx = (sessionId) => ({ sessionId, projectRoot: '/proj' });
 
 test('启动时拉全项目列表，等待和失败进收件箱，空闲不进', async () => {
   await withDir(async (dir) => {
-    const h = createHarness(dir);
+    const h = await createHarness(dir);
     const snap = await h.renderer.refresh(null, ctx('near'));
     assert.equal(h.listCalls[0].scope, 'all');
     assert.equal(snap.loaded, true);
@@ -220,7 +240,7 @@ test('启动时拉全项目列表，等待和失败进收件箱，空闲不进',
 
 test('点击当前项目会聚焦并标已读，其他项目不会调用 focus', async () => {
   await withDir(async (dir) => {
-    const h = createHarness(dir);
+    const h = await createHarness(dir);
     await h.renderer.refresh(null, ctx('near'));
     const ok = await h.renderer.focus({ sessionId: 'near::child', id: 'near:approval' }, ctx('near::worker'));
     assert.equal(ok.ok, true);
@@ -240,7 +260,7 @@ test('点击当前项目会聚焦并标已读，其他项目不会调用 focus',
 
 test('session_status 更新数量，tool_result 只补充失败文本，子会话结束不删主会话', async () => {
   await withDir(async (dir) => {
-    const h = createHarness(dir);
+    const h = await createHarness(dir);
     await h.renderer.refresh(null, ctx('near'));
     await h.events.tool_result({ toolName: 'bash', isError: true, content: 'permission denied' }, ctx('far::child'));
     await h.events.session_status({ sessionId: 'near', state: 'waiting', previous: 'running', pendingAsks: 0, pendingApprovals: 1 });
@@ -260,7 +280,7 @@ test('session_status 更新数量，tool_result 只补充失败文本，子会�
 
 test('未知会话的状态事件会重新拉列表，全部已读会写盘', async () => {
   await withDir(async (dir) => {
-    const h = createHarness(dir);
+    const h = await createHarness(dir);
     await h.renderer.refresh(null, ctx('near'));
     const before = h.listCalls.length;
     h.statuses.fresh = { sessionId: 'fresh', state: 'waiting', pendingAsks: 2, pendingApprovals: 0 };
@@ -281,7 +301,7 @@ test('未知会话的状态事件会重新拉列表，全部已读会写盘', as
 
 test('列表失败时保留错误，不把空闲会话说成在等你', async () => {
   await withDir(async (dir) => {
-    const h = createHarness(dir, { listError: true });
+    const h = await createHarness(dir, { listError: true });
     const snap = await h.renderer.refresh(null, ctx('near'));
     assert.equal(snap.loaded, true);
     assert.match(snap.error, /列不出来/);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { mountMain } from './enso-testing.mjs';
 import { activate, deactivate, keywordHit, normalizeKeywords, parseProxy, planWatchRetry, watchDelayMs } from '../packages/enso.tgclient/main.mjs';
 
 test('解析代理', () => {
@@ -64,15 +65,25 @@ test('未登录时停在登录页，校验参数，轮询立即返回状态', as
   const dataDir = await mkdtemp(join(tmpdir(), 'tgclient-'));
   const handlers = new Map();
   const tools = new Map();
-  const enso = {
-    tools: { register: (name, fn) => tools.set(name, fn) },
-    dataDir,
-    config: { get: async () => ({}) },
-    renderer: { handle: (name, fn) => handlers.set(name, fn) },
-    ui: { notify: async () => {}, openExternal: async () => {} },
-  };
   try {
-    await activate(enso);
+    await mountMain((enso) => {
+      const register = enso.tools.register.bind(enso.tools);
+      enso.tools.register = (name, fn, meta) => {
+        tools.set(name, fn);
+        return register(name, fn, meta);
+      };
+      const handle = enso.renderer.handle.bind(enso.renderer);
+      enso.renderer.handle = (name, fn) => {
+        handlers.set(name, fn);
+        return handle(name, fn);
+      };
+      delete enso.threads.open;
+      return activate(enso);
+    }, {
+      dir: new URL('../packages/enso.tgclient/', import.meta.url),
+      dataDir,
+      config: {},
+    });
     const st = await handlers.get('state')({});
     assert.equal(st.status, 'setup');
     await assert.rejects(handlers.get('login')({ phone: 'abc' }), /手机号/);

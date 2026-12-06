@@ -22,6 +22,19 @@ import {
   toolTempEnv,
   toolTmpLayout,
 } from '../packages/enso.fileguard/main.mjs';
+import { mountMain } from './enso-testing.mjs';
+
+const fileguardDir = new URL('../packages/enso.fileguard/', import.meta.url);
+
+async function mountFileguard(getConfig, adapt) {
+  await mountMain((enso) => {
+    if (adapt) adapt(enso);
+    return activate(enso);
+  }, {
+    dir: fileguardDir,
+    host: { 'config.get': async () => getConfig() },
+  });
+}
 
 async function withTempWorkspace(fn) {
   const base = await fs.mkdtemp(path.join(os.homedir(), '.enso-fileguard-test-'));
@@ -41,23 +54,26 @@ test('activate 只订阅清单声明的事件，并在注册失败时正确回�
   const subscribed = [];
   const registered = [];
   const disposed = [];
-  const mockEnso = {
-    config: { get: async () => ({ enforce: true, guardShell: true }) },
-    tools: {
-      register: async (name) => {
-        registered.push(name);
-        return () => disposed.push(`tool:${name}`);
-      },
-    },
-    events: {
-      on: (name) => {
-        subscribed.push(name);
-        return () => disposed.push(`event:${name}`);
-      },
-    },
-  };
-
-  await activate(mockEnso);
+  await mountFileguard(() => ({ enforce: true, guardShell: true }), (enso) => {
+    const register = enso.tools.register.bind(enso.tools);
+    enso.tools.register = async (name, ...rest) => {
+      registered.push(name);
+      const dispose = await register(name, ...rest);
+      return () => {
+        disposed.push(`tool:${name}`);
+        dispose?.();
+      };
+    };
+    const on = enso.events.on.bind(enso.events);
+    enso.events.on = (name, fn) => {
+      subscribed.push(name);
+      const dispose = on(name, fn);
+      return () => {
+        disposed.push(`event:${name}`);
+        dispose?.();
+      };
+    };
+  });
   assert.deepEqual([...subscribed].sort(), declaredEvents);
   assert.deepEqual(registered.sort(), ['check_path', 'project_root', 'temp_env', 'tmp_layout']);
   deactivate();
@@ -66,18 +82,22 @@ test('activate 只订阅清单声明的事件，并在注册失败时正确回�
   // 中途失败应回滚之前已注册的工具
   const rolledBack = [];
   let count = 0;
-  const failingEnso = {
-    config: { get: async () => ({}) },
-    tools: {
-      register: async (name) => {
-        count++;
-        if (count === 3) throw new Error('boom');
-        return () => rolledBack.push(name);
-      },
-    },
-    events: { on: () => () => {} },
-  };
-  await assert.rejects(() => activate(failingEnso), /boom/);
+  await assert.rejects(
+    () =>
+      mountFileguard(() => ({}), (enso) => {
+        const register = enso.tools.register.bind(enso.tools);
+        enso.tools.register = async (name, ...rest) => {
+          count++;
+          if (count === 3) throw new Error('boom');
+          const dispose = await register(name, ...rest);
+          return () => {
+            rolledBack.push(name);
+            dispose?.();
+          };
+        };
+      }),
+    /boom/,
+  );
   assert.deepEqual(rolledBack, ['check_path', 'project_root']);
   deactivate();
 });
@@ -201,17 +221,15 @@ test('fileToolTargets 与 onToolCall 端到端拦截、配置开关及四个工�
 
     let cfg = { enforce: true, guardShell: true, extraAllowed: extraDir };
     const handlers = {};
-    const mockEnso = {
-      config: { get: async () => cfg },
-      tools: { register: async () => () => {} },
-      events: {
-        on: (name, fn) => {
+    const boot = () =>
+      mountFileguard(() => cfg, (enso) => {
+        const on = enso.events.on.bind(enso.events);
+        enso.events.on = (name, fn) => {
           handlers[name] = fn;
-          return () => {};
-        },
-      },
-    };
-    await activate(mockEnso);
+          return on(name, fn);
+        };
+      });
+    await boot();
     try {
       const ctx = { sessionId: 's1', projectRoot: project };
 
@@ -243,7 +261,7 @@ test('fileToolTargets 与 onToolCall 端到端拦截、配置开关及四个工�
       // 开启 allowSessionTemp 后放行且提示词同步更新
       deactivate();
       cfg = { enforce: true, guardShell: true, allowSessionTemp: true, extraAllowed: extraDir };
-      await activate(mockEnso);
+      await boot();
       const allowedSess = await onToolCall({ toolName: 'write', input: { path: sessionFile } }, ctx);
       assert.equal(allowedSess, undefined);
       const chkSess = await toolCheckPath({ path: sessionFile }, ctx);

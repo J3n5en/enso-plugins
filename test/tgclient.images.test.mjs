@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { mock } from 'node:test';
 import { Api } from '../packages/enso.tgclient/vendor/gramjs.mjs';
+import { mountMain } from './enso-testing.mjs';
 import { activate, deactivate, INJECT_IMAGE_LIMITS, useTelegramClient } from '../packages/enso.tgclient/main.mjs';
 
 const session = (() => {
@@ -72,13 +73,19 @@ async function withWatch(t, fn) {
   }
   useTelegramClient(FakeClient);
   const tools = new Map();
-  await activate({
+  await mountMain((enso) => {
+    const register = enso.tools.register.bind(enso.tools);
+    enso.tools.register = (name, fn, meta) => {
+      tools.set(name, fn);
+      return register(name, fn, meta);
+    };
+    for (const key of ['claim', 'renew', 'list', 'release']) delete enso.claims[key];
+    return activate(enso);
+  }, {
+    dir: new URL('../packages/enso.tgclient/', import.meta.url),
     dataDir,
-    config: { get: async () => ({ notify: false }) },
-    ui: { notify: async () => {}, openExternal: async () => {} },
-    renderer: { handle: () => {} },
-    tools: { register: (name, fn) => tools.set(name, fn) },
-    session: { inject: async (input) => injected.push(input) },
+    config: { notify: false },
+    host: { 'session.inject': async (input) => { injected.push(input); } },
   });
   await tools.get('tg_watch')({ debounceSec: 30, minIntervalSec: 60 }, { sessionId: 's1' });
   let n = 0;

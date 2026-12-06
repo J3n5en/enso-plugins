@@ -4,6 +4,7 @@ import { chmod, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { activate, parseRemote, trimLog } from '../packages/enso.github/main.mjs';
+import { mountMain } from './enso-testing.mjs';
 
 test('parseRemote 识别 github 远程地址', () => {
   assert.equal(parseRemote('git@github.com:J3n5en/enso-plugins.git'), 'J3n5en/enso-plugins');
@@ -16,22 +17,35 @@ async function setup(routes, extra = {}) {
   const calls = [];
   const tools = {};
   const handlers = {};
-  activate({
-    dataDir: await mkdtemp(join(tmpdir(), 'gh-test-')),
-    config: { get: async () => ({ token: 'pat' }) },
-    net: {
-      fetch: async (url, init) => {
-        calls.push({ url, method: init.method, auth: init.headers.authorization, body: init.body && JSON.parse(init.body) });
-        const key = `${init.method} ${url.replace('https://api.github.com', '')}`;
-        const hit = Object.entries(routes).find(([k]) => key.startsWith(k));
-        return hit ? { status: 200, body: JSON.stringify(hit[1]) } : { status: 404, body: '{"message":"Not Found"}' };
-      },
+  const config = { token: 'pat' };
+  const host = {
+    'config.get': async () => config,
+    'net.fetch': async (url, init) => {
+      calls.push({ url, method: init.method, auth: init.headers.authorization, body: init.body && JSON.parse(init.body) });
+      const key = `${init.method} ${url.replace('https://api.github.com', '')}`;
+      const hit = Object.entries(routes).find(([k]) => key.startsWith(k));
+      return hit ? { status: 200, body: JSON.stringify(hit[1]) } : { status: 404, body: '{"message":"Not Found"}' };
     },
-    ui: { openExternal: async () => {} },
-    tools: { register: (n, fn) => (tools[n] = fn) },
-    renderer: { handle: (n, fn) => (handlers[n] = fn) },
-    session: extra.session,
-    threads: extra.threads,
+  };
+  if (extra.threads?.bindPr) host['threads.bindPr'] = extra.threads.bindPr;
+  await mountMain((enso) => {
+    const registerTool = enso.tools.register.bind(enso.tools);
+    enso.tools.register = (n, fn) => {
+      tools[n] = fn;
+      return registerTool(n, fn);
+    };
+    const registerHandler = enso.renderer.handle.bind(enso.renderer);
+    enso.renderer.handle = (n, fn) => {
+      handlers[n] = fn;
+      return registerHandler(n, fn);
+    };
+    if (extra.noBindPr) delete enso.threads.bindPr;
+    return activate(enso);
+  }, {
+    dir: new URL('../packages/enso.github/', import.meta.url),
+    dataDir: await mkdtemp(join(tmpdir(), 'gh-test-')),
+    config,
+    host,
   });
   return { calls, tools, handlers };
 }
@@ -191,7 +205,7 @@ test('trimLog 去掉时间戳，合并 error 上下文，否则取尾部', () =>
 });
 
 test('github_link_pr 旧宿主返回未绑定', async () => {
-  const { tools } = await setup({});
+  const { tools } = await setup({}, { noBindPr: true });
   const r = await tools.github_link_pr({ repo: 'o/r', number: 4 }, { sessionId: 's1' });
   assert.deepEqual(r, { bound: false, reason: '宿主不支持需求线程' });
 });

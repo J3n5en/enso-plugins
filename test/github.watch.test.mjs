@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { activate } from '../packages/enso.github/main.mjs';
 import { createWatcher, errorKindOf, neutralizeTags, senderOfDelivery } from '../packages/enso.github/watch.mjs';
+import { mountMain } from './enso-testing.mjs';
 
 const T0 = Date.parse('2025-03-01T00:00:00Z');
 const MIN = 60_000;
@@ -941,26 +942,35 @@ test('senderOfDelivery：溢出、空批和混合批只留 channel', () => {
   assert.deepEqual(senderOfDelivery([{ kind: 'pr', actors: ['Ann', 'ann'] }]), { channel: 'github', userId: 'Ann', displayName: 'Ann' });
 });
 
-function boot(dataDir, gh, sent, injected = []) {
+async function boot(dataDir, gh, sent, injected = []) {
   const tools = {};
   const schedules = {};
-  activate({
+  await mountMain((enso) => {
+    const registerTool = enso.tools.register.bind(enso.tools);
+    enso.tools.register = (n, fn) => {
+      tools[n] = fn;
+      return registerTool(n, fn);
+    };
+    const registerSchedule = enso.schedules.register.bind(enso.schedules);
+    enso.schedules.register = (id, fn) => {
+      schedules[id] = fn;
+      return registerSchedule(id, fn);
+    };
+    return activate(enso);
+  }, {
+    dir: new URL('../packages/enso.github/', import.meta.url),
     dataDir,
-    config: { get: async () => ({ token: 'pat-secret' }) },
-    net: {
-      fetch: async (url, init) => {
+    config: { token: 'pat-secret' },
+    host: {
+      'net.fetch': async (url, init) => {
         sent.push(init.headers);
         const path = url.replace('https://api.github.com', '');
         if (path === '/user') return { status: 200, headers: {}, body: '{"login":"me"}' };
         const res = await gh.request(path, { etag: init.headers['if-none-match'] });
         return { status: res.status, headers: res.headers, body: res.data == null ? '' : JSON.stringify(res.data) };
       },
+      'session.inject': async (input) => injected.push(input),
     },
-    ui: { openExternal: async () => {}, notify: async () => {} },
-    session: { inject: async (input) => injected.push(input) },
-    tools: { register: (n, fn) => (tools[n] = fn) },
-    renderer: { handle: () => {} },
-    schedules: { register: (id, fn) => (schedules[id] = fn) },
   });
   return { tools, schedules };
 }
@@ -971,7 +981,7 @@ test('main.mjs：工具与清单一致，到点带 If-None-Match 轮询，落盘
   const gh = fakeGitHub({ clock: Date.now(), calls: [] });
   gh.repo('o/r');
   const sent = [];
-  const { tools, schedules } = boot(dataDir, gh, sent);
+  const { tools, schedules } = await boot(dataDir, gh, sent);
   const manifest = JSON.parse(await readFile(new URL('../packages/enso.github/enso-plugin.json', import.meta.url), 'utf8'));
   assert.deepEqual(Object.keys(tools).sort(), manifest.contributes.agentTools.map((x) => x.name).sort());
   assert.deepEqual(Object.keys(schedules), manifest.contributes.schedules.map((x) => x.id));
@@ -995,7 +1005,7 @@ test('main.mjs：工具与清单一致，到点带 If-None-Match 轮询，落盘
   const state = JSON.parse(saved);
   state.repos['o/r'].nextPollAt = 0;
   await writeFile(file, JSON.stringify(state));
-  const again = boot(dataDir, gh, sent);
+  const again = await boot(dataDir, gh, sent);
   const m = sent.length;
   await again.schedules.watch();
   const polled = sent.slice(m).filter((h) => h.accept);
@@ -1010,7 +1020,7 @@ test('main.mjs：事件投递进 session.inject 时带上 sender', async (t) => 
   const gh = fakeGitHub({ clock: Date.now(), calls: [] });
   const repo = gh.repo('o/r');
   const sent = [];
-  const { tools } = boot(dataDir, gh, sent);
+  const { tools } = await boot(dataDir, gh, sent);
   await tools.github_watch({ repos: ['o/r'], events: ['pr_opened'], debounceSec: 1 }, { sessionId: 's1' });
 
   const now = new Date().toISOString();
@@ -1035,7 +1045,7 @@ test('main.mjs：事件投递进 session.inject 时带上 sender', async (t) => 
   state.repos['o/r'].nextPollAt = 0;
   await writeFile(file, JSON.stringify(state));
   const injected = [];
-  const again = boot(dataDir, gh, sent, injected);
+  const again = await boot(dataDir, gh, sent, injected);
   await again.schedules.watch();
   await new Promise((resolve) => setTimeout(resolve, 2000));
   assert.equal(injected.length, 1);

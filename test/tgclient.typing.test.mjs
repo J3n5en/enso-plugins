@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
+import { mountMain } from './enso-testing.mjs';
 import { activate, deactivate } from '../packages/enso.tgclient/main.mjs';
 import { Api, getPeerId } from '../packages/enso.tgclient/vendor/gramjs.mjs';
 
@@ -97,15 +98,21 @@ async function setup({ typingError = false, onTurnEnd } = {}) {
       return null;
     },
   };
-  const enso = {
+  await mountMain((enso) => {
+    const register = enso.tools.register.bind(enso.tools);
+    enso.tools.register = (name, fn, meta) => {
+      tools.set(name, fn);
+      return register(name, fn, meta);
+    };
+    if (onTurnEnd) enso.session.onTurnEnd = onTurnEnd;
+    for (const key of ['claim', 'renew', 'list', 'release']) delete enso.claims[key];
+    return activate(enso, { client, now: clk.now, setTimer: clk.setTimer, clearTimer: clk.clearTimer });
+  }, {
+    dir: new URL('../packages/enso.tgclient/', import.meta.url),
     dataDir,
-    config: { get: async () => ({ notify: false }) },
-    ui: { notify: async () => {}, openExternal: async () => {} },
-    renderer: { handle: () => {} },
-    tools: { register: (name, fn) => tools.set(name, fn) },
-    session: { inject: async (input) => injected.push(input), ...(onTurnEnd ? { onTurnEnd } : {}) },
-  };
-  await activate(enso, { client, now: clk.now, setTimer: clk.setTimer, clearTimer: clk.clearTimer });
+    config: { notify: false },
+    host: { 'session.inject': async (input) => { injected.push(input); } },
+  });
   const typing = () => calls.filter((c) => c.className === 'messages.SetTyping');
   const watch = (args, sessionId = 's1') => tools.get('tg_watch')({ debounceSec: 1, ...args }, { sessionId });
   const push = async (chatId, id) => handlers[0]({ message: incomingMessage(id, chatId, 'hi') });

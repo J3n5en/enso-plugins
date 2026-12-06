@@ -3,6 +3,7 @@ import { deflateSync, inflateSync } from 'node:zlib';
 import test from 'node:test';
 import { readFileSync, statSync } from 'node:fs';
 import { activate } from '../packages/enso.excalidraw/main.mjs';
+import { mountMain } from './enso-testing.mjs';
 import {
   decodeDocument,
   encodeDocument,
@@ -231,14 +232,18 @@ test('有未写出的修改时和外部版本合并后再交回', async () => {
 
 test('只打开 http 链接', async () => {
   const calls = [];
-  const enso = {
-    ui: { openExternal: async (url) => calls.push(url) },
-    renderer: { handle(name, fn) { enso.handlers[name] = fn; } },
-    handlers: {},
-  };
-  activate(enso);
-  assert.deepEqual(await enso.handlers['open-link']({ url: 'javascript:alert(1)' }), { opened: false });
-  assert.deepEqual(await enso.handlers['open-link']({ url: 'https://excalidraw.com' }), { opened: true });
+  const m = await mountMain((enso) => {
+    activate(enso);
+  }, {
+    dir: new URL('../packages/enso.excalidraw/', import.meta.url),
+    host: {
+      'ui.openExternal': async (url) => {
+        calls.push(url);
+      },
+    },
+  });
+  assert.deepEqual(await m.method('open-link', { url: 'javascript:alert(1)' }), { opened: false });
+  assert.deepEqual(await m.method('open-link', { url: 'https://excalidraw.com' }), { opened: true });
   assert.deepEqual(calls, ['https://excalidraw.com']);
 });
 

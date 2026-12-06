@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { activate } from '../packages/enso.genui/main.mjs';
+import { mountMain } from './enso-testing.mjs';
 
 const CATALOG_ID = 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json';
 const PERMISSIONS = ['ui.view', 'agent.tool', 'agent.inject', 'ui.notify'];
@@ -38,35 +39,41 @@ async function setup(hooks = {}) {
   const opened = [];
   const emitted = [];
   const notified = [];
-  const enso = {
+  await mountMain((enso) => {
+    const register = enso.tools.register.bind(enso.tools);
+    const handle = enso.renderer.handle.bind(enso.renderer);
+    enso.tools.register = (name, fn, meta) => {
+      tools.set(name, fn);
+      return register(name, fn, meta);
+    };
+    enso.renderer.handle = (name, fn) => {
+      handlers.set(name, fn);
+      return handle(name, fn);
+    };
+    return activate(enso);
+  }, {
+    dir: new URL('../packages/enso.genui/', import.meta.url),
     dataDir,
-    tools: { register: (name, fn) => tools.set(name, fn) },
-    renderer: { handle: (name, fn) => handlers.set(name, fn) },
-    session: {
-      inject: async (input) => {
+    host: {
+      'session.inject': async (input) => {
         if (hooks.inject) return hooks.inject(input, injected);
         injected.push(input);
       },
-    },
-    ui: {
-      view: {
-        open: async (input) => {
-          opened.push(input);
-          if (hooks.open) return hooks.open(input);
-        },
-        emitToSession: async (sessionId, name, data) => {
-          // 与宿主 gate.ts 的 VIEW_EVENT_NAME 一致：不合法的事件名被宿主拒绝，侧栏收不到
-          if (!/^[a-z][a-z0-9._-]{0,63}$/.test(name)) throw Object.assign(new Error('name 不合法'), { code: 'INVALID_ARGS' });
-          emitted.push({ sessionId, name, data });
-          if (hooks.emit) return hooks.emit(sessionId, name, data);
-        },
+      'ui.view.open': async (input) => {
+        opened.push(input);
+        if (hooks.open) return hooks.open(input);
       },
-      notify: async (title, body, opts) => {
+      'ui.view.emitToSession': async (sessionId, name, data) => {
+        // 与宿主 gate.ts 的 VIEW_EVENT_NAME 一致：不合法的事件名被宿主拒绝，侧栏收不到
+        if (!/^[a-z][a-z0-9._-]{0,63}$/.test(name)) throw Object.assign(new Error('name 不合法'), { code: 'INVALID_ARGS' });
+        emitted.push({ sessionId, name, data });
+        if (hooks.emit) return hooks.emit(sessionId, name, data);
+      },
+      'ui.notify': async (title, body, opts) => {
         notified.push({ title, body, opts });
       },
     },
-  };
-  activate(enso);
+  });
   return { tools, handlers, injected, opened, emitted, notified, dataDir };
 }
 

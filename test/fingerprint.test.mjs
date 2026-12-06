@@ -17,6 +17,7 @@ import {
   summarize,
 } from '../packages/enso.fingerprint/main.mjs';
 import { generateChallenges, parseNumbers } from '../packages/enso.fingerprint/vendor/lmfpd-sdk.mjs';
+import { mountMain } from './enso-testing.mjs';
 
 const dir = new URL('../packages/enso.fingerprint/', import.meta.url);
 const LIVE = ['loading', 'answering', 'scoring'];
@@ -49,19 +50,37 @@ const ANALYSIS = {
 const numbers = (n) => Array.from({ length: n }, (_, i) => ((i * 97) % 355) + 1).join(', ');
 
 async function setup({ analysis = ANALYSIS, fetchData, dataDir } = {}) {
-  const handlers = new Map();
   const emitted = [];
   const runs = [];
   const analyzed = [];
   let running = 0;
   let peak = 0;
-  const enso = {
-    dataDir: dataDir ?? (await mkdtemp(join(tmpdir(), 'fp-'))),
-    renderer: { handle: (name, fn) => handlers.set(name, fn) },
-    ui: { view: { emit: async (name, data) => emitted.push({ name, data }) } },
-    net: { fetch: async () => ({ status: 500, headers: {}, body: '' }) },
-    agent: {
-      run: (input) => {
+  const home = dataDir ?? (await mkdtemp(join(tmpdir(), 'fp-')));
+  let app;
+  const sdk = {
+    generateChallenges,
+    parseNumbers,
+    loadDetector: async () => ({
+      analyze: (outputs) => {
+        analyzed.push(outputs);
+        return typeof analysis === 'function' ? analysis(outputs) : analysis;
+      },
+    }),
+  };
+  await mountMain((enso) => {
+    app = createFingerprint(enso, {
+      sdk,
+      fetchData: fetchData ?? (async ({ dir: data }) => ({ dir: data, meta: { builtAt: '2026-11-19T00:00:00Z', models: 75 } })),
+    });
+  }, {
+    dir,
+    dataDir: home,
+    host: {
+      'ui.view.emit': async (name, data) => {
+        emitted.push({ name, data });
+      },
+      'net.fetch': async () => ({ status: 500, headers: {}, body: '' }),
+      'agent.run': (input) => {
         running += 1;
         peak = Math.max(peak, running);
         return new Promise((resolve, reject) => {
@@ -81,20 +100,6 @@ async function setup({ analysis = ANALYSIS, fetchData, dataDir } = {}) {
         });
       },
     },
-  };
-  const sdk = {
-    generateChallenges,
-    parseNumbers,
-    loadDetector: async () => ({
-      analyze: (outputs) => {
-        analyzed.push(outputs);
-        return typeof analysis === 'function' ? analysis(outputs) : analysis;
-      },
-    }),
-  };
-  const app = createFingerprint(enso, {
-    sdk,
-    fetchData: fetchData ?? (async ({ dir }) => ({ dir, meta: { builtAt: '2026-11-19T00:00:00Z', models: 75 } })),
   });
   const ctx = { sessionId: 's1' };
   const call = (name, args = {}, c = ctx) => app[name](args, c);
@@ -110,13 +115,20 @@ async function setup({ analysis = ANALYSIS, fetchData, dataDir } = {}) {
     }
     throw new Error('wait 没有结束');
   };
-  return { app, enso, handlers, emitted, runs, analyzed, call, follow, settle, peak: () => peak };
+  return { app, emitted, runs, analyzed, call, follow, settle, peak: () => peak };
 }
 
 test('清单声明的方法都已注册，权限与域名齐全', async () => {
   const manifest = JSON.parse(await readFile(new URL('enso-plugin.json', dir), 'utf8'));
   const handlers = new Map();
-  activate({ dataDir: tmpdir(), renderer: { handle: (n, f) => handlers.set(n, f) } });
+  await mountMain((enso) => {
+    const handle = enso.renderer.handle.bind(enso.renderer);
+    enso.renderer.handle = (name, fn) => {
+      handlers.set(name, fn);
+      return handle(name, fn);
+    };
+    activate(enso);
+  }, { dir, dataDir: tmpdir() });
   assert.deepEqual([...handlers.keys()].sort(), manifest.contributes.methods.map((m) => m.name).sort());
   for (const m of manifest.contributes.methods) assert.ok(m.timeoutMs >= 1000 && m.timeoutMs <= 120000);
   assert.deepEqual(manifest.permissions.sort(), ['agent.run', 'net.fetch', 'ui.view']);

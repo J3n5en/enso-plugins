@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { activate, normalizeSettings, translate } from '../packages/enso.translate/main.mjs';
+import { mountMain } from './enso-testing.mjs';
 import {
   createMessageVisibility,
   createQueue,
@@ -83,15 +84,21 @@ test('中文句里夹英文词、命令、代码和路径时不翻译', () => {
   assert.equal(prepareSource('Let me check the ls output.', '中文')?.text, 'Let me check the ls output.');
 });
 
-function fakeEnso(fetch) {
+async function fakeEnso(fetchImpl) {
   const handlers = {};
-  const enso = {
-    config: { get: async () => ({}) },
-    net: { fetch },
-    renderer: { handle: (name, fn) => (handlers[name] = fn) },
-  };
-  activate(enso);
-  return { enso, handlers };
+  const host = { 'net.fetch': fetchImpl };
+  const mounted = await mountMain((enso) => {
+    const handle = enso.renderer.handle.bind(enso.renderer);
+    enso.renderer.handle = (name, fn) => {
+      handlers[name] = fn;
+      return handle(name, fn);
+    };
+    return activate(enso);
+  }, {
+    dir: new URL('../packages/enso.translate/', import.meta.url),
+    host,
+  });
+  return { enso: mounted.enso, handlers, host };
 }
 
 const okBody = (content) => ({
@@ -102,11 +109,11 @@ const okBody = (content) => ({
 
 test('translate 提交指定请求体，并去掉 think 标记', async () => {
   const calls = [];
-  const { enso, handlers } = fakeEnso(async (url, init) => {
+  const { enso, handlers, host } = await fakeEnso(async (url, init) => {
     calls.push({ url, init });
     return okBody('<think>\n内部\n</think>\n\n译文结果');
   });
-  enso.config.get = async () => ({ model: 'Index-Translate-9B' });
+  host['config.get'] = async () => ({ model: 'Index-Translate-9B' });
   const result = await handlers.translate({ text: 'Hello `code`' });
   assert.deepEqual(result, { text: '译文结果' });
   assert.equal(calls.length, 1);
@@ -129,13 +136,13 @@ test('translate 提交指定请求体，并去掉 think 标记', async () => {
 
 test('translate 请求体包含目标语言提示词', async () => {
   const calls = [];
-  const { enso, handlers } = fakeEnso(async (_url, init) => {
+  const { handlers, host } = await fakeEnso(async (_url, init) => {
     calls.push(JSON.parse(init.body));
     return okBody('ok');
   });
   await handlers.translate({ text: '你好', target: '英文' });
   await handlers.translate({ text: 'hello', target: '日文' });
-  enso.config.get = async () => ({ targetLanguage: '韩文', model: 'Index-Translate-2B' });
+  host['config.get'] = async () => ({ targetLanguage: '韩文', model: 'Index-Translate-2B' });
   await handlers.translate({ text: 'hello' });
   assert.equal(calls[0].messages[0].content, `${prompt('英文')}你好`);
   assert.equal(calls[1].messages[0].content, `${prompt('日文')}hello`);
@@ -146,27 +153,27 @@ test('translate 请求体包含目标语言提示词', async () => {
 
 test('未配置或未知模型时用 35B，没有 think 标记则原样 trim', async () => {
   const calls = [];
-  const { enso, handlers } = fakeEnso(async (_url, init) => {
+  const { handlers, host } = await fakeEnso(async (_url, init) => {
     calls.push(JSON.parse(init.body).model);
     return okBody('  直接译文  ');
   });
   assert.equal((await handlers.translate({ text: 'A' })).text, '直接译文');
-  enso.config.get = async () => ({ model: 'not-a-model' });
+  host['config.get'] = async () => ({ model: 'not-a-model' });
   assert.equal((await handlers.translate({ text: 'B' })).text, '直接译文');
   assert.deepEqual(calls, ['Index-Translate-35B-A3B', 'Index-Translate-35B-A3B']);
 });
 
 const FAST = { timeoutMs: 50, delays: [1, 2], deadlineMs: 1000 };
 
-function sequence(...responses) {
+async function sequence(...responses) {
   const calls = [];
-  const { enso } = fakeEnso(async (url, init) => {
+  const { enso, host } = await fakeEnso(async (url, init) => {
     calls.push({ url, init });
     const next = responses[Math.min(calls.length - 1, responses.length - 1)];
     return typeof next === 'function' ? next() : next;
   });
   let configReads = 0;
-  enso.config.get = async () => {
+  host['config.get'] = async () => {
     configReads += 1;
     return {};
   };
@@ -176,7 +183,7 @@ function sequence(...responses) {
 const status = (code, headers = {}) => ({ status: code, headers, body: 'nope' });
 
 test('504 自动重试，第 2 次成功则整体成功，且不重复读配置', async () => {
-  const { enso, calls, configReads } = sequence(status(504), okBody('译文'));
+  const { enso, calls, configReads } = await sequence(status(504), okBody('译文'));
   assert.deepEqual(await translate(enso, 'Hello', undefined, FAST), { text: '译文' });
   assert.equal(calls.length, 2);
   assert.equal(calls[1].init.body, calls[0].init.body);
@@ -185,7 +192,7 @@ test('504 自动重试，第 2 次成功则整体成功，且不重复读配置'
 
 test('500 / 502 / 503 / 504 重试两次仍失败，提示已重试并保留状态码', async () => {
   for (const code of [500, 502, 503, 504]) {
-    const { enso, calls } = sequence(status(code));
+    const { enso, calls } = await sequence(status(code));
     await assert.rejects(translate(enso, 'Hello', undefined, FAST), {
       message: `翻译服务暂时不可用（HTTP ${code}），已重试 2 次，请稍后再试`,
     });
@@ -194,14 +201,14 @@ test('500 / 502 / 503 / 504 重试两次仍失败，提示已重试并保留状�
 });
 
 test('400 不重试，立即失败并保留状态码', async () => {
-  const { enso, calls } = sequence(status(400), okBody('不该到这'));
+  const { enso, calls } = await sequence(status(400), okBody('不该到这'));
   await assert.rejects(translate(enso, 'Hello', undefined, FAST), /HTTP 400/);
   assert.equal(calls.length, 1);
 });
 
 test('401 / 403 不重试；插件没有 API Key 设置，不能让用户去查', async () => {
   for (const code of [401, 403]) {
-    const { enso, calls } = sequence(status(code));
+    const { enso, calls } = await sequence(status(code));
     await assert.rejects(translate(enso, 'Hello', undefined, FAST), (error) => {
       assert.match(error.message, new RegExp(`翻译服务拒绝访问（HTTP ${code}）`));
       assert.doesNotMatch(error.message, /API Key|插件设置/);
@@ -212,21 +219,21 @@ test('401 / 403 不重试；插件没有 API Key 设置，不能让用户去查'
 });
 
 test('429 按 Retry-After 重试，仍失败提示请求过于频繁', async () => {
-  const ok = sequence(status(429, { 'retry-after': '0' }), okBody('好'));
+  const ok = await sequence(status(429, { 'retry-after': '0' }), okBody('好'));
   assert.deepEqual(await translate(ok.enso, 'Hello', undefined, FAST), { text: '好' });
   assert.equal(ok.calls.length, 2);
 
-  const busy = sequence(status(429));
+  const busy = await sequence(status(429));
   await assert.rejects(translate(busy.enso, 'Hello', undefined, FAST), { message: '请求过于频繁，请稍后再试' });
   assert.equal(busy.calls.length, 3);
 
-  const long = sequence(status(429, { 'retry-after': '3600' }));
+  const long = await sequence(status(429, { 'retry-after': '3600' }));
   await assert.rejects(translate(long.enso, 'Hello', undefined, FAST), { message: '请求过于频繁，请稍后再试' });
   assert.equal(long.calls.length, 1);
 });
 
 test('其他非 200 不重试，保留状态码并附说明', async () => {
-  const { enso, calls } = sequence(status(501));
+  const { enso, calls } = await sequence(status(501));
   await assert.rejects(translate(enso, 'Hello', undefined, FAST), /^Error: 翻译服务出错（HTTP 501）.+/);
   assert.equal(calls.length, 1);
 });
@@ -234,11 +241,11 @@ test('其他非 200 不重试，保留状态码并附说明', async () => {
 const hostError = (code, message = 'fetch failed') => () => Promise.reject(Object.assign(new Error(message), { code }));
 
 test('网络错误（宿主 HOST_ERROR）自动重试，仍失败提示检查网络', async () => {
-  const ok = sequence(hostError('HOST_ERROR'), okBody('好'));
+  const ok = await sequence(hostError('HOST_ERROR'), okBody('好'));
   assert.deepEqual(await translate(ok.enso, 'Hello', undefined, FAST), { text: '好' });
   assert.equal(ok.calls.length, 2);
 
-  const down = sequence(hostError('HOST_ERROR', 'net::ERR_CONNECTION_RESET'));
+  const down = await sequence(hostError('HOST_ERROR', 'net::ERR_CONNECTION_RESET'));
   await assert.rejects(translate(down.enso, 'Hello', undefined, FAST), {
     message: '网络连接失败，已重试 2 次，请检查网络后再试',
   });
@@ -247,7 +254,7 @@ test('网络错误（宿主 HOST_ERROR）自动重试，仍失败提示检查网
 
 test('宿主拒绝（权限、取消）不重试，原样抛出', async () => {
   for (const code of ['PERMISSION_DENIED', 'ABORTED']) {
-    const { enso, calls } = sequence(hostError(code, code));
+    const { enso, calls } = await sequence(hostError(code, code));
     await assert.rejects(translate(enso, 'Hello', undefined, FAST), { code });
     assert.equal(calls.length, 1, code);
   }
@@ -255,7 +262,7 @@ test('宿主拒绝（权限、取消）不重试，原样抛出', async () => {
 
 test('取消后中止：退避期间取消不再发下一次请求', async () => {
   const controller = new AbortController();
-  const { enso, calls } = sequence(() => {
+  const { enso, calls } = await sequence(() => {
     setTimeout(() => controller.abort(), 5);
     return status(504);
   });
@@ -270,7 +277,7 @@ test('取消后中止：退避期间取消不再发下一次请求', async () =>
 
 test('取消后中止：请求挂住时立刻返回，已取消的不再发请求', async () => {
   const controller = new AbortController();
-  const { enso, calls } = sequence(() => new Promise(() => {}));
+  const { enso, calls } = await sequence(() => new Promise(() => {}));
   const pending = translate(enso, 'Hello', undefined, { timeoutMs: 5000, delays: [1], deadlineMs: 10_000 }, controller.signal);
   setTimeout(() => controller.abort(), 5);
   const started = Date.now();
@@ -278,7 +285,7 @@ test('取消后中止：请求挂住时立刻返回，已取消的不再发请�
   assert.ok(Date.now() - started < 1000);
   assert.equal(calls.length, 1);
 
-  const again = sequence(okBody('不该到这'));
+  const again = await sequence(okBody('不该到这'));
   await assert.rejects(translate(again.enso, 'Hello', undefined, FAST, controller.signal), { code: 'ABORTED' });
   assert.equal(again.calls.length, 0);
 });
@@ -287,7 +294,7 @@ test('translate 方法把宿主调用的 signal 传下去', async () => {
   const controller = new AbortController();
   controller.abort();
   let fetched = 0;
-  const { handlers } = fakeEnso(async () => {
+  const { handlers } = await fakeEnso(async () => {
     fetched += 1;
     return okBody('x');
   });
@@ -296,13 +303,13 @@ test('translate 方法把宿主调用的 signal 传下去', async () => {
 });
 
 test('请求挂住时按超时上限抛明确错误，不无限等待', async () => {
-  const { enso, calls } = sequence(() => new Promise(() => {}));
+  const { enso, calls } = await sequence(() => new Promise(() => {}));
   await assert.rejects(translate(enso, 'Hello', undefined, FAST), /翻译服务响应超时/);
   assert.equal(calls.length, 1);
 });
 
 test('总时长预算不够时不再重试', async () => {
-  const { enso, calls } = sequence(status(504));
+  const { enso, calls } = await sequence(status(504));
   await assert.rejects(
     translate(enso, 'Hello', undefined, { timeoutMs: 50, delays: [200, 400], deadlineMs: 100 }),
     { message: '翻译服务暂时不可用（HTTP 504），请稍后再试' },
@@ -311,10 +318,10 @@ test('总时长预算不够时不再重试', async () => {
 });
 
 test('响应无法解析或结果为空属于逻辑失败，不重试', async () => {
-  const bad = sequence({ status: 200, headers: {}, body: 'not json' });
+  const bad = await sequence({ status: 200, headers: {}, body: 'not json' });
   await assert.rejects(translate(bad.enso, 'Hello', undefined, FAST), /翻译响应无法解析/);
   assert.equal(bad.calls.length, 1);
-  const empty = sequence(okBody('<think>x</think>  '));
+  const empty = await sequence(okBody('<think>x</think>  '));
   await assert.rejects(translate(empty.enso, 'Hello', undefined, FAST), /翻译结果为空/);
   assert.equal(empty.calls.length, 1);
 });
@@ -347,9 +354,9 @@ test('设置规范化：非法值回到默认', () => {
 });
 
 test('settings 返回规范化配置', async () => {
-  const { enso, handlers } = fakeEnso(async () => okBody('x'));
+  const { handlers, host } = await fakeEnso(async () => okBody('x'));
   assert.deepEqual(await handlers.settings(), DEFAULTS);
-  enso.config.get = async () => ({
+  host['config.get'] = async () => ({
     thinking: false,
     bodyMode: 'nope',
     targetLanguage: '韩文',

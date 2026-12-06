@@ -17,6 +17,7 @@ import {
   serializeJsonl,
 } from '../packages/enso.beads/beads.mjs';
 import { activate, createBeads, runProcess } from '../packages/enso.beads/main.mjs';
+import { mountMain } from './enso-testing.mjs';
 
 const ctx = { projectRoot: '/proj' };
 const line = (issue) => JSON.stringify(issue);
@@ -395,9 +396,16 @@ process.stdout.write('[]');
 
 test('activate 在没有项目时返回空状态', async () => {
   const handlers = {};
-  activate({
+  await mountMain((enso) => {
+    const handle = enso.renderer.handle.bind(enso.renderer);
+    enso.renderer.handle = (name, fn) => {
+      handlers[name] = fn;
+      return handle(name, fn);
+    };
+    activate(enso);
+  }, {
+    dir: new URL('../packages/enso.beads/', import.meta.url),
     dataDir: await mkdtemp(join(tmpdir(), 'beads-act-')),
-    renderer: { handle: (name, fn) => { handlers[name] = fn; } },
   });
   assert.equal((await handlers.snapshot(null, {})).state, 'no-project');
   for (const name of ['issue', 'create', 'claim', 'close', 'reopen', 'comment', 'handoff', 'focus']) {
