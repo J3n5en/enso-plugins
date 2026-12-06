@@ -38,8 +38,11 @@ function sandbox(t) {
     }
     fs.rmSync(base, { recursive: true, force: true });
   });
+  current = data;
   return { base, home, data, project };
 }
+
+let current = null;
 
 function write(file, body = 'x') {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -47,7 +50,11 @@ function write(file, body = 'x') {
 }
 
 async function mount(config = {}) {
-  return mountMain(activate, { dir: pluginDir, host: { 'config.get': async () => config } });
+  return mountMain(activate, {
+    dir: pluginDir,
+    dataDir: path.join(current, 'plugin-data'),
+    host: { 'config.get': async () => config },
+  });
 }
 
 /** 在事件循环下一拍到来之前就已经跑完 = 整段同步执行，期间宿主的其他消息（拦截、别的插件）都得等 */
