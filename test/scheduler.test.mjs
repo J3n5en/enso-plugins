@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createContext, runInContext } from 'node:vm';
 import { activate } from '../packages/enso.scheduler/main.mjs';
+import { mountMain } from './enso-testing.mjs';
 
 const DAY = 86_400_000;
 
@@ -14,17 +15,34 @@ async function setup(dataDir, overrides = {}) {
   const schedules = new Map();
   const injected = [];
   const notified = [];
-  const enso = {
-    dataDir: dataDir ?? (await mkdtemp(join(tmpdir(), 'scheduler-'))),
-    tools: { register: (name, fn) => tools.set(name, fn) },
-    renderer: { handle: (name, fn) => handlers.set(name, fn) },
-    schedules: { register: (id, fn) => schedules.set(id, fn) },
-    session: { inject: overrides.inject ?? (async (input) => injected.push(input)) },
-    ui: { notify: async (title, body) => notified.push({ title, body }) },
-    ...(overrides.config ? { config: { get: async () => ({ ...overrides.config }) } } : {}),
-  };
-  await activate(enso);
-  return { tools, handlers, schedules, injected, notified, dataDir: enso.dataDir };
+  const dir = dataDir ?? (await mkdtemp(join(tmpdir(), 'scheduler-')));
+  await mountMain((enso) => {
+    const registerTool = enso.tools.register.bind(enso.tools);
+    enso.tools.register = (name, fn) => {
+      tools.set(name, fn);
+      return registerTool(name, fn);
+    };
+    const registerHandler = enso.renderer.handle.bind(enso.renderer);
+    enso.renderer.handle = (name, fn) => {
+      handlers.set(name, fn);
+      return registerHandler(name, fn);
+    };
+    const registerSchedule = enso.schedules.register.bind(enso.schedules);
+    enso.schedules.register = (id, fn) => {
+      schedules.set(id, fn);
+      return registerSchedule(id, fn);
+    };
+    return activate(enso);
+  }, {
+    dir: new URL('../packages/enso.scheduler/', import.meta.url),
+    dataDir: dir,
+    host: {
+      'session.inject': overrides.inject ?? (async (input) => injected.push(input)),
+      'ui.notify': async (title, body) => notified.push({ title, body }),
+      ...(overrides.config ? { 'config.get': async () => ({ ...overrides.config }) } : {}),
+    },
+  });
+  return { tools, handlers, schedules, injected, notified, dataDir: dir };
 }
 
 /** 直接改存储里的任务，模拟时间流逝或旧版本留下的数据 */
