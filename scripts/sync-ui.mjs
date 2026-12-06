@@ -25,6 +25,7 @@ export const UI_PACKAGES = [
   'enso.linear',
   'enso.openspec',
   'enso.scheduler',
+  'enso.skillstore',
   'enso.sqlite',
   'enso.tasklauncher',
   'enso.telegram',

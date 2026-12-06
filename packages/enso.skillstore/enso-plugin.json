@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "enso.skillstore",
+  "name": "技能商店",
+  "version": "0.1.0",
+  "icon": "icon.svg",
+  "description": "在侧栏浏览 skills.sh 上的技能，确认后安装到 ~/.agents/skills，并可以卸载商店装上的技能。",
+  "engines": { "enso": ">=0.2.14" },
+  "main": "main.mjs",
+  "permissions": ["ui.view", "net.fetch"],
+  "net": {
+    "domains": ["www.skills.sh", "api.github.com", "raw.githubusercontent.com"]
+  },
+  "contributes": {
+    "views": [{ "id": "store", "title": "技能商店", "entry": "view.html" }],
+    "methods": [
+      { "name": "list", "timeoutMs": 30000 },
+      { "name": "detail", "timeoutMs": 60000 },
+      { "name": "install", "timeoutMs": 120000 },
+      { "name": "uninstall", "timeoutMs": 10000 },
+      { "name": "installed", "timeoutMs": 10000 }
+    ]
+  }
+}
