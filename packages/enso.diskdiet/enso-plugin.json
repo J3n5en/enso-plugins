@@ -28,7 +28,7 @@
       },
       {
         "name": "sweep",
-        "description": "收尾清理：列出本项目的过程文件（草稿夹、白名单缓存目录、散落的日志/临时文件）。默认只列清单，apply=true 才把它们移入回收站。",
+        "description": "收尾清理：列出本项目的过程文件（草稿夹、白名单缓存目录、散落的日志/临时文件）。默认只列清单；用户看过清单点头后，apply=true 并在 paths 里点名要清的路径，才把这些项移入回收站。",
         "timeoutMs": 120000,
         "parameters": {
           "type": "object",
@@ -39,7 +39,12 @@
             },
             "apply": {
               "type": "boolean",
-              "description": "缺省 false：只列清单。true 时把可清项移入回收站。"
+              "description": "缺省 false：只列清单。true 时把 paths 点名、且仍在本次清单里的项移入回收站；不给 paths 什么都不动。"
+            },
+            "paths": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "apply=true 时必填：从清单里抄下用户同意清理的路径。不在清单里的路径一律不动。"
             },
             "include": {
               "type": "array",

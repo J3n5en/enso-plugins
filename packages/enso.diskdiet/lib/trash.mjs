@@ -12,6 +12,7 @@ import { ensoDataRoot, exists, homeDir, humanSize, measure, resolvePath } from '
 const WIN = process.platform === 'win32';
 const DARWIN = process.platform === 'darwin';
 const POWERSHELL_TIMEOUT_MS = 60_000;
+const MAX_NAME_TRIES = 1_000;
 
 /** 用 TAB 拼输出，避免 PowerShell 的反引号转义与 JS 模板字符串打架 */
 const PS_SCRIPT = [
@@ -76,34 +77,39 @@ function run(bin, args, { env, timeout = POWERSHELL_TIMEOUT_MS } = {}) {
   });
 }
 
-function uniqueName(dir, name) {
-  const base = name;
-  let candidate = path.join(dir, base);
-  let index = 1;
-  while (exists(candidate)) {
-    const ext = path.extname(base);
-    const stem = ext ? base.slice(0, -ext.length) : base;
-    candidate = path.join(dir, `${stem} (${index})${ext}`);
-    index += 1;
+/** 只有确定不存在（ENOENT）才算空位；看不了（如 macOS 不给读废纸篓）一律当占用，免得 rename 覆盖回收站里的旧文件 */
+function vacant(target) {
+  try {
+    fs.lstatSync(target);
+    return false;
+  } catch (error) {
+    return error?.code === 'ENOENT';
   }
-  return candidate;
 }
 
+function uniqueName(dir, name) {
+  const ext = path.extname(name);
+  const stem = ext ? name.slice(0, -ext.length) : name;
+  for (let index = 0; index < MAX_NAME_TRIES; index += 1) {
+    const candidate = path.join(dir, index === 0 ? name : `${stem} (${index})${ext}`);
+    if (vacant(candidate)) return candidate;
+  }
+  return null;
+}
+
+/** 只做同盘 rename；跨盘（EXDEV）不复制：大目录会同步拷很久，还会把别的盘的东西搬进系统盘 */
 function moveInto(target, dir) {
-  fs.mkdirSync(dir, { recursive: true });
-  const destination = uniqueName(dir, path.basename(target));
   try {
+    fs.mkdirSync(dir, { recursive: true });
+    const destination = uniqueName(dir, path.basename(target));
+    if (!destination) return { ok: false, error: `no free name in ${dir}` };
     fs.renameSync(target, destination);
     return { ok: true, destination };
   } catch (error) {
-    if (error?.code !== 'EXDEV') return { ok: false, error: String(error?.message ?? error) };
-    try {
-      fs.cpSync(target, destination, { recursive: true, verbatimSymlinks: true });
-      fs.rmSync(target, { recursive: true, force: true });
-      return { ok: true, destination };
-    } catch (copyError) {
-      return { ok: false, error: String(copyError?.message ?? copyError) };
+    if (error?.code === 'EXDEV') {
+      return { ok: false, error: '目标在另一块磁盘上，没有移动；请在访达 / 资源管理器里手动删除' };
     }
+    return { ok: false, error: String(error?.message ?? error) };
   }
 }
 
@@ -205,12 +211,12 @@ export async function toTrash(targets, options = {}) {
   const list = (targets || []).map((item) => resolvePath(item)).filter(Boolean);
   if (list.length === 0) return [];
   if (options.dryRun) {
-    return list.map((target) => ({
-      path: target,
-      ok: true,
-      method: 'dry-run',
-      size: measure(target, { deadline: Date.now() + 3_000 }).bytes,
-    }));
+    const deadline = Date.now() + 3_000;
+    const planned = [];
+    for (const target of list) {
+      planned.push({ path: target, ok: true, method: 'dry-run', size: (await measure(target, { deadline })).bytes });
+    }
+    return planned;
   }
   const live = list.filter((target) => exists(target));
   const missing = list
@@ -234,9 +240,9 @@ export async function toTrash(targets, options = {}) {
 }
 
 /** 回收站占了多少空间（体检用） */
-export function trashUsage(rootOverride) {
+export async function trashUsage(rootOverride) {
   const root = fallbackTrashRoot(rootOverride);
-  const measured = measure(root, { deadline: Date.now() + 3_000 });
+  const measured = await measure(root, { deadline: Date.now() + 3_000 });
   return { root, bytes: measured.bytes, text: humanSize(measured.bytes) };
 }
 

@@ -13,6 +13,7 @@ const CASE_INSENSITIVE = WIN || DARWIN;
 
 export const DEFAULT_DRAFT_DIR = path.join('Temp', 'draft');
 export const MAX_SCAN_ENTRIES = 40_000;
+const LSTAT_BATCH = 64;
 
 function expandEnv(input) {
   let out = String(input ?? '');
@@ -91,6 +92,28 @@ export function realPath(target) {
   }
 }
 
+/**
+ * 真实位置：解析已存在部分里的符号链接，不存在的尾巴原样接上。
+ * follow=false 时最后一段不跟随：rm / rename 对链接只动链接本身。
+ */
+export function realLocation(target, { follow = true } = {}) {
+  const resolved = resolvePath(target);
+  if (follow) {
+    const real = realPath(resolved);
+    if (real) return real;
+  }
+  let head = path.dirname(resolved);
+  let tail = path.basename(resolved);
+  for (;;) {
+    const real = realPath(head);
+    if (real) return path.join(real, tail);
+    const parent = path.dirname(head);
+    if (parent === head) return resolved;
+    tail = path.join(path.basename(head), tail);
+    head = parent;
+  }
+}
+
 export function isDirectory(target) {
   try {
     return fs.statSync(target).isDirectory();
@@ -134,7 +157,7 @@ export function resolveProjectRoot({ explicit, workspace } = {}) {
   return validateProjectRoot(candidate);
 }
 
-/** 草稿夹名必须是项目内的相对子路径 */
+/** 草稿夹名必须是项目内的相对子路径，不能是项目根本身 */
 export function draftDir(projectRoot, name = DEFAULT_DRAFT_DIR) {
   const rel = String(name ?? '').trim() || DEFAULT_DRAFT_DIR;
   const normalized = path.normalize(rel);
@@ -142,7 +165,7 @@ export function draftDir(projectRoot, name = DEFAULT_DRAFT_DIR) {
     return { ok: false, error: `draft dir must stay inside the project: ${rel}` };
   }
   const target = path.join(resolvePath(projectRoot), normalized);
-  if (!isInside(target, projectRoot)) {
+  if (!isInside(target, projectRoot) || isInside(projectRoot, target)) {
     return { ok: false, error: `draft dir escapes the project: ${rel}` };
   }
   return { ok: true, dir: target, relative: normalized };
@@ -169,9 +192,9 @@ export function humanSize(bytes) {
 
 /**
  * 递归统计体积，带条目上限与截止时间，遇到超时就停（返回 partial: true）。
- * 不跟随符号链接。
+ * 不跟随符号链接。全程异步 IO：插件可能和别的插件共用一个进程，不能长时间占住事件循环。
  */
-export function measure(target, { maxEntries = MAX_SCAN_ENTRIES, deadline = Infinity } = {}) {
+export async function measure(target, { maxEntries = MAX_SCAN_ENTRIES, deadline = Infinity } = {}) {
   const result = { bytes: 0, entries: 0, files: 0, dirs: 0, partial: false, missing: false };
   const stack = [resolvePath(target)];
   while (stack.length) {
@@ -179,42 +202,38 @@ export function measure(target, { maxEntries = MAX_SCAN_ENTRIES, deadline = Infi
       result.partial = true;
       break;
     }
-    const current = stack.pop();
-    let stat;
-    try {
-      stat = fs.lstatSync(current);
-    } catch {
-      result.missing = true;
-      continue;
+    const batch = stack.splice(-LSTAT_BATCH);
+    const stats = await Promise.all(batch.map((item) => fs.promises.lstat(item).catch(() => null)));
+    for (let index = 0; index < batch.length; index += 1) {
+      const stat = stats[index];
+      if (!stat) {
+        result.missing = true;
+        continue;
+      }
+      if (stat.isSymbolicLink()) {
+        result.entries += 1;
+        continue;
+      }
+      if (stat.isFile()) {
+        result.bytes += stat.size;
+        result.files += 1;
+        result.entries += 1;
+        continue;
+      }
+      if (!stat.isDirectory()) continue;
+      result.dirs += 1;
+      const names = await fs.promises.readdir(batch[index]).catch(() => []);
+      for (const name of names) stack.push(path.join(batch[index], name));
     }
-    if (stat.isSymbolicLink()) {
-      result.entries += 1;
-      continue;
-    }
-    if (stat.isFile()) {
-      result.bytes += stat.size;
-      result.files += 1;
-      result.entries += 1;
-      continue;
-    }
-    if (!stat.isDirectory()) continue;
-    result.dirs += 1;
-    let names;
-    try {
-      names = fs.readdirSync(current);
-    } catch {
-      continue;
-    }
-    for (const name of names) stack.push(path.join(current, name));
   }
   return result;
 }
 
 /** 目录的直接子项，按体积从大到小 */
-export function childSizes(dir, { deadline = Infinity, maxEntries = MAX_SCAN_ENTRIES } = {}) {
+export async function childSizes(dir, { deadline = Infinity, maxEntries = MAX_SCAN_ENTRIES } = {}) {
   let names;
   try {
-    names = fs.readdirSync(resolvePath(dir));
+    names = await fs.promises.readdir(resolvePath(dir));
   } catch {
     return [];
   }
@@ -223,7 +242,7 @@ export function childSizes(dir, { deadline = Infinity, maxEntries = MAX_SCAN_ENT
     const target = path.join(resolvePath(dir), name);
     let stat;
     try {
-      stat = fs.lstatSync(target);
+      stat = await fs.promises.lstat(target);
     } catch {
       continue;
     }
@@ -233,7 +252,7 @@ export function childSizes(dir, { deadline = Infinity, maxEntries = MAX_SCAN_ENT
       continue;
     }
     if (!stat.isDirectory()) continue;
-    const measured = measure(target, { deadline, maxEntries });
+    const measured = await measure(target, { deadline, maxEntries });
     items.push({ name, path: target, bytes: measured.bytes, kind: 'dir', partial: measured.partial });
   }
   return items.sort((a, b) => b.bytes - a.bytes);

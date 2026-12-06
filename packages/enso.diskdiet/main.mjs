@@ -14,16 +14,19 @@ import { findDeletes } from './lib/delete.mjs';
 import {
   DEFAULT_DRAFT_DIR,
   draftDir,
+  ensoDataRoot,
   ensureDir,
   exists,
+  homeDir,
   humanSize,
   isInside,
   measure,
+  realLocation,
   resolvePath,
   resolveProjectRoot,
 } from './lib/paths.mjs';
 import { HEALTH_SCOPES, SWEEP_KINDS, scanDeps, scanHealth, scanSweep } from './lib/scan.mjs';
-import { toTrash } from './lib/trash.mjs';
+import { fallbackTrashRoot, toTrash } from './lib/trash.mjs';
 
 const TOOL_PREFIX = 'plugin_enso-diskdiet__';
 const TOOLS = ['draft_dir', 'sweep', 'trash', 'health', 'deps'];
@@ -32,7 +35,6 @@ const CONFIG_TTL_MS = 10_000;
 const CONFIG_PRIME_MS = 1_500;
 const DAY_MS = 86_400_000;
 const NOTIFY_GAP_MS = 7 * DAY_MS;
-const TRASH_TIMEOUT_MS = 120_000;
 const MAX_TRASH_BATCH = 200;
 
 let ensoRef = null;
@@ -141,13 +143,15 @@ function projectDraft(projectRoot) {
   return draftDir(projectRoot, draftName());
 }
 
-/** 允许直接删除的根：项目 Temp（草稿夹所在）+ 用户加的额外根 */
+/** 允许直接删除的根：项目 Temp（草稿夹所在）+ 用户加的额外根。经符号链接指到项目外的 Temp / 草稿夹不算 */
 function directDeleteRoots(projectRoot) {
   const roots = [];
   if (flag('deleteAllowTemp', true) && projectRoot) {
-    roots.push(path.join(resolvePath(projectRoot), 'Temp'));
+    const realProject = realLocation(projectRoot);
     const draft = projectDraft(projectRoot);
-    if (draft.ok) roots.push(draft.dir);
+    for (const candidate of [path.join(resolvePath(projectRoot), 'Temp'), draft.ok ? draft.dir : null]) {
+      if (candidate && isInside(realLocation(candidate), realProject)) roots.push(candidate);
+    }
   }
   for (const item of list('deleteAllowRoots')) roots.push(resolvePath(item));
   return roots;
@@ -167,7 +171,9 @@ async function toolDraftDir(args, ctx) {
   }
   const create = args?.create !== false;
   if (create) ensureDir(draft.dir);
-  const existing = exists(draft.dir) ? measure(draft.dir, { deadline: Date.now() + 2_000 }) : { bytes: 0, files: 0 };
+  const existing = exists(draft.dir)
+    ? await measure(draft.dir, { deadline: Date.now() + 2_000 })
+    : { bytes: 0, files: 0 };
   return {
     content: [
       'ok=true',
@@ -200,7 +206,7 @@ function sweepReport(result, applied) {
   lines.push(
     applied
       ? '都进了回收站，误删可还原。'
-      : '确认成果没问题后，用 apply=true 再调一次；散落的日志先让用户过目。'
+      : '把清单给用户过目；用户点头后用 apply=true，并在 paths 里写上要清的路径（只清点名且仍在清单里的项）。'
   );
   return lines.join('\n');
 }
@@ -216,7 +222,7 @@ async function toolSweep(args, ctx) {
   const include = Array.isArray(args?.include)
     ? args.include.filter((item) => SWEEP_KINDS.includes(item))
     : SWEEP_KINDS;
-  const result = scanSweep(resolved.projectRoot, { include, draftName: draftName() });
+  const result = await scanSweep(resolved.projectRoot, { include, draftName: draftName() });
   const apply = args?.apply === true;
   if (!apply) {
     return {
@@ -224,20 +230,35 @@ async function toolSweep(args, ctx) {
       details: { ok: true, applied: false, ...result },
     };
   }
-  const targets = result.items
-    .filter((item) => item.safe || args?.includeUnsafe === true)
-    .map((item) => item.path);
-  const skipped = result.items.filter((item) => !item.safe && args?.includeUnsafe !== true);
+  const named = (Array.isArray(args?.paths) ? args.paths : [])
+    .map((item) => String(item ?? '').trim())
+    .filter(Boolean)
+    .map((item) => resolvePath(item, resolved.projectRoot));
+  if (named.length === 0) {
+    return {
+      content: `ok=false\nerror: apply=true 需要 paths：从清单里点名要清的路径，什么都没动。\n\n${sweepReport(result, false)}`,
+      details: { ok: false, applied: false, error: 'paths is required', ...result },
+    };
+  }
+  const listed = new Map(result.items.map((item) => [item.path, item]));
+  const chosen = [...new Set(named)].map((item) => listed.get(item)).filter(Boolean);
+  const notListed = [...new Set(named)].filter((item) => !listed.has(item));
+  const picked = chosen.filter((item) => item.safe || args?.includeUnsafe === true);
+  const skipped = chosen.filter((item) => !item.safe && args?.includeUnsafe !== true);
+  const targets = picked.map((item) => item.path);
   const trashed = targets.length
     ? await toTrash(targets.slice(0, MAX_TRASH_BATCH), { trashRoot: trashRootOverride() })
     : [];
   const failed = trashed.filter((item) => !item.ok);
-  const lines = [sweepReport(result, true)];
+  const lines = [
+    sweepReport({ ...result, items: picked, totalBytes: picked.reduce((sum, item) => sum + item.bytes, 0) }, true),
+  ];
   if (skipped.length) lines.push(`跳过 ${skipped.length} 项需要确认的文件（includeUnsafe=true 才清）。`);
+  if (notListed.length) lines.push(`没动 ${notListed.length} 项不在当前清单里的路径：${notListed.join('、')}`);
   if (failed.length) lines.push(`失败 ${failed.length} 项：${failed.map((item) => item.path).join('、')}`);
   return {
     content: lines.join('\n'),
-    details: { ok: failed.length === 0, applied: true, trashed, skipped: skipped.length, ...result },
+    details: { ok: failed.length === 0, applied: true, trashed, skipped: skipped.length, notListed, ...result },
   };
 }
 
@@ -246,12 +267,52 @@ function trashRootOverride() {
   return raw ? resolvePath(raw) : undefined;
 }
 
-function refuseTrash(target) {
+/** 文件系统里的身份（dev + inode）：大小写、Unicode 写法、8.3 短名、.. 都绕不过去 */
+function entryKey(target, { follow }) {
+  try {
+    const stat = follow ? fs.statSync(target) : fs.lstatSync(target);
+    return stat.ino ? `${stat.dev}:${stat.ino}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 不许整个移走的目录：家目录、项目根、EnsoCode 数据目录、回收站本身，以及它们的每一级上级 */
+function guardedKeys(projectRoot) {
+  const keys = new Set();
+  const anchors = [
+    homeDir(),
+    path.join(homeDir(), '.Trash'),
+    ensoDataRoot(),
+    fallbackTrashRoot(trashRootOverride()),
+    projectRoot,
+  ];
+  for (const anchor of anchors) {
+    if (!anchor) continue;
+    let current = resolvePath(anchor);
+    for (;;) {
+      const key = entryKey(current, { follow: true });
+      if (key) keys.add(key);
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  }
+  return keys;
+}
+
+function refuseTrash(target, guarded) {
   const resolved = resolvePath(target);
   if (!resolved) return 'empty path';
-  if (resolved === path.parse(resolved).root) return 'refuse to trash a filesystem root';
+  const { root } = path.parse(resolved);
+  if (resolved === root) return 'refuse to trash a filesystem root';
   const normalized = resolved.replace(/[\\/]+$/, '');
   if (/^[A-Za-z]:$/.test(normalized)) return 'refuse to trash a drive root';
+  if (path.dirname(resolved) === root) return 'refuse to trash a top-level system directory';
+  const key = entryKey(resolved, { follow: false });
+  if (key && guarded.has(key)) {
+    return 'refuse to trash the home / project / app data / trash directory or one of their parents';
+  }
   const home = resolvePath(process.env.USERPROFILE || process.env.HOME || '');
   if (home && normalized.toLowerCase() === home.toLowerCase()) return 'refuse to trash the home directory';
   return null;
@@ -271,11 +332,12 @@ async function toolTrash(args, ctx) {
   }
   const resolved = resolveRoot(ctx, args?.root);
   const projectRoot = resolved.ok ? resolved.projectRoot : null;
+  const guarded = guardedKeys(projectRoot);
   const refused = [];
   const accepted = [];
   for (const item of paths) {
     const target = projectRoot && !path.isAbsolute(item) ? resolvePath(item, projectRoot) : resolvePath(item);
-    const reason = refuseTrash(target);
+    const reason = refuseTrash(target, guarded);
     if (reason) {
       refused.push({ path: target, error: reason });
       continue;
@@ -331,7 +393,7 @@ async function toolHealth(args, ctx) {
       details: { ok: false, error: 'project root unavailable' },
     };
   }
-  const result = scanHealth({
+  const result = await scanHealth({
     projectRoot,
     scope,
     top: args?.top,
@@ -345,7 +407,7 @@ async function toolHealth(args, ctx) {
 async function toolDeps(args, ctx) {
   const resolved = resolveRoot(ctx, args?.root);
   const projectRoot = resolved.ok ? resolved.projectRoot : null;
-  const result = scanDeps({ projectRoot, budgetMs: 6_000 });
+  const result = await scanDeps({ projectRoot, budgetMs: 6_000 });
   const lines = [
     'ok=true',
     `项目依赖目录合计: ${humanSize(result.totalDuplicateBytes)}（${result.duplicates.length} 处）`,
@@ -382,7 +444,7 @@ function rulesText(ctx) {
   return [
     '[C盘瘦身] 硬盘五规矩（插件 enso.diskdiet 每轮注入，优先于默认习惯）',
     `1. 工具包只装一份：能公用的依赖 / 缓存只留一份，放固定位置，所有项目调用同一份，不要每个项目重装一遍。查重先用 ${TOOL_PREFIX}deps。当前项目根 ${root}。`,
-    `2. 干完活必须验收收尾：确认成果没问题后，把本轮的过程文件清掉。用 ${TOOL_PREFIX}sweep（默认只列清单，apply=true 才动手）。`,
+    `2. 干完活必须验收收尾：确认成果没问题后，把本轮的过程文件清掉。用 ${TOOL_PREFIX}sweep 先列清单给用户看，用户点头后 apply=true 并在 paths 里点名要清的路径。`,
     `3. 开工前先建草稿文件夹：过程文件（临时脚本、测试截图、转储、半成品、日志）只写 ${draftPath}，不要和正式文件混在一起。用 ${TOOL_PREFIX}draft_dir 拿路径并建目录。`,
     `4. 每 ${days} 天给隐藏文件夹体检一次：用 ${TOOL_PREFIX}health 列清单交用户人工确认，不要自己删应用数据。`,
     `5. 删除一律先进回收站：不要用 rm / del / Remove-Item / git clean 直接删，改用 ${TOOL_PREFIX}trash。只有草稿夹里的过程文件可以直接清空。`,
@@ -401,7 +463,7 @@ function shellCommand(input) {
 }
 
 function classifyDelete(projectRoot, deletion) {
-  const allowed = directDeleteRoots(projectRoot);
+  const allowed = directDeleteRoots(projectRoot).map((root) => realLocation(root));
   const base = projectRoot ?? process.cwd();
   const targets = deletion.targets.length ? deletion.targets : ['.'];
   const unresolved = [];
@@ -412,7 +474,8 @@ function classifyDelete(projectRoot, deletion) {
       continue;
     }
     const resolved = path.isAbsolute(target) ? resolvePath(target) : resolvePath(target, base);
-    if (allowed.some((root) => isInside(resolved, root))) continue;
+    const real = realLocation(resolved, { follow: false });
+    if (allowed.some((root) => isInside(real, root))) continue;
     outside.push(resolved);
   }
   if (unresolved.length === 0 && outside.length === 0) return null;
@@ -482,103 +545,10 @@ export async function activate(enso) {
   }
 
   try {
-    const registered = [];
-    registered.push(
-      await enso.tools.register('draft_dir', toolDraftDir, {
-        description:
-          '取（并按需创建）当前项目的草稿夹，所有过程文件都往这里丢。开工前先调它，收尾时整目录清空。',
-        parameters: {
-          type: 'object',
-          properties: {
-            root: { type: 'string', description: '可选的项目根覆盖；只在用户明确选择时使用。' },
-            create: { type: 'boolean', description: '缺省 true：目录不存在就建。' },
-          },
-          additionalProperties: false,
-        },
-        timeoutMs: 20_000,
-      })
-    );
-    registered.push(
-      await enso.tools.register('sweep', toolSweep, {
-        description:
-          '收尾清理：列出本项目的过程文件（草稿夹、白名单缓存目录、散落的日志/临时文件）。默认只列清单，apply=true 才把它们移入回收站。',
-        parameters: {
-          type: 'object',
-          properties: {
-            root: { type: 'string', description: '可选的项目根覆盖；只在用户明确选择时使用。' },
-            apply: { type: 'boolean', description: '缺省 false：只列清单。true 时把可清项移入回收站。' },
-            include: {
-              type: 'array',
-              items: { type: 'string', enum: SWEEP_KINDS },
-              description: '要扫的范围，缺省全扫：draft（草稿夹）、caches（缓存目录）、logs（散落日志）。',
-            },
-            includeUnsafe: {
-              type: 'boolean',
-              description: '缺省 false：散落日志这类需要确认的项不清。用户点头后置 true。',
-            },
-          },
-          additionalProperties: false,
-        },
-        timeoutMs: 120_000,
-      })
-    );
-    registered.push(
-      await enso.tools.register('trash', toolTrash, {
-        description:
-          '把文件或目录移入系统回收站（Windows 回收站 / macOS 废纸篓 / Linux XDG trash，失败时进插件兜底目录），不会永久删除。代替 rm、del、Remove-Item、git clean。',
-        parameters: {
-          type: 'object',
-          properties: {
-            paths: {
-              type: 'array',
-              items: { type: 'string' },
-              description: `要移入回收站的路径（绝对路径，或相对项目根），一次最多 ${MAX_TRASH_BATCH} 项。`,
-            },
-            path: { type: 'string', description: '单项简写，等价于 paths: [path]。' },
-            root: { type: 'string', description: '可选的项目根覆盖，用于解析相对路径。' },
-            dryRun: { type: 'boolean', description: '缺省 false。true 只报告会动哪些东西。' },
-          },
-          additionalProperties: false,
-        },
-        timeoutMs: TRASH_TIMEOUT_MS,
-      })
-    );
-    registered.push(
-      await enso.tools.register('health', toolHealth, {
-        description:
-          '隐藏目录体检：列出占用大的目录（项目内 / home 缓存 / EnsoCode 数据），按体积排序。只读，不删任何东西；清单交用户人工确认。',
-        parameters: {
-          type: 'object',
-          properties: {
-            root: { type: 'string', description: '可选的项目根覆盖。' },
-            scope: {
-              type: 'string',
-              enum: HEALTH_SCOPES,
-              description: '缺省 all：项目内 + home 缓存 + EnsoCode 数据。',
-            },
-            top: { type: 'number', description: '列出多少项，缺省 15，最多 50。' },
-            minSizeMB: { type: 'number', description: '只报告大于等于这个体积的目录（MB），缺省 100。' },
-          },
-          additionalProperties: false,
-        },
-        timeoutMs: 120_000,
-      })
-    );
-    registered.push(
-      await enso.tools.register('deps', toolDeps, {
-        description:
-          '工具包只装一份的体检：列出共享缓存（npm/pnpm/pip/uv/HF/cargo/go/gradle）现在在哪、多大，以及项目内重复的 node_modules 与虚拟环境，并给出共用方案。只读。',
-        parameters: {
-          type: 'object',
-          properties: {
-            root: { type: 'string', description: '可选的项目根覆盖。' },
-          },
-          additionalProperties: false,
-        },
-        timeoutMs: 120_000,
-      })
-    );
-    toolDisposables = registered;
+    const handlers = { draft_dir: toolDraftDir, sweep: toolSweep, trash: toolTrash, health: toolHealth, deps: toolDeps };
+    for (const [name, handler] of Object.entries(handlers)) {
+      toolDisposables.push(await enso.tools.register(name, handler));
+    }
   } catch (error) {
     for (const dispose of toolDisposables.reverse()) {
       try {

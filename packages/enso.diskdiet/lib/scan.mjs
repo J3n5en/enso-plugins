@@ -16,6 +16,7 @@ import {
   isDirectory,
   isInside,
   measure,
+  realLocation,
   resolvePath,
 } from './paths.mjs';
 import { trashUsage } from './trash.mjs';
@@ -58,14 +59,14 @@ function withinDeadline(deadline) {
   return Date.now() < deadline;
 }
 
-function walkDirs(root, { depth = MAX_SWEEP_DEPTH, deadline, visit } = {}) {
+async function walkDirs(root, { depth = MAX_SWEEP_DEPTH, deadline, visit } = {}) {
   const skip = new Set(['.git', 'node_modules', '.hg', '.svn']);
   const stack = [{ dir: resolvePath(root), level: 0 }];
   while (stack.length && withinDeadline(deadline ?? Infinity)) {
     const { dir, level } = stack.pop();
     let names;
     try {
-      names = fs.readdirSync(dir, { withFileTypes: true });
+      names = await fs.promises.readdir(dir, { withFileTypes: true });
     } catch {
       continue;
     }
@@ -73,11 +74,11 @@ function walkDirs(root, { depth = MAX_SWEEP_DEPTH, deadline, visit } = {}) {
       const target = path.join(dir, entry.name);
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
-        visit?.({ path: target, name: entry.name, level, kind: 'dir' });
+        await visit?.({ path: target, name: entry.name, level, kind: 'dir' });
         if (level + 1 < depth && !skip.has(entry.name)) stack.push({ dir: target, level: level + 1 });
         continue;
       }
-      if (entry.isFile()) visit?.({ path: target, name: entry.name, level, kind: 'file' });
+      if (entry.isFile()) await visit?.({ path: target, name: entry.name, level, kind: 'file' });
     }
   }
 }
@@ -85,16 +86,19 @@ function walkDirs(root, { depth = MAX_SWEEP_DEPTH, deadline, visit } = {}) {
 /**
  * 收尾清理候选：草稿夹内容 + 白名单缓存目录 + 散落的日志/临时文件。
  * 返回 `{ items, totalBytes }`；`safe: false` 的项需要用户确认后再动。
+ * 真实位置不在项目里的候选（经符号链接指到项目外）一律不列。
  */
-export function scanSweep(projectRoot, options = {}) {
+export async function scanSweep(projectRoot, options = {}) {
   const include = new Set(options.include ?? ['draft', 'caches', 'logs']);
   const deadline = deadlineFrom(options.budgetMs ?? 4_000);
   const root = resolvePath(projectRoot);
+  const realRoot = realLocation(root);
+  const inProject = (target) => isInside(realLocation(target, { follow: false }), realRoot);
   const draft = draftDir(root, options.draftName);
   const items = [];
 
-  if (include.has('draft') && draft.ok && exists(draft.dir)) {
-    const measured = measure(draft.dir, { deadline });
+  if (include.has('draft') && draft.ok && exists(draft.dir) && inProject(draft.dir)) {
+    const measured = await measure(draft.dir, { deadline });
     items.push({
       path: draft.dir,
       label: '草稿夹（整个目录可清空）',
@@ -108,8 +112,8 @@ export function scanSweep(projectRoot, options = {}) {
   if (include.has('caches')) {
     for (const rel of PROJECT_CACHE_DIRS) {
       const target = path.join(root, ...rel.split('/'));
-      if (!exists(target)) continue;
-      const measured = measure(target, { deadline });
+      if (!exists(target) || !inProject(target)) continue;
+      const measured = await measure(target, { deadline });
       if (measured.bytes <= 0) continue;
       items.push({
         path: target,
@@ -120,15 +124,15 @@ export function scanSweep(projectRoot, options = {}) {
         files: measured.files,
       });
     }
-    walkDirs(root, {
+    await walkDirs(root, {
       depth: MAX_SWEEP_DEPTH,
       deadline,
-      visit: ({ path: target, name, kind }) => {
+      visit: async ({ path: target, name, kind }) => {
         if (items.length >= MAX_SWEEP_ITEMS) return;
         if (kind !== 'dir') return;
         if (!['__pycache__', '.cache', '.sass-cache'].includes(name)) return;
         if (items.some((item) => isInside(target, item.path))) return;
-        const measured = measure(target, { deadline });
+        const measured = await measure(target, { deadline });
         if (measured.bytes <= 0) return;
         items.push({
           path: target,
@@ -143,16 +147,16 @@ export function scanSweep(projectRoot, options = {}) {
   }
 
   if (include.has('logs')) {
-    walkDirs(root, {
+    await walkDirs(root, {
       depth: MAX_SWEEP_DEPTH,
       deadline,
-      visit: ({ path: target, name, kind }) => {
+      visit: async ({ path: target, name, kind }) => {
         if (items.length >= MAX_SWEEP_ITEMS) return;
         if (kind !== 'file' || !PROJECT_JUNK_FILE.test(name)) return;
         if (items.some((item) => isInside(target, item.path))) return;
         let stat;
         try {
-          stat = fs.statSync(target);
+          stat = await fs.promises.stat(target);
         } catch {
           return;
         }
@@ -235,17 +239,17 @@ function ensoTargets() {
  * 体检：列出占用大的隐藏目录，交人工确认。永不删除。
  * `scope`: project | home | enso | all
  */
-export function scanHealth(options = {}) {
+export async function scanHealth(options = {}) {
   const deadline = deadlineFrom(options.budgetMs ?? 6_000);
   const minBytes = Math.max(0, Number(options.minSizeMB ?? 100)) * 1024 * 1024;
   const top = Math.max(1, Math.min(50, Number(options.top ?? 15)));
   const scope = options.scope ?? 'all';
   const entries = [];
 
-  const push = (target, label, note) => {
+  const push = async (target, label, note) => {
     if (!withinDeadline(deadline)) return;
     if (!isDirectory(target)) return;
-    const measured = measure(target, { deadline });
+    const measured = await measure(target, { deadline });
     if (measured.bytes < minBytes) return;
     entries.push({
       path: target,
@@ -260,7 +264,7 @@ export function scanHealth(options = {}) {
 
   if ((scope === 'project' || scope === 'all') && options.projectRoot) {
     const root = resolvePath(options.projectRoot);
-    for (const item of childSizes(root, { deadline }).slice(0, 20)) {
+    for (const item of (await childSizes(root, { deadline })).slice(0, 20)) {
       if (item.bytes < minBytes) continue;
       entries.push({
         path: item.path,
@@ -277,17 +281,17 @@ export function scanHealth(options = {}) {
 
   if (scope === 'home' || scope === 'all') {
     for (const item of homeTargets()) {
-      push(item.path, item.label, '隐藏缓存：先确认没有正在跑的任务再清');
+      await push(item.path, item.label, '隐藏缓存：先确认没有正在跑的任务再清');
     }
   }
 
   if (scope === 'enso' || scope === 'all') {
     for (const item of ensoTargets()) {
-      push(item.path, item.label, '应用自己的数据：删之前确认没有要保留的会话');
+      await push(item.path, item.label, '应用自己的数据：删之前确认没有要保留的会话');
     }
   }
 
-  const trash = trashUsage();
+  const trash = await trashUsage();
   entries.sort((a, b) => b.bytes - a.bytes);
   const picked = entries.slice(0, top);
   return {
@@ -319,30 +323,33 @@ function sharedLocations() {
 /**
  * 工具包只装一份：找出重复安装的依赖目录，并给出共享方案。
  */
-export function scanDeps(options = {}) {
+export async function scanDeps(options = {}) {
   const deadline = deadlineFrom(options.budgetMs ?? 5_000);
   const root = options.projectRoot ? resolvePath(options.projectRoot) : null;
-  const locations = sharedLocations().map((item) => {
+  const locations = [];
+  for (const item of sharedLocations()) {
     const target = resolvePath(item.path);
-    const measured = isDirectory(target) ? measure(target, { deadline, maxEntries: 20_000 }) : { bytes: 0, files: 0 };
-    return {
+    const measured = isDirectory(target)
+      ? await measure(target, { deadline, maxEntries: 20_000 })
+      : { bytes: 0, files: 0 };
+    locations.push({
       key: item.key,
       path: target,
       bytes: measured.bytes,
       text: humanSize(measured.bytes),
       exists: measured.bytes > 0,
-    };
-  });
+    });
+  }
 
   const duplicates = [];
   if (root) {
-    walkDirs(root, {
+    await walkDirs(root, {
       depth: 4,
       deadline,
-      visit: ({ path: target, name, kind }) => {
+      visit: async ({ path: target, name, kind }) => {
         if (kind !== 'dir') return;
         if (!['node_modules', '.venv', 'venv', 'env', '.conda'].includes(name)) return;
-        const measured = measure(target, { deadline, maxEntries: 20_000 });
+        const measured = await measure(target, { deadline, maxEntries: 20_000 });
         if (measured.bytes <= 0) return;
         duplicates.push({
           path: target,
