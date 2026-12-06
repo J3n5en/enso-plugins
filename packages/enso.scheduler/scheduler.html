@@ -5,6 +5,8 @@
     <link rel="stylesheet" href="enso-ui.css" />
     <style>
       body { padding: 12px; }
+      /* 编辑器按动作和频率切换字段显隐；这些块自己声明了 display，不加这条 hidden 不生效 */
+      [hidden] { display: none !important; }
       header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
       header h1 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
       header .sub { font-size: 11.5px; }
@@ -30,6 +32,12 @@
       .inline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--muted-foreground); }
       .inline input[type='number'] { width: 64px; }
       .inline input[type='time'] { width: 104px; }
+      .inline input[type='datetime-local'] { width: 196px; }
+      textarea.ui-input.ui-mono { font-size: 12px; min-height: 60px; }
+      .danger { display: grid; gap: 3px; padding: 8px 10px; border-radius: var(--radius-md); font-size: 11.5px; line-height: 1.55; color: var(--foreground); background: color-mix(in oklch, var(--warning) 11%, transparent); border: 1px solid color-mix(in oklch, var(--warning) 32%, transparent); }
+      .danger b { font-weight: 600; color: var(--warning); }
+      .danger .risk { color: var(--destructive); font-weight: 500; }
+      .script-fields { display: grid; gap: 12px; }
       .days { display: flex; gap: 3px; }
       .days button {
         width: 26px; height: 26px; padding: 0;
@@ -74,6 +82,18 @@
       .dot.ok { background: var(--success); }
       .dot.error { background: var(--destructive); }
       .dot.missed { background: var(--warning); }
+      .dots-btn { display: flex; align-items: center; padding: 4px 2px; border: 0; background: transparent; cursor: pointer; border-radius: var(--radius-sm); }
+      .dots-btn:hover { background: var(--hover); }
+      .history { margin-top: 8px; display: grid; gap: 4px; }
+      .history .title { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted-foreground); }
+      .run { display: grid; gap: 3px; padding: 6px 8px; border-radius: var(--radius-sm); background: var(--muted); font-size: 11px; }
+      .run .head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+      .run .st { font-weight: 600; }
+      .run .st.ok { color: var(--success); }
+      .run .st.error { color: var(--destructive); }
+      .run .st.missed { color: var(--warning); }
+      .run .why { color: var(--destructive); white-space: pre-wrap; word-break: break-word; }
+      .run pre { margin: 0; max-height: 160px; overflow: auto; white-space: pre-wrap; word-break: break-all; font: 11px/1.45 var(--font-mono); color: var(--foreground); }
       .err { margin-top: 6px; padding: 5px 8px; border-radius: var(--radius-sm); font-size: 11px; color: var(--destructive); background: color-mix(in oklch, var(--destructive) 8%, transparent); }
       .ui-empty { border: 1px dashed var(--border); border-radius: var(--radius-lg); }
 
@@ -100,7 +120,7 @@
     <section id="hero"></section>
     <section id="editorSlot"></section>
     <ul id="list"></ul>
-    <div class="foot">仅在应用运行时生效；新建任务默认 7 天后自动停用，可随时调整。<br />到点发回本会话需要 EnsoCode 支持同会话回投；旧版本请到 设置 → 插件 → Scheduler 打开“允许向任意运行中的会话发送消息”。</div>
+    <div class="foot">仅在应用运行时生效；新建周期任务默认 7 天后自动停用，一次性任务跑完即停。<br />到点发回本会话需要 EnsoCode 支持同会话回投；旧版本请到 设置 → 插件 → Scheduler 打开“允许向任意运行中的会话发送消息”。</div>
     <script src="enso-ui.js"></script>
     <script>
       const $ = (sel) => document.querySelector(sel);
@@ -120,6 +140,7 @@
         edit: '<path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />',
         trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" />',
         clock: '<circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />',
+        history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3 2" />',
       };
       const icon = (name) => {
         const t = document.createElement('template');
@@ -129,10 +150,13 @@
       const pad = (n) => String(n).padStart(2, '0');
       const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
 
-      let state = { tasks: [], now: Date.now(), sessionId: null };
+      let state = { tasks: [], now: Date.now(), sessionId: null, allowScripts: false };
       let editing = null;
       let confirmDelete = null;
       let removing = null;
+      /** 展开运行历史的任务 id；完整历史（含脚本输出）按需取，按 上次运行时间|条数 缓存 */
+      let openHistory = null;
+      const historyCache = new Map();
       let toastTimer = null;
       let toastEl = null;
 
@@ -188,12 +212,21 @@
       }
 
       const progressOf = (t, now) => {
+        if (t.runAt && t.createdAt && t.runAt > t.createdAt) return Math.min(1, Math.max(0, 1 - (t.runAt - now) / (t.runAt - t.createdAt)));
         if (!t.nextRunAt || !t.followingAt) return 0;
         const period = t.followingAt - t.nextRunAt;
         return Math.min(1, Math.max(0, 1 - (t.nextRunAt - now) / period));
       };
 
       // ---- 频率 <-> cron ----
+      const toLocalInput = (ts) => {
+        const d = new Date(ts);
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      };
+      // datetime-local 的值不带时区，new Date 按本地时间理解
+      const runAtOf = (f) => new Date(f.at).getTime();
+      const defaultAt = () => toLocalInput(Math.ceil((Date.now() + 30 * 60000) / 3600000) * 3600000);
+
       function toCron(f) {
         const [hh, mm] = (f.time || '09:00').split(':').map(Number);
         switch (f.mode) {
@@ -206,7 +239,7 @@
         }
       }
       function fromCron(expr) {
-        const base = { mode: 'daily', every: 30, minute: 0, time: '09:00', days: new Set([1]), cron: expr || '0 9 * * *' };
+        const base = { mode: 'daily', every: 30, minute: 0, time: '09:00', days: new Set([1]), cron: expr || '0 9 * * *', at: defaultAt() };
         if (!expr) return base;
         const [mi, ho, dom, mo, dow] = expr.split(' ');
         const time = /^\d+$/.test(mi) && /^\d+$/.test(ho) ? `${pad(+ho)}:${pad(+mi)}` : base.time;
@@ -232,21 +265,40 @@
         return `${hours} 小时后过期`;
       }
 
+      // 只做提示，不拦截：用户勾选确认后照样能存
+      const RISKS = [
+        [/\brm\s+-[a-z]*(r[a-z]*f|f[a-z]*r)/i, 'rm -rf 递归强删'],
+        [/\bsudo\b/, 'sudo 提权（没有终端输密码，会一直卡到超时）'],
+        [/\bmkfs\b|\bdd\s[^|;]*\bof=/, '直接写磁盘'],
+        [/\b(shutdown|reboot|halt)\b/, '关机或重启'],
+        [/\b(curl|wget)\b[^;&]*\|\s*(ba|z)?sh\b/, '下载后直接执行'],
+        [/\bgit\s+push\b[^;&|]*(\s-f\b|--force)/, '强制推送'],
+        [/\bchmod\s+-R\s+777\b/, '递归放开全部权限'],
+        [/:\(\)\s*\{/, 'fork 炸弹'],
+      ];
+      const risksOf = (cmd) => RISKS.filter(([re]) => re.test(cmd)).map(([, label]) => label);
+
       // ---- 编辑器 ----
       function openEditor(task, trigger) {
         confirmDelete = null;
+        const freq = fromCron(task?.schedule);
+        if (task?.runAt) Object.assign(freq, { mode: 'once', at: toLocalInput(task.runAt) });
         editing = {
           id: task?.id ?? null,
           name: task?.name ?? '',
           prompt: task?.prompt ?? '',
           action: task?.action ?? 'prompt',
           notify: task?.notify ?? false,
+          command: task?.command ?? '',
+          cwd: task?.cwd ?? '',
+          timeoutSec: task?.timeoutSec ?? 60,
+          confirmScript: false,
           // 已有任务默认不动到期时间，只在用户改了下拉框时才提交
           expiresInDays: task ? 'keep' : 7,
           keepLabel: task ? `保持不变（${expireLabel(task.expiresAt) ?? '永不过期'}）` : '',
           maxRuns: task?.maxRuns ?? '',
           fireImmediately: false,
-          freq: fromCron(task?.schedule),
+          freq,
         };
         renderEditor(trigger);
         $('#editorSlot input')?.focus();
@@ -272,14 +324,17 @@
         previewTimer = setTimeout(async () => {
           const box = $('#preview');
           if (!box || !editing) return;
-          const res = await window.enso.call('preview', { schedule: toCron(editing.freq) }).catch(() => null);
+          const once = editing.freq.mode === 'once';
+          const res = await window.enso
+            .call('preview', once ? { runAt: runAtOf(editing.freq) } : { schedule: toCron(editing.freq) })
+            .catch(() => null);
           if (!res?.valid) {
             box.className = 'preview bad';
-            box.textContent = '执行时间无效';
+            box.textContent = res?.error || '执行时间无效';
             return;
           }
           box.className = 'preview ui-muted';
-          box.replaceChildren(h('b', {}, res.description), ` · 接下来：${res.runs.map(when).join('、')}`);
+          box.replaceChildren(h('b', {}, res.description), once ? ` · ${when(res.runs[0])} 运行，跑完自动停用` : ` · 接下来：${res.runs.map(when).join('、')}`);
         }, 150);
       }
 
@@ -303,6 +358,9 @@
 
         const timeInput = () => bind(h('input', { class: 'ui-input', type: 'time', value: f.time }), (el) => (f.time = el.value));
         const freqBody = () => ({
+          once: () => h('div', { class: 'inline' }, '在',
+            bind(h('input', { class: 'ui-input ui-mono', type: 'datetime-local', value: f.at }), (el) => (f.at = el.value)),
+            '运行一次'),
           interval: () => h('div', { class: 'inline' }, '每', bind(h('input', { class: 'ui-input ui-mono', type: 'number', min: 1, max: 59, value: f.every }), (el) => (f.every = Math.min(59, Math.max(1, +el.value || 1)))), '分钟'),
           hourly: () => h('div', { class: 'inline' }, '每小时第', bind(h('input', { class: 'ui-input ui-mono', type: 'number', min: 0, max: 59, value: f.minute }), (el) => (f.minute = Math.min(59, Math.max(0, +el.value || 0)))), '分'),
           daily: () => h('div', { class: 'inline' }, '每天', timeInput()),
@@ -323,8 +381,10 @@
         const freqSlot = h('div', {}, freqBody());
         const promptLabel = h('span', { class: 'ui-label' });
         const textarea = bind(h('textarea', { class: 'ui-input' }), (el) => (e.prompt = el.value));
+        const promptField = h('label', { class: 'field' }, promptLabel, textarea);
+        const notifyText = h('span');
         const notifyCheck = h('label', { class: 'check' },
-          h('input', { type: 'checkbox', class: 'ui-switch', checked: e.notify, onchange: (ev) => (e.notify = ev.target.checked) }), '触发时同时弹出系统通知');
+          h('input', { type: 'checkbox', class: 'ui-switch', checked: e.notify, onchange: (ev) => (e.notify = ev.target.checked) }), notifyText);
         const fireNowCheck = !e.id
           ? h('label', { class: 'check' },
               h('input', { type: 'checkbox', class: 'ui-switch', checked: e.fireImmediately, onchange: (ev) => (e.fireImmediately = ev.target.checked) }), '创建后立即执行首轮')
@@ -345,17 +405,59 @@
           value: e.maxRuns === '' ? '' : e.maxRuns,
           oninput: (ev) => (e.maxRuns = ev.target.value === '' ? '' : Math.max(1, Math.floor(Number(ev.target.value) || 1))),
         });
+        const limitsRow = h('div', { class: 'row-grid' },
+          h('label', { class: 'field' }, h('span', { class: 'ui-label' }, '自动过期'), expireSelect),
+          h('label', { class: 'field' }, h('span', { class: 'ui-label' }, '最多运行次数'), maxRunsInput));
+
+        // ---- 脚本模式：命令、目录、超时，加醒目的风险提示和逐次确认 ----
+        const riskLine = h('span', { class: 'risk' });
+        const syncRisk = () => {
+          const risks = risksOf(e.command);
+          riskLine.textContent = risks.length ? `检测到高风险写法：${risks.join('、')}。请再三确认。` : '';
+          riskLine.hidden = !risks.length;
+        };
+        const commandArea = h('textarea', { class: 'ui-input ui-mono', spellcheck: 'false', placeholder: '例如：cd ~/project && git fetch --prune && git status -sb',
+          oninput: (ev) => { e.command = ev.target.value; syncRisk(); } });
+        const saveBtn = h('button', { type: 'button', class: 'ui-btn ui-btn--primary', onclick: submit }, e.id ? '保存' : '创建');
+        const scriptFields = h('div', { class: 'script-fields' },
+          !state.allowScripts && h('div', { class: 'danger' }, h('b', {}, '脚本模式未开启'),
+            '到 设置 → 插件 → Scheduler 打开「允许脚本任务」后才能保存和运行脚本任务。'),
+          h('label', { class: 'field' }, h('span', { class: 'ui-label' }, 'Shell 命令（macOS / Linux 用 /bin/sh -c）'), commandArea),
+          h('div', { class: 'row-grid' },
+            h('label', { class: 'field' }, h('span', { class: 'ui-label' }, '工作目录'),
+              h('input', { class: 'ui-input ui-mono', type: 'text', value: e.cwd, placeholder: '留空为用户主目录', spellcheck: 'false', oninput: (ev) => (e.cwd = ev.target.value) })),
+            h('label', { class: 'field' }, h('span', { class: 'ui-label' }, '超时（秒，最多 110）'),
+              h('input', { class: 'ui-input ui-mono', type: 'number', min: 1, max: 110, value: e.timeoutSec, oninput: (ev) => (e.timeoutSec = ev.target.value) }))),
+          h('div', { class: 'danger' },
+            h('b', {}, '命令会按时在本机以你的身份直接运行'),
+            '不经过会话审批，运行时也没人看着。只填你自己写过、可以反复运行的命令；超时会结束整个进程组，输出前 4000 字写进运行历史。',
+            riskLine),
+          h('label', { class: 'check' },
+            h('input', { type: 'checkbox', class: 'ui-switch', checked: e.confirmScript, onchange: (ev) => (e.confirmScript = ev.target.checked) }),
+            '我已确认这条命令可以无人值守按时运行'));
+        syncRisk();
+
         const syncAction = () => {
           promptLabel.textContent = e.action === 'prompt' ? '提示词' : '通知内容';
           textarea.placeholder = e.action === 'prompt' ? '到点后发送给 agent 的内容，例如：总结今天的 git 提交并列出待办' : '通知正文';
-          notifyCheck.hidden = e.action !== 'prompt';
+          promptField.hidden = e.action === 'script';
+          scriptFields.hidden = e.action !== 'script';
+          notifyCheck.hidden = e.action === 'notify';
+          notifyText.textContent = e.action === 'script' ? '运行结束后弹出系统通知' : '触发时同时弹出系统通知';
+          saveBtn.disabled = e.action === 'script' && !state.allowScripts;
+        };
+        const syncFreq = () => {
+          limitsRow.hidden = f.mode === 'once';
+          if (fireNowCheck) fireNowCheck.hidden = f.mode === 'once';
         };
         syncAction();
+        syncFreq();
 
-        const actionSeg = seg([['prompt', '发送提示词到会话'], ['notify', '仅系统通知']], e.action, (v) => { e.action = v; syncAction(); });
-        const freqSeg = seg([['interval', '每 N 分钟'], ['hourly', '每小时'], ['daily', '每天'], ['weekdays', '工作日'], ['weekly', '每周'], ['cron', '自定义']], f.mode, (v) => {
+        const actionSeg = seg([['prompt', '发送提示词'], ['notify', '仅系统通知'], ['script', '运行脚本']], e.action, (v) => { e.action = v; syncAction(); });
+        const freqSeg = seg([['once', '一次'], ['interval', '每 N 分钟'], ['hourly', '每小时'], ['daily', '每天'], ['weekdays', '工作日'], ['weekly', '每周'], ['cron', '自定义']], f.mode, (v) => {
           f.mode = v;
           freqSlot.replaceChildren(freqBody());
+          syncFreq();
           refreshPreview();
         }, true);
 
@@ -363,21 +465,21 @@
           h('label', { class: 'field' }, h('span', { class: 'ui-label' }, '名称'),
             bind(h('input', { class: 'ui-input', type: 'text', value: e.name, placeholder: '例如：每日站会总结', maxlength: 60 }), (el) => (e.name = el.value))),
           h('div', { class: 'field' }, h('span', { class: 'ui-label' }, '到点时'), actionSeg),
-          h('label', { class: 'field' }, promptLabel, textarea),
+          promptField,
+          scriptFields,
           h('div', { class: 'field' }, h('span', { class: 'ui-label' }, '执行时间'), freqSeg, freqSlot),
           h('div', { id: 'preview', class: 'preview' }, skeleton()),
-          h('div', { class: 'row-grid' },
-            h('label', { class: 'field' }, h('span', { class: 'ui-label' }, '自动过期'), expireSelect),
-            h('label', { class: 'field' }, h('span', { class: 'ui-label' }, '最多运行次数'), maxRunsInput)),
+          limitsRow,
           notifyCheck,
           fireNowCheck,
           !state.sessionId && h('div', { class: 'warn' }, '请先打开一个会话，任务会绑定到该会话'),
           h('div', { class: 'actions' },
             h('button', { type: 'button', class: 'ui-btn ui-btn--outline', onclick: () => closeEditor() }, '取消'),
-            h('button', { type: 'button', class: 'ui-btn ui-btn--primary', onclick: submit }, e.id ? '保存' : '创建')),
+            saveBtn),
         );
         slot.replaceChildren(editor);
         textarea.value = e.prompt;
+        commandArea.value = e.command;
         ensoUI.pop(editor, trigger);
         ensoUI.seg(actionSeg);
         ensoUI.seg(freqSeg);
@@ -386,12 +488,16 @@
 
       async function submit() {
         const e = editing;
+        const once = e.freq.mode === 'once';
+        const script = e.action === 'script';
         const res = await call('save', {
-          id: e.id, name: e.name, prompt: e.prompt, action: e.action,
-          notify: e.notify, schedule: toCron(e.freq),
-          ...(e.expiresInDays === 'keep' ? {} : { expiresInDays: e.expiresInDays }),
-          maxRuns: e.maxRuns === '' ? null : Number(e.maxRuns),
-          fireImmediately: !e.id && e.fireImmediately,
+          id: e.id, name: e.name, action: e.action,
+          prompt: script ? '' : e.prompt,
+          ...(script ? { command: e.command, cwd: e.cwd.trim(), timeoutSec: Number(e.timeoutSec), confirmScript: e.confirmScript } : {}),
+          notify: e.action !== 'notify' && e.notify,
+          ...(once ? { runAt: runAtOf(e.freq) } : { schedule: toCron(e.freq) }),
+          ...(once || e.expiresInDays === 'keep' ? {} : { expiresInDays: e.expiresInDays }),
+          ...(once ? {} : { maxRuns: e.maxRuns === '' ? null : Number(e.maxRuns), fireImmediately: !e.id && e.fireImmediately }),
         });
         if (!res) return;
         await closeEditor('confirm');
@@ -487,8 +593,7 @@
             fill.style.width = `${progressOf(t, now) * 100}%`;
           });
         } else {
-          big.textContent =
-            t.stopReason === 'expired' ? '已到期' : t.stopReason === 'max_runs' ? '已达次数上限' : '已暂停';
+          big.textContent = STOPPED[t.stopReason] ?? '已暂停';
         }
 
         const exp = expireLabel(t.expiresAt);
@@ -498,6 +603,7 @@
         ].filter(Boolean);
 
         const history = [...(t.history ?? [])].reverse();
+        const script = t.action === 'script';
         return h('li', { class: `task ${t.enabled ? '' : 'off'}`, 'data-fill': true, 'data-id': t.id },
           h('div', { class: 'row' },
             h('span', { class: 'name', title: t.name }, t.name),
@@ -506,19 +612,24 @@
           h('div', { class: 'countdown' }, big, at),
           t.enabled && t.nextRunAt && h('div', { class: 'progress' }, fill),
           badges.length ? h('div', { class: 'limits' }, badges) : null,
-          h('div', { class: 'prompt' }, t.prompt),
+          script ? h('div', { class: 'prompt ui-mono' }, `$ ${t.command ?? ''}`) : h('div', { class: 'prompt' }, t.prompt),
           t.lastStatus === 'error' && t.lastError && h('div', { class: 'err' }, `上次失败：${t.lastError}`),
           h('div', { class: 'meta' },
             h('div', { class: 'row' },
-              h('span', { class: 'ui-badge' }, t.action === 'notify' ? '通知' : '发送到会话'),
+              h('span', { class: 'ui-badge' }, ACTIONS[t.action] ?? ACTIONS.prompt),
               history.length
-                ? h('div', { class: 'dots', 'data-tip': '最近运行（右侧最新）' }, history.map((r) => h('span', { class: `dot ${r.status}`, title: `${when(r.at)} ${r.status === 'ok' ? '成功' : r.error || r.status}` })))
+                ? h('button', { type: 'button', class: 'dots-btn', 'aria-label': '运行历史', 'data-tip': '运行历史（右侧最新），点开看详情', onclick: () => toggleHistory(t) },
+                    h('div', { class: 'dots' }, history.slice(-10).map((r) => h('span', { class: `dot ${r.status}` }))))
                 : null,
               h('span', { class: 'ui-muted' }, t.lastRunAt ? ago(t.lastRunAt) : '未运行')),
             h('div', { class: 'row' },
+              h('button', { type: 'button', class: 'ui-btn ui-btn--icon ui-btn--sm', 'aria-label': '运行历史', 'aria-pressed': String(openHistory === t.id), 'data-tip': '运行历史', onclick: () => toggleHistory(t) }, icon('history')),
               h('button', { type: 'button', class: 'ui-btn ui-btn--icon ui-btn--sm', 'aria-label': '立即运行一次', 'data-tip': '立即运行一次', onclick: async (ev) => {
-                ev.currentTarget.disabled = true;
+                const btn = ev.currentTarget;
+                btn.disabled = true;
                 const res = await call('runNow', { id: t.id });
+                // 失败时列表不会重建，按钮得自己恢复
+                btn.disabled = false;
                 apply(res);
                 const updated = res?.tasks.find((x) => x.id === t.id);
                 if (updated) toast(updated.lastStatus === 'ok' ? '已运行' : updated.lastError, updated.lastStatus === 'ok' ? 'info' : 'error');
@@ -540,7 +651,54 @@
                     confirmDelete = t.id;
                     render();
                     setTimeout(() => { if (confirmDelete === t.id && removing !== t.id) { confirmDelete = null; render(); } }, 3000);
-                  } }, icon('trash')))));
+                  } }, icon('trash')))),
+          openHistory === t.id ? renderHistory(t) : null);
+      }
+
+      const STOPPED = { expired: '已到期', max_runs: '已达次数上限', done: '已完成', missed: '已错过' };
+      const ACTIONS = { prompt: '发送到会话', notify: '通知', script: '脚本' };
+      const RUN_STATUS = { ok: '成功', error: '失败', missed: '错过' };
+      const historyKey = (t) => `${t.lastRunAt ?? ''}|${(t.history ?? []).length}`;
+      const duration = (ms) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} 秒`);
+
+      const historyLoading = new Set();
+      async function loadHistory(t) {
+        const key = historyKey(t);
+        const flight = `${t.id}|${key}`;
+        if (historyCache.get(t.id)?.key === key || historyLoading.has(flight)) return;
+        historyLoading.add(flight);
+        // 取不到就继续显示列表里的摘要，不弹错误打扰
+        const res = await window.enso.call('history', { id: t.id }).catch(() => null);
+        historyLoading.delete(flight);
+        if (!res) return;
+        historyCache.set(t.id, { key, entries: res.entries });
+        if (openHistory === t.id) render();
+      }
+
+      function toggleHistory(t) {
+        openHistory = openHistory === t.id ? null : t.id;
+        render();
+        if (openHistory) loadHistory(t);
+      }
+
+      function renderHistory(t) {
+        const cached = historyCache.get(t.id);
+        // 有新运行时先用列表里的摘要顶着，完整记录（含脚本输出）取回来再换上
+        if (cached?.key !== historyKey(t)) loadHistory(t);
+        const entries = cached?.entries ?? t.history ?? [];
+        return h('div', { class: 'history' },
+          h('div', { class: 'title' }, h('span', {}, `运行历史 · 最近 ${entries.length} 次`), h('span', {}, '新的在上')),
+          entries.length
+            ? entries.map((r) => h('div', { class: 'run' },
+                h('div', { class: 'head' },
+                  h('span', { class: `st ${r.status}` }, RUN_STATUS[r.status] ?? r.status),
+                  h('span', { class: 'ui-mono' }, when(r.at)),
+                  r.durationMs != null && h('span', { class: 'ui-muted ui-mono' }, duration(r.durationMs)),
+                  r.trigger === 'manual' && h('span', { class: 'ui-muted' }, '手动'),
+                  r.exitCode != null && h('span', { class: 'ui-muted ui-mono' }, `退出码 ${r.exitCode}`)),
+                r.error && h('div', { class: 'why' }, r.error),
+                r.output && h('pre', {}, r.output + (r.truncated ? '\n…（输出已截断）' : ''))))
+            : h('div', { class: 'ui-muted' }, '还没有运行记录'));
       }
 
       let lastFetch = 0;

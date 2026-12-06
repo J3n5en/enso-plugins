@@ -2,27 +2,44 @@
   "schemaVersion": 1,
   "id": "enso.scheduler",
   "name": "Scheduler",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "engines": { "enso": ">=0.3.14" },
   "icon": "icon.svg",
-  "description": "定时任务与 /loop 分流：按 cron 到点向会话发送提示词或弹出系统通知，支持到期与次数上限，内置 /loop 技能自动分流会话盯盘与日历定时。",
+  "description": "定时任务与 /loop 分流：按 cron 或指定时刻（一次性）向会话发送提示词、弹系统通知，或运行本机脚本（需在设置里开启）；保留最近运行历史，支持到期与次数上限，内置 /loop 技能自动分流会话盯盘与日历定时。",
   "main": "main.mjs",
   "permissions": ["agent.tool", "ui.view", "process.background", "agent.inject", "agent.injectTrusted", "ui.notify"],
   "contributes": {
     "views": [{ "id": "scheduler", "title": "定时任务", "entry": "scheduler.html" }],
     "skills": ["skills/loop"],
-    "schedules": [{ "id": "tick", "intervalSeconds": 60, "timeoutMs": 90000 }],
+    "schedules": [{ "id": "tick", "intervalSeconds": 60, "timeoutMs": 240000 }],
+    "methods": [
+      { "name": "runNow", "timeoutMs": 120000 },
+      { "name": "save", "timeoutMs": 120000 }
+    ],
+    "configuration": [
+      {
+        "key": "allowScripts",
+        "title": "允许脚本任务",
+        "type": "boolean",
+        "default": false,
+        "description": "开启后可以在侧栏新建「运行脚本」任务：到点用 /bin/sh -c 在本机以你的身份直接运行命令，不经过会话审批。只有你能在侧栏建和改脚本任务，Agent 工具不能。关闭后已有脚本任务到点不再运行。"
+      }
+    ],
     "agentTools": [
       {
         "name": "cron_create",
-        "description": "Create or update a recurring calendar cron task of this session: at the cron time the host injects the prompt into this session (optionally also shows a system notification). Same storage as the Scheduler sidebar, at most 50 tasks. Cron is 5 fields (minute hour day month weekday, local time). New tasks auto-expire after 7 days unless expiresInDays=0 or expiresAt is set; the first run must fall before the expiry. Updating a task that stopped on its expiry or run limit re-enables it when the new limits allow. Returns the task with its next run time.",
+        "description": "Create or update a scheduled task of this session: at the cron time (schedule) or once at a given time (runAt) the host injects the prompt into this session (optionally also shows a system notification). Pass exactly one of schedule or runAt; a runAt task runs once and then stops. Same storage as the Scheduler sidebar, at most 50 tasks. Cron is 5 fields (minute hour day month weekday, local time). New cron tasks auto-expire after 7 days unless expiresInDays=0 or expiresAt is set; the first run must fall before the expiry. Updating a task that stopped (expired, run limit, one-shot done or missed) re-enables it when the new settings allow. Script tasks can only be created and edited by the user in the sidebar. Returns the task with its next run time.",
         "parameters": {
           "type": "object",
           "properties": {
             "name": { "type": "string", "description": "Task name shown in the sidebar, max 60 chars" },
             "schedule": {
               "type": "string",
-              "description": "5-field cron in local time, e.g. '*/10 * * * *' (every 10 minutes), '0 9 * * 1-5' (weekdays 09:00), '30 18 * * *'"
+              "description": "Recurring: 5-field cron in local time, e.g. '*/10 * * * *' (every 10 minutes), '0 9 * * 1-5' (weekdays 09:00), '30 18 * * *'"
+            },
+            "runAt": {
+              "type": "string",
+              "description": "One-shot: ISO 8601 time with a time of day, e.g. '2026-12-08T09:00'; without a UTC offset it is local time. Must be in the future, at most 365 days ahead"
             },
             "prompt": {
               "type": "string",
@@ -48,23 +65,23 @@
             },
             "fireImmediately": {
               "type": "boolean",
-              "description": "Run the first firing immediately upon creation (ignored when updating an existing task)"
+              "description": "Run the first firing immediately upon creation (cron tasks only; ignored when updating an existing task)"
             },
             "id": { "type": "string", "description": "Update this existing task instead of creating one (id from cron_list)" }
           },
-          "required": ["name", "schedule", "prompt"]
+          "required": ["name", "prompt"]
         },
         "timeoutMs": 30000
       },
       {
         "name": "cron_list",
         "readOnly": true,
-        "description": "List the recurring tasks of this session with their cron description, enabled state, next/last run and last error.",
+        "description": "List the scheduled tasks of this session (recurring, one-shot and script) with their schedule description, enabled state, next/last run and last error.",
         "parameters": { "type": "object", "properties": {} }
       },
       {
         "name": "cron_delete",
-        "description": "Delete one recurring task of this session by id.",
+        "description": "Delete one scheduled task of this session by id.",
         "parameters": {
           "type": "object",
           "properties": { "id": { "type": "string", "description": "Task id from cron_list" } },
