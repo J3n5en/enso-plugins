@@ -28,6 +28,7 @@ function createHost(dir, options = {}) {
     },
     config: {
       async get() {
+        if (options.configGate) await options.configGate;
         if (options.configError) throw options.configError;
         return options.config ?? {};
       },
@@ -41,6 +42,7 @@ function createHost(dir, options = {}) {
     },
     composer: {
       async insertText(args) {
+        if (options.insertGate) await options.insertGate;
         if (options.insertError) throw options.insertError;
         inserts.push(args);
       },
@@ -65,6 +67,22 @@ async function withHost(options, fn) {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function settlesWithin(promise, ms) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve('late'), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
 test('input 记下提示词并原样放行，list 能读回', async () => {
@@ -260,6 +278,7 @@ test('收藏超过 200 条时拒绝并说明已满', async () => {
 test('重启进程后仍能读到记录，损坏的文件当成空库且不删文件', async () => {
   await withHost(async (api, dir) => {
     await api.input({ text: 'persist me' }, { projectRoot: '/p/alpha' });
+    await api.call('list', {}, {});
     const again = createHost(dir);
     const listed = await again.call('list', {}, {});
     assert.equal(listed.total, 1);
@@ -304,9 +323,37 @@ test('读取配置失败时 input 仍然放行且不记', async () => {
   await withHost({ configError: new Error('config down') }, async (api, dir) => {
     const result = await api.input({ text: 'nope' }, { projectRoot: '/work/demo' });
     assert.deepEqual(result, { action: 'continue' });
+    await api.call('remove', { id: 'missing' });
     const again = createHost(dir);
     const listed = await again.call('list', {}, {});
     assert.equal(listed.total, 0);
+  });
+});
+
+test('读配置卡住时 input 先放行，记录在配置返回后补上', async () => {
+  const gate = deferred();
+  await withHost({ configGate: gate.promise }, async (api) => {
+    const result = await settlesWithin(api.input({ text: '慢配置' }, {}), 1000);
+    gate.resolve();
+    assert.deepEqual(result, { action: 'continue' });
+    const listed = await api.call('list', {}, {});
+    assert.equal(listed.total, 1);
+    assert.equal(listed.items[0].text, '慢配置');
+  });
+});
+
+test('侧栏插入还没返回时发消息，input 不排在它后面', async () => {
+  const gate = deferred();
+  await withHost({ insertGate: gate.promise }, async (api) => {
+    await api.input({ text: 'seed' }, {});
+    const id = (await api.call('list', {}, {})).items[0].id;
+    const inserting = api.call('insert', { id });
+    const result = await settlesWithin(api.input({ text: '插入期间发出' }, {}), 1000);
+    gate.resolve();
+    await inserting;
+    assert.deepEqual(result, { action: 'continue' });
+    const listed = await api.call('list', { query: '插入期间发出' }, {});
+    assert.equal(listed.total, 1);
   });
 });
 
