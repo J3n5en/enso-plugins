@@ -254,3 +254,9 @@ for (const supportsFlag of [true, false]) {
     }
   });
 }
+
+test('state 在没有可识别的仓库时返回 pr: null', async () => {
+  const { handlers } = await setup({});
+  const result = await handlers.state({}, { sessionId: 's1', projectRoot: '/no/such/pr-status-workspace' });
+  assert.equal(result.pr, null);
+});

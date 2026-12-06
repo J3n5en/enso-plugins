@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { attachSessions, createWatcher } from './watch.mjs';
+import { createPrStatus } from './pr-status.mjs';
 
 const CLIENT_ID = 'Ov23liudxhEHEczTvPcC';
 const API = 'https://api.github.com';
@@ -449,14 +450,64 @@ export function activate(enso) {
     if (!view) return { bound: false, reason: '会话没有需求线程' };
     return { bound: true, threadId: view.id, status: view.status };
   });
-  enso.schedules?.register('watch', () => watcher.tick());
 
-  enso.renderer.handle('state', async (_args, ctx) => {
+  const prFile = join(enso.dataDir, 'pr-status.json');
+  const prStatus = createPrStatus({
+    now: () => Date.now(),
+    load: () => readFile(prFile, 'utf8').then(JSON.parse).catch(() => null),
+    save: async (state) => {
+      if (!state) {
+        await rm(prFile, { force: true });
+        return;
+      }
+      await mkdir(enso.dataDir, { recursive: true });
+      await writeFile(`${prFile}.tmp`, JSON.stringify(state));
+      await rename(`${prFile}.tmp`, prFile);
+    },
+    git: (cwd, args) => exec('git', args, cwd),
+    graphql: async (query) => {
+      const { status, data } = await request('POST', '/graphql', { body: { query }, accept: 'application/json' });
+      if (status >= 400) throw new Error(data?.message || data?.errors?.[0]?.message || `GitHub ${status}`);
+      if (data?.errors?.length && data.data == null) {
+        throw new Error(data.errors.map((item) => item?.message).filter(Boolean).join('; ') || 'GraphQL 失败');
+      }
+      return data?.data ?? {};
+    },
+    setBadges: (updates) => enso.session?.setBadges?.(updates),
+    credential: async () => !!(await credential()),
+    parseRemote,
+    log: (error) => console.error('[enso.github] 更新 PR 徽标失败', error),
+  });
+  enso.events?.on?.('session_status', (data, ctx) => {
+    Promise.resolve(prStatus.onSession(data, ctx)).catch((error) => console.error('[enso.github] 当前分支 PR 失败', error));
+  });
+  enso.schedules?.register('watch', async () => {
+    let watchError;
+    try {
+      await watcher.tick();
+    } catch (error) {
+      watchError = error;
+    }
+    try {
+      await prStatus.tick();
+    } catch (error) {
+      console.error('[enso.github] 当前分支 PR 轮询失败', error);
+    }
+    if (watchError) throw watchError;
+  });
+
+  enso.renderer.handle('state', async (args, ctx) => {
     const cred = await credential();
     let repo = null;
     if (ctx?.projectRoot) repo = parseRemote(await exec('git', ['remote', 'get-url', 'origin'], ctx.projectRoot).catch(() => ''));
     const { watches } = await watcher.overview();
-    return { source: cred?.source ?? null, login: auth?.login ?? null, pending, error: loginError, repo, watches: watches.length };
+    let pr = null;
+    try {
+      pr = await prStatus.state(args, ctx);
+    } catch (error) {
+      console.error('[enso.github] 当前分支 PR 读取失败', error);
+    }
+    return { source: cred?.source ?? null, login: auth?.login ?? null, pending, error: loginError, repo, watches: watches.length, pr };
   });
   enso.renderer.handle('watches', async () => {
     const overview = await watcher.overview();
