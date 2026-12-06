@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 const PAGE_SIZE = 30;
@@ -256,7 +256,7 @@ export function createStore(deps) {
       description: fm.description,
       repoDir,
       treeSha: tree.sha,
-      files: files.map(({ path, sha, size }) => ({ path, sha, size })),
+      files: files.map(({ path, sha, size, executable }) => ({ path, sha, size, executable })),
       totalSize: files.reduce((sum, file) => sum + file.size, 0),
       skillMd: located.text,
       sourceUrl: githubSourceUrl(source, repoDir),
@@ -312,7 +312,7 @@ export function createStore(deps) {
       total += bytes.length;
       if (total > LIMIT_TOTAL) throw new Error('技能文件合计超过 5MB');
       if (gitBlobSha(bytes) !== file.sha) throw new Error(`文件校验失败：${file.path}`);
-      blobs.push({ path: file.path, bytes });
+      blobs.push({ path: file.path, bytes, executable: file.executable === true });
     }
     const skill = blobs.find((item) => item.path === 'SKILL.md');
     if (!skill) throw new Error('技能目录缺少 SKILL.md');
@@ -462,7 +462,7 @@ function collectFiles(tree, repoDir) {
     if (!safeRel(rel)) throw new Error(`技能文件路径不安全：${entry.path}`);
     if (!/^[0-9a-f]{40}$/.test(entry.sha)) throw new Error(`技能文件缺少校验值：${rel}`);
     if (entry.size > LIMIT_FILE) throw new Error(`技能文件超过 2MB：${rel}`);
-    files.push({ path: rel, sha: entry.sha, size: entry.size });
+    files.push({ path: rel, sha: entry.sha, size: entry.size, executable: entry.mode === '100755' });
   }
   if (files.length > LIMIT_FILES) throw new Error('技能文件超过 200 个');
   const total = files.reduce((sum, file) => sum + file.size, 0);
@@ -573,7 +573,8 @@ async function writeInstall({ skillsRoot, inspectTarget, name, blobs, record, ov
     for (const blob of blobs) {
       const dest = resolveInside(tmp, blob.path);
       await mkdir(dirname(dest), { recursive: true });
-      await writeFile(dest, blob.bytes);
+      await writeFile(dest, blob.bytes, { mode: blob.executable ? 0o755 : 0o644 });
+      if (blob.executable) await chmod(dest, 0o755);
     }
     await writeFile(join(tmp, '.skillstore.json'), `${JSON.stringify(record, null, 2)}\n`);
     const inspected = await inspectTarget(name);
