@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="enso-ui.css" />
+    <style>
+      body {
+        margin: 0;
+      }
+      .page {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px;
+      }
+      .toolbar {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      .toolbar .ui-input {
+        flex: 1;
+        min-width: 0;
+      }
+      .ui-seg > button:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      .notice {
+        font-size: 12px;
+        color: var(--muted-foreground);
+      }
+      .list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .section {
+        margin: 8px 0 0;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--muted-foreground);
+      }
+      .card {
+        padding: 8px 10px;
+      }
+      .text {
+        white-space: pre-wrap;
+        word-break: break-word;
+        overflow: hidden;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 5;
+        line-clamp: 5;
+        cursor: pointer;
+      }
+      .text.is-open {
+        display: block;
+        overflow: visible;
+        -webkit-line-clamp: unset;
+        line-clamp: unset;
+      }
+      mark {
+        background: color-mix(in oklch, var(--primary) 30%, transparent);
+        color: inherit;
+        border-radius: 2px;
+      }
+      .meta {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 6px;
+      }
+      .grow {
+        flex: 1;
+        min-width: 0;
+        font-size: 11px;
+        color: var(--muted-foreground);
+      }
+      .actions {
+        display: flex;
+        gap: 4px;
+        align-items: center;
+      }
+      .is-starred {
+        color: var(--primary);
+      }
+      .status,
+      .error {
+        font-size: 12px;
+      }
+      .status {
+        color: var(--muted-foreground);
+      }
+      .error {
+        color: var(--destructive);
+      }
+      .status:empty,
+      .error:empty {
+        display: none;
+      }
+      .footer {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .footer span {
+        flex: 1;
+        font-size: 11px;
+        color: var(--muted-foreground);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page" data-pl-root>
+      <div class="toolbar">
+        <input id="search" class="ui-input" type="search" placeholder="搜索提示词" data-pl-search />
+        <div id="scope" class="ui-seg">
+          <button type="button" data-scope="all" aria-pressed="true">全部</button>
+          <button type="button" data-scope="project" aria-pressed="false" disabled>本项目</button>
+        </div>
+      </div>
+      <p id="notice" class="notice" hidden>提示：已在设置里关闭记录</p>
+      <div id="status" class="status" data-pl-status></div>
+      <div id="error" class="error" data-pl-error></div>
+      <div id="list" class="list"></div>
+      <div id="empty" class="ui-empty" hidden></div>
+      <div class="footer">
+        <span id="total"></span>
+        <button id="clear" type="button" class="ui-btn ui-btn--sm ui-btn--destructive">清空未收藏</button>
+      </div>
+    </div>
+    <script src="enso-ui.js"></script>
+    <script src="prompts.js"></script>
+  </body>
+</html>

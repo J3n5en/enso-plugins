@@ -24,6 +24,7 @@ export const UI_PACKAGES = [
   'enso.kanban',
   'enso.linear',
   'enso.openspec',
+  'enso.promptlibrary',
   'enso.scheduler',
   'enso.sqlite',
   'enso.tasklauncher',

@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "enso.promptlibrary",
+  "name": "提示词库",
+  "version": "0.1.0",
+  "icon": "icon.svg",
+  "engines": { "enso": ">=0.3.4" },
+  "main": "main.mjs",
+  "description": "自动记录你发出的提示词（启用后开始），可搜索、收藏、删除，一键插回输入框；数据只存在本机插件目录。",
+  "permissions": ["ui.view", "composer.draft", "agent.intercept"],
+  "contributes": {
+    "views": [{ "id": "prompts", "title": "提示词库", "entry": "prompts.html" }],
+    "events": [{ "event": "input", "mode": "intercept" }],
+    "methods": [
+      { "name": "list", "timeoutMs": 10000 },
+      { "name": "star", "timeoutMs": 10000 },
+      { "name": "remove", "timeoutMs": 10000 },
+      { "name": "clear", "timeoutMs": 10000 },
+      { "name": "insert", "timeoutMs": 10000 }
+    ],
+    "configuration": [
+      {
+        "key": "record",
+        "title": "记录发出的提示词",
+        "type": "boolean",
+        "default": true,
+        "description": "关闭后不再记录新提示词，已有记录保留"
+      }
+    ]
+  }
+}
