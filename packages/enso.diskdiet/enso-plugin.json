@@ -1,0 +1,177 @@
+{
+  "schemaVersion": 1,
+  "id": "enso.diskdiet",
+  "name": "C盘瘦身",
+  "version": "1.0.0",
+  "icon": "icon.svg",
+  "description": "给 AI 定的 5 条硬盘规矩：依赖只装一份、开工建草稿夹、干完收尾、每月体检隐藏目录、删除一律进回收站。系统盘不再被过程垃圾塞满。",
+  "main": "main.mjs",
+  "engines": { "enso": ">=0.3.0" },
+  "permissions": ["agent.tool", "agent.intercept", "ui.notify", "process.background"],
+  "contributes": {
+    "agentTools": [
+      {
+        "name": "draft_dir",
+        "description": "取（并按需创建）当前项目的草稿夹，所有过程文件都往这里丢。开工前先调它，收尾时整目录清空。",
+        "timeoutMs": 20000,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "root": {
+              "type": "string",
+              "description": "可选的项目根覆盖；只在用户明确选择时使用。"
+            },
+            "create": { "type": "boolean", "description": "缺省 true：目录不存在就建。" }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "sweep",
+        "description": "收尾清理：列出本项目的过程文件（草稿夹、白名单缓存目录、散落的日志/临时文件）。默认只列清单，apply=true 才把它们移入回收站。",
+        "timeoutMs": 120000,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "root": {
+              "type": "string",
+              "description": "可选的项目根覆盖；只在用户明确选择时使用。"
+            },
+            "apply": {
+              "type": "boolean",
+              "description": "缺省 false：只列清单。true 时把可清项移入回收站。"
+            },
+            "include": {
+              "type": "array",
+              "items": { "type": "string", "enum": ["draft", "caches", "logs"] },
+              "description": "要扫的范围，缺省全扫：draft（草稿夹）、caches（缓存目录）、logs（散落日志）。"
+            },
+            "includeUnsafe": {
+              "type": "boolean",
+              "description": "缺省 false：散落日志这类需要确认的项不清。用户点头后置 true。"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "trash",
+        "description": "把文件或目录移入系统回收站（Windows 回收站 / macOS 废纸篓 / Linux XDG trash，失败时进插件兜底目录），不会永久删除。代替 rm、del、Remove-Item、git clean。",
+        "timeoutMs": 120000,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "paths": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "要移入回收站的路径（绝对路径，或相对项目根），一次最多 200 项。"
+            },
+            "path": { "type": "string", "description": "单项简写，等价于 paths: [path]。" },
+            "root": { "type": "string", "description": "可选的项目根覆盖，用于解析相对路径。" },
+            "dryRun": { "type": "boolean", "description": "缺省 false。true 只报告会动哪些东西。" }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "health",
+        "description": "隐藏目录体检：列出占用大的目录（项目内 / home 缓存 / EnsoCode 数据），按体积排序。只读，不删任何东西；清单交用户人工确认。",
+        "timeoutMs": 120000,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "root": { "type": "string", "description": "可选的项目根覆盖。" },
+            "scope": {
+              "type": "string",
+              "enum": ["project", "home", "enso", "all"],
+              "description": "缺省 all：项目内 + home 缓存 + EnsoCode 数据。"
+            },
+            "top": { "type": "number", "description": "列出多少项，缺省 15，最多 50。" },
+            "minSizeMB": {
+              "type": "number",
+              "description": "只报告大于等于这个体积的目录（MB），缺省 100。"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "deps",
+        "description": "工具包只装一份的体检：列出共享缓存（npm/pnpm/pip/uv/HF/cargo/go/gradle）现在在哪、多大，以及项目内重复的 node_modules 与虚拟环境，并给出共用方案。只读。",
+        "timeoutMs": 120000,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "root": { "type": "string", "description": "可选的项目根覆盖。" }
+          },
+          "additionalProperties": false
+        }
+      }
+    ],
+    "skills": ["skills/diskdiet"],
+    "events": [
+      { "event": "before_agent_start", "mode": "intercept" },
+      {
+        "event": "tool_call",
+        "mode": "intercept",
+        "tools": ["bash", "powershell"]
+      }
+    ],
+    "schedules": [{ "id": "checkup", "intervalSeconds": 86400, "timeoutMs": 20000 }],
+    "configuration": [
+      {
+        "key": "guardDelete",
+        "type": "boolean",
+        "title": "删除一律进回收站",
+        "description": "拦下 bash / powershell 里的 rm、del、Remove-Item、git clean 等直接删除，改用 trash 工具（默认开启）。",
+        "default": true
+      },
+      {
+        "key": "deleteAllowTemp",
+        "type": "boolean",
+        "title": "草稿夹内可直接删",
+        "description": "项目 Temp 与草稿夹里的过程文件允许直接删除，不强制走回收站（默认开启）。",
+        "default": true
+      },
+      {
+        "key": "deleteAllowRoots",
+        "type": "string",
+        "multiline": true,
+        "title": "允许直接删除的目录",
+        "description": "每行一个绝对路径（或用分号 ; 分隔），写进去的目录不强制走回收站。比如可重建的 build 产物。"
+      },
+      {
+        "key": "draftDir",
+        "type": "string",
+        "title": "草稿夹位置",
+        "description": "相对项目根的路径，缺省 Temp/draft。必须是项目内的相对路径。",
+        "default": "Temp/draft"
+      },
+      {
+        "key": "healthEveryDays",
+        "type": "number",
+        "title": "体检间隔（天）",
+        "description": "超过这么多天没体检就发一次系统通知，缺省 30，7 天内不重复提醒。",
+        "default": 30,
+        "min": 1,
+        "max": 365
+      },
+      {
+        "key": "healthMinMB",
+        "type": "number",
+        "title": "体检体积门槛（MB）",
+        "description": "只报告大于等于这个体积的目录，缺省 100。",
+        "default": 100,
+        "min": 0,
+        "max": 1000000
+      },
+      {
+        "key": "trashDir",
+        "type": "path",
+        "pathKind": "directory",
+        "title": "兜底回收站目录",
+        "description": "系统回收站不可用时的落点，留空用 EnsoCode 数据目录下的 trash。"
+      }
+    ]
+  }
+}
