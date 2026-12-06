@@ -84,6 +84,9 @@ function harness(opt = {}) {
     },
     setBadges: async (updates) => {
       if (opt.badgeError) throw new Error('badge down');
+      // 与宿主一致：整批校验，任一条给宿主已不存在的会话挂徽标就整批拒绝
+      const hidden = opt.hostSessions && updates.find((u) => u.badge !== null && !opt.hostSessions.has(u.sessionId));
+      if (hidden) throw Object.assign(new Error(`没有这个会话：${hidden.sessionId}`), { code: 'NOT_FOUND' });
       badges.push(updates);
     },
     credential: async () => env.cred,
@@ -511,6 +514,32 @@ test('setBadges 失败不影响刷新', async () => {
   await see(h);
   const view = await h.status.state({}, { sessionId: 's1', projectRoot: '/repo' });
   assert.equal(view.number, 123);
+});
+
+test('删掉的会话不会让其余会话的徽标一直挂不上', async () => {
+  const hostSessions = new Set(['gone', 'live']);
+  const h = harness({ hostSessions });
+  await see(h, 'gone');
+  await see(h, 'live');
+  assert.match(h.badge('live').text, /^#123/);
+  const beforeDelete = structuredClone(h.env.disk);
+
+  hostSessions.delete('gone');
+  h.payloadFor = () => repoOf([prNode({ checks: [check('ci', 'COMPLETED', 'FAILURE', T2)] })]);
+  h.env.now += 5 * MIN;
+  await h.status.tick();
+  assert.equal(h.badge('live').tone, 'danger');
+
+  const restarted = harness({ disk: beforeDelete, hostSessions });
+  assert.ok(beforeDelete.sessions.gone);
+  restarted.env.now = h.env.now + 5 * MIN;
+  await restarted.status.tick();
+  assert.equal(restarted.badge('live')?.tone, 'success');
+  const calls = restarted.badges.length;
+  restarted.env.now += MIN;
+  await restarted.status.tick();
+  assert.equal(restarted.badges.length, calls);
+  assert.equal(restarted.env.disk.sessions.gone, undefined);
 });
 
 test('侧栏有 PR 时画出卡片，没有就不画，首次和刷新会带 refresh', async () => {
