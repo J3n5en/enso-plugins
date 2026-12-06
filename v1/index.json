@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-06T05:10:58.783Z",
-  "sequence": 171,
+  "generatedAt": "2026-12-06T05:32:57.487Z",
+  "sequence": 172,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -1300,7 +1300,7 @@
     {
       "id": "enso.github",
       "name": "GitHub",
-      "description": "在侧栏查看、回复、关闭和重开当前项目的 GitHub issue 与 PR，也可查看 Actions 运行、失败原因与日志，并重跑或取消。会话里的 agent 也能调用，还能监听仓库的 PR、issue、@提及与 CI 失败，有事件才投递进会话。支持设备码登录，已登录的 gh CLI 可直接复用。侧栏的「监听」页可查看和停止所有会话的监听。",
+      "description": "在侧栏查看、回复、关闭和重开当前项目的 GitHub issue 与 PR，也可查看 Actions 运行、失败原因与日志，并重跑或取消。会话里的 agent 也能调用，还能监听仓库的 PR、issue、@提及与 CI 失败，有事件才投递进会话。支持设备码登录，已登录的 gh CLI 可直接复用。侧栏的「监听」页可查看和停止所有会话的监听。当前分支有 PR 时，在会话徽标上显示检查和可合并状态。",
       "tier": "official",
       "tags": [
         "github",
@@ -1309,11 +1309,11 @@
       "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.github.svg",
       "category": "integrations",
       "readme": {
-        "path": "packages/enso.github/0.6.2.readme.md",
-        "sha256": "ff5aa3476b520384708bfb175a1aab710d5a964b55413c7718e9d24a7b2441c2",
-        "size": 12106
+        "path": "packages/enso.github/0.7.0.readme.md",
+        "sha256": "35d78dd0ce56036362b6093cc4e0acea3a6b49be79a5cd3a56344d37f54713d4",
+        "size": 15122
       },
-      "latest": "0.6.2",
+      "latest": "0.7.0",
       "versions": [
         {
           "version": "0.1.0",
@@ -1586,6 +1586,29 @@
           "sha256": "7ab9be4eb0b056ed917f13b7fe99bd52434cc0d881e92e47552a46c19c323408",
           "size": 158610,
           "publishedAt": "2026-12-02T00:11:34.393Z"
+        },
+        {
+          "version": "0.7.0",
+          "engines": {
+            "enso": ">=0.3.15"
+          },
+          "permissions": [
+            "agent.tool",
+            "net.fetch",
+            "ui.view",
+            "ui.openExternal",
+            "agent.inject",
+            "agent.observe",
+            "session.readAll",
+            "session.focus",
+            "session.badge",
+            "process.background",
+            "ui.notify"
+          ],
+          "path": "packages/enso.github/0.7.0.zip",
+          "sha256": "e7a92e2fd73c960f35a4505736d7e9b08429b4fa5adcb0a3d3cd8a5daeed7989",
+          "size": 186429,
+          "publishedAt": "2026-12-06T05:32:57.487Z"
         }
       ]
     },
