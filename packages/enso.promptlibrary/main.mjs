@@ -72,25 +72,15 @@ export function activate(enso) {
     return { ok: true };
   }
 
-  enso.events.on('input', async (data, ctx) => {
-    try {
+  // 发送不等记录：读配置、排队和写盘都放到返回之后，慢了也不拖住用户的消息
+  enso.events.on('input', (data, ctx) => {
+    if (ctx?.agent || data?.source === 'extension') return { action: 'continue' };
+    const entry = { text: data?.text, project: ctx?.projectRoot ?? null, now: Date.now() };
+    enqueue(async () => {
       const cfg = await enso.config.get();
-      if (cfg?.record === false || ctx?.agent || data?.source === 'extension') return { action: 'continue' };
-      await enqueue(async () => {
-        const current = await ensure();
-        const next = record(current, {
-          text: data?.text,
-          project: ctx?.projectRoot ?? null,
-          now: Date.now(),
-        });
-        if (next === current) return;
-        await save(file, next);
-        state = next;
-        emitChanged();
-      });
-    } catch (error) {
-      console.error(error);
-    }
+      if (cfg?.record === false) return;
+      await commit(record(await ensure(), entry));
+    }).catch((error) => console.error(error));
     return { action: 'continue' };
   });
 
