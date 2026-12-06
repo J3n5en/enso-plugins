@@ -264,6 +264,27 @@ test('安装写入相同字节和来源记录，失败时不留目录', async ()
   }
 });
 
+test('仓库里可执行的脚本装好后仍可执行，普通文件不带执行位', { skip: process.platform === 'win32' }, async () => {
+  const skillId = 'run-skill';
+  const files = {
+    'skills/run-skill/SKILL.md': skillDoc(skillId, '带脚本的技能'),
+    'skills/run-skill/scripts/run.sh': '#!/bin/sh\necho ok\n',
+  };
+  const tree = treeFrom(files);
+  tree.tree.find((entry) => entry.path.endsWith('run.sh')).mode = '100755';
+  const { home, data } = await temps();
+  try {
+    const store = createStore({ fetch: githubFetch({ files, tree }).fetch, homeDir: home, dataDir: data });
+    const plan = await store.detail({ source: 'acme/widgets', skillId });
+    const expect = { treeSha: plan.treeSha, files: plan.files.map((file) => ({ path: file.path, sha: file.sha })) };
+    const { target } = await store.install({ source: 'acme/widgets', skillId, expect });
+    assert.equal((await lstat(join(target, 'scripts', 'run.sh'))).mode & 0o111, 0o111);
+    assert.equal((await lstat(join(target, 'SKILL.md'))).mode & 0o111, 0);
+  } finally {
+    await cleanup([home, data]);
+  }
+});
+
 test('blob sha 或确认清单不一致时不留下目录', async () => {
   const skillId = 'demo-skill';
   const doc = skillDoc(skillId, '一个演示技能');
