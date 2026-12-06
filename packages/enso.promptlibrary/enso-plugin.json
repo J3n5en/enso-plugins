@@ -4,7 +4,7 @@
   "name": "提示词库",
   "version": "0.1.0",
   "icon": "icon.svg",
-  "engines": { "enso": ">=0.3.0" },
+  "engines": { "enso": ">=0.3.4" },
   "main": "main.mjs",
   "description": "自动记录你发出的提示词（启用后开始），可搜索、收藏、删除，一键插回输入框；数据只存在本机插件目录。",
   "permissions": ["ui.view", "composer.draft", "agent.intercept"],
