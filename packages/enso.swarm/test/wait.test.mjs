@@ -6,10 +6,13 @@
 //     so Chinese text may touch it ("请@worker回答") and email stays out.
 //   - "@shard" calls on every "shard-<n>", as in board/mentions.go.
 //   - who wakes, the pane's "→ @name" chips and the pane's highlight agree.
+//   - "@#channel" wakes the members the pane marks, through the same rule.
+//   - a member never gets a post from a channel it cannot see.
+//   - the hover title lists every member a token calls on (shard and shard-1).
 //   - a [stall] post is not repeated within 15 minutes.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -66,14 +69,31 @@ async function swarmWith(lead, names) {
   }
   return ctx;
 }
-const post = async (text, ctx) => {
-  const out = await call('swarm_post', { text }, ctx);
+const post = async (text, ctx, channel) => {
+  const out = await call('swarm_post', channel ? { text, channel } : { text }, ctx);
   return Number(/#(\d+)/.exec(out.content)[1]);
 };
+/** Appends a board line the way the CLI does: next seq, then the fields. */
+function rawLine(lead, msg) {
+  const last = board(lead).at(-1);
+  const seq = (last ? Number(last.seq) || 0 : 0) + 1;
+  appendFileSync(
+    join(swarmDir(lead), 'board.jsonl'),
+    `${JSON.stringify({ seq, time: new Date().toISOString(), ...msg })}\n`
+  );
+  return seq;
+}
+/** A member's stored channel set, as subscribe controls leave it. */
+function subscribe(lead, name, channels) {
+  const file = join(swarmDir(lead), 'members.json');
+  const roster = JSON.parse(readFileSync(file, 'utf8'));
+  roster.members[name].channels = channels;
+  writeFileSync(file, `${JSON.stringify(roster, null, 2)}\n`);
+}
 const seqsIn = (content) => [...content.matchAll(/^#(\d+) /gm)].map((m) => Number(m[1]));
 
 const lead = 'wait-coordinator';
-const crew = ['worker', 'receipts', 'shard-1', 'shard-2'];
+const crew = ['worker', 'receipts', 'shard', 'shard-1', 'shard-2'];
 const m = await swarmWith(lead, crew);
 
 test('a mention wakes the waiter with every post after since, not just the mention', async () => {
@@ -118,31 +138,42 @@ async function woken(text) {
   return { seq, names: crew.filter((_, i) => seqsIn(outs[i].content).length > 0) };
 }
 
+/** The pane's payload for a conversation: what the sidebar renders from. */
+async function payload(ctx = m.coordinator) {
+  const res = await methods.get('api')({ url: '/api/swarm?tail=200' }, ctx);
+  return JSON.parse(res.text);
+}
+
 /** The "→ @name" chips: the pane's /api/swarm payload for that post. */
 async function chips(seq) {
-  const res = await methods.get('api')({ url: '/api/swarm?tail=200' }, m.coordinator);
-  const msg = JSON.parse(res.text).messages.find((x) => x.seq === seq);
+  const msg = (await payload()).messages.find((x) => x.seq === seq);
   assert.ok(msg, `the pane has #${seq}`);
   return (msg.all ? [...crew] : [...msg.mentions]).sort();
 }
 
 /**
  * The highlight: app.js's own MENTION_RE run over the escaped text, resolved
- * the way highlightMentions does (exact member, then "<prefix>" group, @all).
+ * through the payload's mention index, which is also what its hover title
+ * prints (mentionIndex in channels.mjs).
  */
 const appJs = readFileSync(join(dirname(new URL(import.meta.url).pathname), '..', 'swarm_board', 'app.js'), 'utf8');
 const MENTION_RE = new Function(`return ${/const MENTION_RE = (\/.+\/[a-z]*);/.exec(appJs)[1]}`)();
-function highlighted(text) {
+function highlighted(text, index) {
   const esc = String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const out = new Set();
   for (const [, , name] of esc.matchAll(MENTION_RE)) {
     const lower = name.toLowerCase();
     if (lower === 'all') crew.forEach((n) => out.add(n));
-    else if (crew.includes(lower)) out.add(lower);
-    else crew.filter((n) => n.replace(/-\d+$/, '') === lower && n !== lower).forEach((n) => out.add(n));
+    else for (const n of index[lower] || []) out.add(n);
   }
   return [...out].sort();
 }
+
+/** app.js's hover-title builder, evaled from its own source (marker block). */
+const tipBlock = /\/\/ <mention-tip>\n([\s\S]*?)\/\/ <\/mention-tip>/.exec(appJs);
+const mentionTip = tipBlock
+  ? new Function(`${tipBlock[1]}return mentionTip;`)()
+  : () => assert.fail('app.js has no <mention-tip> block');
 
 const CASES = [
   ['请@worker回答', ['worker']],
@@ -157,7 +188,7 @@ const CASES = [
   ['@workers please', []],
   ['@worker-2 please', []],
   ['@worker_x please', []],
-  ['请@shard看一下', ['shard-1', 'shard-2']],
+  ['请@shard看一下', ['shard', 'shard-1', 'shard-2']],
   ['@shard-2 only', ['shard-2']],
   ['@shard-3 nobody', []],
   ['a@shard.io', []],
@@ -167,11 +198,61 @@ const CASES = [
 for (const [text, expected] of CASES) {
   test(`"${text}" calls on ${expected.join(', ') || 'nobody'}, the same in wake, chips and highlight`, async () => {
     const { seq, names } = await woken(text);
+    const { mentionTargets } = await payload();
     assert.deepEqual([...names].sort(), expected, 'who wakes');
     assert.deepEqual(await chips(seq), expected, 'pane chips');
-    assert.deepEqual(highlighted(text), expected, 'pane highlight');
+    assert.deepEqual(highlighted(text, mentionTargets), expected, 'pane highlight');
   });
 }
+
+test('the hover title lists every member a token calls on, shard and shard-1 alike', async () => {
+  const { mentionTargets } = await payload();
+  assert.deepEqual(mentionTargets.shard, ['shard', 'shard-1', 'shard-2'], 'the prefix names the whole group');
+  assert.deepEqual(mentionTargets['shard-1'], ['shard-1'], 'a numbered shard is never folded back into its prefix');
+  assert.equal(mentionTip(mentionTargets.shard, () => ''), 'shard, shard-1, shard-2');
+  assert.equal(mentionTip(mentionTargets['shard-1'], () => 'working'), 'shard-1 · working');
+  assert.deepEqual(mentionTargets.worker, ['worker']);
+  assert.equal(mentionTargets.nobody, undefined);
+});
+
+// #ops exists from this line on; secops holds it, walker holds every channel
+// ("*"), reader holds none of them.
+const chanLead = 'channel-coordinator';
+const chanCrew = ['secops', 'reader', 'walker'];
+const c = await swarmWith(chanLead, chanCrew);
+rawLine(chanLead, { agent: 'coordinator', text: '', control: { op: 'create', channel: 'ops', topic: '' } });
+subscribe(chanLead, 'secops', ['ops']);
+subscribe(chanLead, 'walker', ['*']);
+
+test('"@#channel" wakes every member the pane chips, and only those', async () => {
+  const since = board(chanLead).at(-1).seq;
+  const seq = await post('@#ops stand-up in ten', c.coordinator);
+  const outs = await Promise.all(
+    chanCrew.map((name) => call('swarm_wait', { since, mentionsOnly: true, timeoutSec: 1 }, c[name]))
+  );
+  const woke = chanCrew.filter((_, i) => seqsIn(outs[i].content).length > 0).sort();
+  assert.deepEqual(woke, ['secops', 'walker'], 'the members whose set holds #ops');
+  const msg = (await payload(c.coordinator)).messages.find((x) => x.seq === seq);
+  assert.deepEqual([...msg.channel_mentions], ['ops']);
+  assert.deepEqual([...msg.via_channel].sort(), ['secops', 'walker'], 'the pane marks the same members');
+});
+
+test('a post in a channel a member cannot see never wakes it and never comes back', async () => {
+  const since = board(chanLead).at(-1).seq;
+  const seq = await post('@#ops only subscribers read this', c.coordinator, 'ops');
+
+  const quiet = await call('swarm_wait', { since, timeoutSec: 1 }, c.reader);
+  assert.deepEqual(seqsIn(quiet.content), [], 'reader does not get it, even with mentionsOnly off');
+  assert.ok(quiet.content.includes(`No new posts after #${since}`), quiet.content);
+  assert.deepEqual(seqsIn((await call('swarm_read', { since }, c.reader)).content), [], 'swarm_read hides it too');
+
+  assert.deepEqual(seqsIn((await call('swarm_wait', { since, timeoutSec: 1 }, c.secops)).content), [seq], 'a holder gets it');
+  assert.deepEqual(
+    seqsIn((await call('swarm_wait', { since, mentionsOnly: true, timeoutSec: 1 }, c.secops)).content),
+    [seq],
+    '"@#ops" is what calls on it'
+  );
+});
 
 test('the stall check does not repeat itself within 15 minutes', async () => {
   const stalled = 'stall-coordinator';
