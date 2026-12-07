@@ -5,8 +5,9 @@
  * tools, and a pane that renders that board. This file is the first half only.
  * The pane half is AGY's own swarm_board/ directory, byte-identical except for
  * its `sidecar_sdk` import, which becomes an in-process router instead of a
- * loopback HTTP server, and the ASCII-only @ boundary in channels.mjs/app.js,
- * whose mentionsOf also decides who swarm_wait wakes.
+ * loopback HTTP server, and the ASCII-only @ boundary in channels.mjs/app.js.
+ * Who a post calls on and what a member may see are decided once, in
+ * channels.mjs, and that is what swarm_wait wakes on and hands back.
  *
  * Everything the pane reads is produced by AGY's upstream code from three files
  * per swarm, in AGY's own layout:
@@ -36,7 +37,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { mentionsOf } from './swarm_board/channels.mjs';
+import { boardAddressees, channelRegistry, mentionsOf, visibleBy } from './swarm_board/channels.mjs';
 
 let enso = null;
 let app = null;
@@ -673,10 +674,23 @@ function postMessage(ctx, conv, { text, channel }) {
   return { seq: msg.seq, agent: me.name };
 }
 
-function readBoardFor(ctx, conv, { since = 0, limit = 40 }) {
+/**
+ * One read of a swarm, plus what member name may see of it: the pane's rule
+ * (channels.mjs visibleBy: main, its own posts, the channels it holds, and
+ * anything addressed to it), one boolean per message.
+ */
+function readFor(conv, name) {
   const board = readBoard(conv);
+  const roster = readRoster(conv) || { members: {} };
+  const registry = channelRegistry(board);
+  return { board, roster, registry, visible: visibleBy(name, roster.members[name], board, registry) };
+}
+
+function readBoardFor(ctx, conv, { since = 0, limit = 40 }) {
+  const me = whoami(ctx, conv);
+  const { board, visible } = readFor(conv, me.name);
   const from = Number(since) || 0;
-  const fresh = board.filter((msg) => Number(msg.seq) > from);
+  const fresh = board.filter((msg, i) => visible[i] && Number(msg.seq) > from);
   const tail = fresh.slice(-Math.max(1, Math.min(200, Number(limit) || 40)));
   const head = board.length ? Number(board[board.length - 1].seq) || 0 : 0;
   recordActivity(ctx, conv, 'swarm_read', {}, `Read the board`);
@@ -690,20 +704,34 @@ async function waitForPosts(ctx, conv, { since = 0, timeoutSec = 120, mentionsOn
   const deadline = Date.now() + Math.max(1, Math.min(540, Number(timeoutSec) || 120)) * 1000;
   const from = Number(since) || 0;
   for (;;) {
-    const board = readBoard(conv);
-    const fresh = board.filter((msg) => Number(msg.seq) > from);
-    const names = Object.keys((readRoster(conv) || { members: {} }).members);
+    const { board, roster, registry, visible } = readFor(conv, me.name);
+    const fresh = [];
+    for (let i = 0; i < board.length; i++) {
+      if (visible[i] && Number(board[i].seq) > from) fresh.push([board[i], i]);
+    }
+    const names = Object.keys(roster.members);
+    // "@#channel" addressing, as of each message, from the same rule the pane
+    // chips with (channels.mjs boardAddressees); null when there are no
+    // channels. Computed on the first "@#" post only, so a board that never
+    // uses channels pays nothing for waiting.
+    let byChannel;
+    const calledByChannel = (msg, i) => {
+      if (!String(msg.text ?? '').includes('@#')) return false;
+      if (byChannel === undefined) byChannel = boardAddressees(roster, names, board, registry);
+      return Boolean(byChannel?.(i, msg.text)?.members.includes(me.name));
+    };
     // mentionsOnly decides what wakes you, not what you get: the wake hands
-    // back every post after since, like AGY's swarm_wait.
+    // back every post after since you can see, like AGY's swarm_wait.
     const woken = mentionsOnly
-      ? fresh.some((msg) => {
+      ? fresh.some(([msg, i]) => {
+          if (msg.agent === me.name) return false;
           const { mentions, all } = mentionsOf(msg.text, names);
-          return msg.agent !== me.name && (all || mentions.includes(me.name));
+          return all || mentions.includes(me.name) || calledByChannel(msg, i);
         })
       : fresh.length > 0;
     const head = board.length ? Number(board[board.length - 1].seq) || 0 : 0;
     if (woken) {
-      const posts = fresh.slice(-40);
+      const posts = fresh.slice(-40).map(([msg]) => msg);
       recordActivity(ctx, conv, 'swarm_wait', {}, 'Waiting for posts');
       return { head, since: from, timedOut: false, omitted: fresh.length - posts.length, posts };
     }

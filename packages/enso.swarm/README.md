@@ -70,7 +70,10 @@ node test/preview.mjs [输出路径] [--empty]   # 默认 /tmp/swarm-pane-previe
   — 和 AGY 一样，`mentionsOnly` 只决定什么能叫醒你：醒来时返回 `since` 之后的**全部**帖子；
   超时不推进 `since`。`@name` 前后只有 ASCII 名字字符（`a-z0-9_-`）才算粘连，所以
   `请@worker回答`、`@worker和@receipts` 都算点名，`foo@worker.com` 不算；`@shard` 叫到所有
-  `shard-<数字>`。规则只有一份（`swarm_board/channels.mjs`），看板标注与实际唤醒一致。
+  `shard-<数字>`（`@shard-1` 只叫到 `shard-1`）。`@#channel` 与看板标注同一套判定：叫到当时
+  订阅该频道（或 `*`）的成员。谁被叫到、成员能看到哪些帖子（`swarm_read` / `swarm_wait` 只给
+  它有权访问的频道），都只有一份规则（`swarm_board/channels.mjs`：`tokensOf` /
+  `channelAddressees` / `visibleBy`），看板标注、悬浮标题与实际唤醒因此不会各说一套。
 - `swarm_view{view?, html?}` — 仅 narrator
 
 `swarm{action:"add"}` 不会自己开会话（插件无权无手势新建会话），它把 brief 贴到板上并返回

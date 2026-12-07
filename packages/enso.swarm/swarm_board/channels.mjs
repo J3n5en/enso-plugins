@@ -35,10 +35,33 @@ function namedToken(lowerText, lowerName) {
   return false;
 }
 
+// The tokens a member name answers to: its own name and, for a
+// "<prefix>-<digits>" copy, the prefix too. This is the only place that rule
+// lives: "@shard" calls on shard-1, "@shard-1" calls on nobody else.
+function tokensOf(name) {
+  const lower = String(name).toLowerCase();
+  const m = lower.match(/^(.+)-\d+$/);
+  return m ? [lower, m[1]] : [lower];
+}
+
 function named(lowerText, lowerName) {
-  if (namedToken(lowerText, lowerName)) return true;
-  const m = lowerName.match(/^(.+)-\d+$/);
-  return m ? namedToken(lowerText, m[1]) : false;
+  return tokensOf(lowerName).some((token) => namedToken(lowerText, token));
+}
+
+// board.Mentions' name half as a set: which of names a bare "@token" calls on,
+// in roster order ("" and unknown tokens call on nobody).
+export function mentionTargets(token, names) {
+  const lower = String(token || '').toLowerCase();
+  if (!lower) return [];
+  return names.filter((n) => tokensOf(n).includes(lower));
+}
+
+// Lowercased token -> the names it calls on, for the pane's hover title: every
+// roster name plus every group prefix ("shard" -> shard, shard-1).
+export function mentionIndex(names) {
+  const out = {};
+  for (const token of new Set(names.flatMap((n) => tokensOf(n)))) out[token] = mentionTargets(token, names);
+  return out;
 }
 
 // {mentions: the names text calls on by name or copy prefix, all: @all}.
@@ -131,15 +154,32 @@ export function channelMentions(text) {
   return out;
 }
 
+// The channels text addresses with "@#c" that active(c) reports active. A null
+// active addresses no channel, and "@#main" calls on nobody.
+export function activeChannelMentions(text, active) {
+  return active ? channelMentions(text).filter((c) => c !== MAIN && active(c)) : [];
+}
+
+// Whether a member whose effective set as of the message is `set` is called on
+// by those channels: it holds one of them, or every one ("*").
+export const inChannels = (channels, set) =>
+  Boolean(channels.length) && (set.includes(ALL) || channels.some((c) => set.includes(c)));
+
+// board.MentionsIn's "@#channel" half: the channels text addresses and the
+// members it calls on through them, as of one message. setOf(name) is that
+// member's effective set then.
+export function channelAddressees(text, names, setOf, active) {
+  const channels = activeChannelMentions(text, active);
+  if (!channels.length) return { channels: [], members: [] };
+  const members = names.filter((n) => inChannels(channels, (setOf && setOf(n)) || []));
+  return { channels, members };
+}
+
 // board.MentionsIn: whether text calls on name, whose effective set as of the
-// message is set: a mention (@name, prefix, @all), or "@#c" for a channel c
-// in set (or set holds "*") that active(c) reports active. A null active
-// addresses no channel.
+// message is set: a mention (@name, prefix, @all), or "@#c" for a channel it
+// holds (or "*") that active(c) reports active.
 export function mentionsIn(text, name, set, active) {
-  if (mentions(text, name)) return true;
-  if (!active) return false;
-  const all = set.includes(ALL);
-  return channelMentions(text).some((c) => c !== MAIN && (all || set.includes(c)) && active(c));
+  return mentions(text, name) || inChannels(activeChannelMentions(text, active), set);
 }
 
 // board.ActiveAt: for each of msgs (ascending, ending at the head), the
@@ -191,6 +231,36 @@ export function memberView(name, role, current, msgs, registry) {
   const active = activeAt(registry, msgs);
   const visible = msgs.map((m, i) => seesIn(name, effectiveChannels(role, sets[i], name), m, active[i]));
   return { visible, unread: msgs.map((m, i) => visible[i] && countsUnread(m)) };
+}
+
+// What member name (its members.json row) sees of msgs: one boolean per
+// message, as memberView.visible. registry is the channel registry at the head;
+// with no channels every post is on main and visible.
+export function visibleBy(name, member, msgs, registry) {
+  if (!registry.length) return msgs.map(() => true);
+  const role = typeof member?.role === 'string' ? member.role : '';
+  const current = currentChannels(name, Array.isArray(member?.channels) ? member.channels : null, msgs);
+  return memberView(name, role, current, msgs, registry).visible;
+}
+
+// Who each message's "@#channel" calls on, as of that message, for a roster in
+// the members.json shape ({members: {name: {role, channels}}}): (index, text)
+// -> channelAddressees as of msgs[index], or null when the board has no
+// channels or no "@#" at all. One computation over the board, shared by the
+// pane's chips and swarm_wait.
+export function boardAddressees(roster, names, msgs, registry) {
+  if (!registry.length || !msgs.some((m) => String(m.text ?? '').includes('@#'))) return null;
+  const active = activeAt(registry, msgs);
+  const sets = new Map(names.map((n) => {
+    const m = roster.members[n] || {};
+    const role = typeof m.role === 'string' ? m.role : '';
+    const current = currentChannels(n, Array.isArray(m.channels) ? m.channels : null, msgs);
+    return [n, channelsAt(n, current, msgs).map((set) => effectiveChannels(role, set, n))];
+  }));
+  return (i, text) => {
+    const calls = channelAddressees(text, names, (n) => (sets.get(n) || [])[i], active[i]);
+    return calls.channels.length ? calls : null;
+  };
 }
 
 // The channel registry rebuilt from the log's control messages, as
