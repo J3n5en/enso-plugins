@@ -1020,4 +1020,20 @@ describe('WhatsApp 联系方式', { concurrency: false }, () => {
       assert.match(ctx.handlers.state().detail, /web\.whatsapp\.com/, '要说清去查哪条路');
     });
   });
+
+  test('设置页在宿主的固定框里不被裁：页面能自己滚，二维码按可用高度缩到框内', async () => {
+    // 秘书的联系方式卡片给插件页一个固定 252px 的框并裁掉溢出（enso-code SecretaryContactPanel 的 h-72 overflow-hidden）
+    const HOST_BOX_H = 252;
+    const html = await readFile(new URL('../packages/enso.whatsapp/view.html', import.meta.url), 'utf8');
+    assert.match(html, /html, body \{ height: 100%; \}/, '撑满宿主的框');
+    assert.match(html, /body \{[^}]*overflow-y: auto/, '框再矮也要能滚到下面的退出登录和群聊');
+    assert.match(html, /class="m qr-hint"/, '矮框里要能收起说明行');
+    assert.match(html, /@media \(max-height: 420px\) \{ \.qr-hint \{ display: none; \} \}/);
+    const budget = Number(/min\(196px, calc\(100vh - (\d+)px\)\)/.exec(html)?.[1]);
+    assert.ok(Number.isFinite(budget), '二维码尺寸跟着可用高度走');
+    const qrInHostBox = HOST_BOX_H - budget;
+    // 277 字节的配对码约 61 个模块：小于 130px 手机就难扫了
+    assert.ok(qrInHostBox >= 130, `252px 的框里二维码只剩 ${qrInHostBox}px`);
+    assert.ok(qrInHostBox <= 196, '高框里二维码不超过 196px');
+  });
 });
