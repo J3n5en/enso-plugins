@@ -9,6 +9,7 @@ import test, { describe } from 'node:test';
 import vm from 'node:vm';
 import { mountMain } from './enso-testing.mjs';
 import { activate, deactivate, loadProtocol } from '../packages/enso.whatsapp/main.mjs';
+import { WA_WEB_VERSION_FALLBACK, WA_WEB_VERSION_URL, parseWaWebVersion } from '../packages/enso.whatsapp/lib/wa.mjs';
 
 const SECRET = 'SECRET-NOISE-KEY-0123456789abcdef';
 const ME = { id: '8613800000001:7@s.whatsapp.net', lid: '99001:7@lid', name: '副号' };
@@ -162,10 +163,17 @@ async function withPlugin(opts, fn) {
     const inbounds = [];
     const events = [];
     const fetches = [];
+    const versionFetches = [];
     const handlers = {};
     const bag = { unregistered: 0 };
     const host = {
       'net.fetch': async (url, init) => {
+        // 版本号请求单独记，媒体相关的断言只看媒体请求
+        if (url === WA_WEB_VERSION_URL) {
+          versionFetches.push({ url, init });
+          if (opts.versionFails) throw new Error('取版本失败');
+          return { status: 200, headers: {}, body: opts.versionBody ?? 'var t={"client_revision":1057666814};' };
+        }
         fetches.push({ url, init });
         if (init?.responseType === 'base64' && opts.media) return opts.media(url, init);
         return { status: 200, headers: {}, body: JSON.stringify({ url: 'https://mmg.whatsapp.net/d/x', direct_path: '/d/x' }) };
@@ -213,7 +221,7 @@ async function withPlugin(opts, fn) {
       host,
     });
     const sock = () => proto.sockets.at(-1);
-    const ctx = { dir, proto, sock, statuses, inbounds, events, fetches, handlers, bag, hooks, logs };
+    const ctx = { dir, proto, sock, statuses, inbounds, events, fetches, versionFetches, handlers, bag, hooks, logs };
     try {
       await fn(ctx);
     } finally {
@@ -275,7 +283,7 @@ describe('WhatsApp 联系方式', { concurrency: false }, () => {
     const pkg = new URL('../packages/enso.whatsapp/', import.meta.url);
     const manifest = JSON.parse(await readFile(new URL('enso-plugin.json', pkg), 'utf8'));
     assert.equal(manifest.id, 'enso.whatsapp');
-    assert.equal(manifest.version, '0.1.0');
+    assert.equal(manifest.version, '0.1.1');
     assert.deepEqual(manifest.contributes.contactChannels.map((c) => c.id), ['whatsapp']);
     assert.deepEqual(manifest.net.domains, ['web.whatsapp.com', 'mmg.whatsapp.net', '*.cdn.whatsapp.net']);
     const meta = JSON.parse(await readFile(new URL('../registry/meta/enso.whatsapp.json', import.meta.url), 'utf8'));
@@ -952,9 +960,80 @@ describe('WhatsApp 联系方式', { concurrency: false }, () => {
         assert.match(c.handlers.state().detail, /获取二维码失败/);
         assert.ok(hits >= 1);
       });
-      assert.deepEqual(ctx.logs, []);
+      // 登录失败的原因要留下，协议层的噪声和密钥一律不许进日志
+      assert.deepEqual(
+        ctx.logs.filter((line) => !/获取二维码失败/.test(line)),
+        [],
+      );
     } finally {
       server.close();
     }
+  });
+
+  test('客户端版本号从 sw.js 现取：协议库里写死的旧版本会被服务器 405 拒掉', async () => {
+    await withPlugin({}, async (ctx) => {
+      const p = ctx.handlers.login();
+      await until(() => ctx.proto.sockets.length === 1, 'socket');
+      assert.deepEqual(
+        ctx.versionFetches.map((f) => f.url),
+        [WA_WEB_VERSION_URL],
+      );
+      assert.deepEqual(ctx.sock().config.version, [2, 3000, 1057666814]);
+      ctx.sock().qr('QR');
+      await p;
+    });
+    // sw.js 里认不出客户端版本、或者根本取不到：用内置的兜底版本，别让登录卡死
+    for (const opts of [{ versionBody: '<html>nope</html>' }, { versionFails: true }]) {
+      await withPlugin(opts, async (ctx) => {
+        const p = ctx.handlers.login();
+        await until(() => ctx.proto.sockets.length === 1, 'socket');
+        assert.deepEqual(ctx.sock().config.version, WA_WEB_VERSION_FALLBACK);
+        ctx.sock().qr('QR');
+        await p;
+      });
+    }
+    assert.deepEqual(parseWaWebVersion('x=\\"client_revision\\":42;'), [2, 3000, 42]);
+    assert.deepEqual(parseWaWebVersion('{"client_revision":7}'), [2, 3000, 7]);
+    assert.equal(parseWaWebVersion('没有版本号'), null);
+    assert.equal(parseWaWebVersion(undefined), null);
+  });
+
+  test('登录失败：原因写进插件日志并带状态码；连接超时时提示去查代理和网络', async () => {
+    await withPlugin({}, async (ctx) => {
+      const p = ctx.handlers.login();
+      await until(() => ctx.proto.sockets.length === 1, 'socket');
+      ctx.sock().close(405);
+      await p;
+      await until(() => ctx.handlers.state().status === 'error', 'error');
+      assert.match(ctx.handlers.state().detail, /^获取二维码失败：.*（405）/);
+      const logged = ctx.logs.find((line) => line.includes('获取二维码失败'));
+      assert.ok(logged, '插件日志里要有失败原因');
+      assert.match(logged, /closed 405/);
+    });
+    await withPlugin({}, async (ctx) => {
+      const p = ctx.handlers.login();
+      await until(() => ctx.proto.sockets.length === 1, 'socket');
+      // 连上了但一直不出声：连接超时
+      await p;
+      await until(() => ctx.handlers.state().status === 'error', '超时收尾', 2000);
+      assert.match(ctx.handlers.state().detail, /获取二维码失败：连接超时/);
+      assert.match(ctx.handlers.state().detail, /web\.whatsapp\.com/, '要说清去查哪条路');
+    });
+  });
+
+  test('设置页在宿主的固定框里不被裁：页面能自己滚，二维码按可用高度缩到框内', async () => {
+    // 秘书的联系方式卡片给插件页一个固定 252px 的框并裁掉溢出（enso-code SecretaryContactPanel 的 h-72 overflow-hidden）
+    const HOST_BOX_H = 252;
+    const html = await readFile(new URL('../packages/enso.whatsapp/view.html', import.meta.url), 'utf8');
+    assert.match(html, /html, body \{ height: 100%; \}/, '撑满宿主的框');
+    assert.match(html, /body \{[^}]*overflow-y: auto/, '框再矮也要能滚到下面的退出登录和群聊');
+    assert.match(html, /class="m qr-hint"/, '矮框里要能收起说明行');
+    assert.match(html, /@media \(max-height: 420px\) \{ \.qr-hint \{ display: none; \} \}/);
+    const budget = Number(/min\(196px, calc\(100vh - (\d+)px\)\)/.exec(html)?.[1]);
+    assert.ok(Number.isFinite(budget), '二维码尺寸跟着可用高度走');
+    const qrInHostBox = HOST_BOX_H - budget;
+    // 277 字节的配对码约 61 个模块：小于 130px 手机就难扫了
+    assert.ok(qrInHostBox >= 130, `252px 的框里二维码只剩 ${qrInHostBox}px`);
+    assert.ok(qrInHostBox <= 196, '高框里二维码不超过 196px');
   });
 });

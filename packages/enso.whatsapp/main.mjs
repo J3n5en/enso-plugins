@@ -5,6 +5,8 @@ import {
   BIND_MAX_FAILURES,
   MAX_CHARS,
   MAX_GROUPS,
+  WA_WEB_VERSION_FALLBACK,
+  WA_WEB_VERSION_URL,
   backoffDelay,
   bindUsable,
   chunkText,
@@ -18,6 +20,7 @@ import {
   mediaDownloadUrl,
   mediaHostAllowed,
   normalizeJid,
+  parseWaWebVersion,
   safeError,
   selfIds,
   silentLogger,
@@ -37,12 +40,16 @@ const IMAGES_NOT_DELIVERED = '这条图片或附件没能交给秘书。EnsoCode
 const MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024 - 32;
 /** 宿主只认 too-large / not-image：没下载下来（超时、失败、过大）一律按 too-large 报 */
 const NOT_DOWNLOADED = 'too-large';
+/** 登录时连不上（既没二维码也没断开）的提示：得让用户知道去查哪条路 */
+const TIMEOUT_HINT = '（30 秒内没连上 WhatsApp，检查网络或代理能不能访问 web.whatsapp.com）';
 
 const DEFAULTS = {
   connectTimeoutMs: 30_000,
   loginWaitMs: 15_000,
   qrStaleMs: 75_000,
   maxQrRounds: 3,
+  versionTimeoutMs: 8_000,
+  versionTtlMs: 60 * 60 * 1000,
   sendTimeoutMs: 25_000,
   mediaTimeoutMs: 100_000,
   downloadTimeoutMs: 30_000,
@@ -166,6 +173,30 @@ export async function activate(enso, options = {}) {
     const recent = new Map();
     const seen = new Set();
     const loginWaiters = new Set();
+    let versionCache = null;
+
+    /**
+     * 协议库把 WhatsApp Web 的客户端版本写死在包里，服务器只认够新的版本（旧的直接 405，二维码永远出不来）。
+     * 每次连接前从 sw.js 现取一次，一小时内复用；取不到就用内置的兜底版本。
+     */
+    const waVersion = async () => {
+      if (versionCache && cfg.now() - versionCache.at < cfg.versionTtlMs) return versionCache.version;
+      let version = WA_WEB_VERSION_FALLBACK;
+      try {
+        const res = await withTimeout(
+          enso.net.fetch(WA_WEB_VERSION_URL, { headers: { accept: 'text/javascript' } }),
+          cfg.versionTimeoutMs,
+          '取版本超时',
+        );
+        const latest = res?.status === 200 ? parseWaWebVersion(res.body) : null;
+        if (latest) version = latest;
+        else console.error(LOG, '取客户端版本失败，用内置版本', `HTTP ${res?.status ?? '?'}`);
+      } catch (error) {
+        console.error(LOG, '取客户端版本失败，用内置版本', safeError(error));
+      }
+      versionCache = { version, at: cfg.now() };
+      return version;
+    };
 
     const save = () => {
       const body = JSON.stringify(session, null, 2);
@@ -370,11 +401,17 @@ export async function activate(enso, options = {}) {
         return;
       }
       if (wasLoggingIn) {
+        const reason = safeError(error ?? '连接失败');
+        // 服务器嫌客户端版本旧（405）就丢掉缓存的版本号，下次连接重新取
+        if (action === 'qr-failed') versionCache = null;
+        console.error(LOG, '获取二维码失败', reason, code ? `（${code}）` : '');
         login = null;
         await wipeAuth();
         await publish(
           'error',
-          action === 'qr-expired' && hadQr ? '二维码已过期，点「扫码登录」重新获取' : `获取二维码失败：${safeError(error ?? '连接失败')}`,
+          action === 'qr-expired' && hadQr
+            ? '二维码已过期，点「扫码登录」重新获取'
+            : `获取二维码失败：${reason}${code ? `（${code}）` : ''}${reason === '连接超时' ? TIMEOUT_HINT : ''}`,
         );
         return;
       }
@@ -439,12 +476,15 @@ export async function activate(enso, options = {}) {
       }
       if (g !== gen || self.stopped) return;
       loggingIn = !auth.creds?.me?.id;
+      const version = await waVersion();
+      if (g !== gen || self.stopped) return;
       let s;
       try {
         s = proto.makeSocket({
           auth: { creds: auth.creds, keys: auth.keys },
           logger: silentLogger(),
           browser: proto.browser,
+          version,
           markOnlineOnConnect: false,
           syncFullHistory: false,
           shouldSyncHistoryMessage: () => false,

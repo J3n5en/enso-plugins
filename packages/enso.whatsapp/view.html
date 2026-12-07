@@ -4,7 +4,10 @@
     <meta charset="utf-8" />
     <link rel="stylesheet" href="enso-ui.css" />
     <style>
-      body { padding: 10px; font-size: 12px; }
+      html, body { height: 100%; }
+      /* 宿主的联系方式卡片把插件页放进一个固定 252px 的框里并裁掉溢出（SecretaryContactPanel 的 h-72 overflow-hidden），
+         所以页面自己滚、二维码按可用高度缩：手机不能扫到半张码 */
+      body { padding: 10px; font-size: 12px; overflow-y: auto; }
       #app { display: flex; flex-direction: column; gap: 8px; }
       .card { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
       .row { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -13,7 +16,9 @@
       .err { color: var(--destructive); font-size: 11px; }
       .warn { color: var(--warning); font-size: 11px; line-height: 1.5; }
       .qr { display: flex; justify-content: center; background: #fff; border-radius: var(--radius-md); padding: 8px; }
-      .qr svg { width: 196px; height: 196px; }
+      /* 扣掉页面/卡片内边距、标题行、状态行和间距（实测约 100px）后留 10px 余量 */
+      .qr svg { width: min(196px, calc(100vh - 110px)); height: min(196px, calc(100vh - 110px)); }
+      @media (max-height: 420px) { .qr-hint { display: none; } }
       .mode { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
       .mode input { margin-top: 2px; }
       .code { font: 600 22px/1.2 var(--font-mono, monospace); letter-spacing: 4px; text-align: center; padding: 6px; border-radius: var(--radius-md); background: var(--muted); }
@@ -105,7 +110,7 @@
         const badge = `<span class="ui-badge ${BADGE[v.status] || ''}">${esc(LABEL[v.status] || v.status)}</span>`;
         const svg = v.qrText ? qrSvg(v.qrText) : '';
         const qr = svg
-          ? `<div class="qr">${svg}</div><div class="m">手机 WhatsApp → 设置 → 已关联的设备 → 关联新设备，扫描上面的二维码。二维码会自动刷新。</div>`
+          ? `<div class="qr">${svg}</div><div class="m qr-hint">手机 WhatsApp → 设置 → 已关联的设备 → 关联新设备，扫描上面的二维码。二维码会自动刷新。</div>`
           : v.qrText ? '<div class="err">二维码生成失败</div>' : '';
         const canLogin = !v.connected && !v.qrText && (v.status === 'unconfigured' || v.status === 'error');
         const login = canLogin
