@@ -310,7 +310,7 @@ test('清单只留一个 GitHub 侧栏，监听做成侧栏内子页面', async 
   for (const m of ['watches', 'stopWatch', 'focusSession']) assert.ok(names.includes(m), m);
   assert.ok(!names.includes('openWatchPanel'));
   for (const p of ['ui.view', 'session.readAll', 'session.focus']) assert.ok(manifest.permissions.includes(p), p);
-  assert.equal(manifest.version, '0.7.0');
+  assert.equal(manifest.version, '0.7.1');
   assert.equal(manifest.engines.enso, '>=0.3.15');
   for (const p of ['agent.observe', 'session.badge']) assert.ok(manifest.permissions.includes(p), p);
   assert.deepEqual(manifest.contributes.events, [{ event: 'session_status' }]);
