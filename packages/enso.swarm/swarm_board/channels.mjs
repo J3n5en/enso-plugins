@@ -237,6 +237,7 @@ export function memberView(name, role, current, msgs, registry) {
 // message, as memberView.visible. registry is the channel registry at the head;
 // with no channels every post is on main and visible.
 export function visibleBy(name, member, msgs, registry) {
+  if (!registry.length) return msgs.map(() => true);
   const role = typeof member?.role === 'string' ? member.role : '';
   const current = currentChannels(name, Array.isArray(member?.channels) ? member.channels : null, msgs);
   return memberView(name, role, current, msgs, registry).visible;

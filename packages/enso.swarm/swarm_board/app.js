@@ -246,8 +246,11 @@
       // Who a token calls on comes from the server's mention index (one rule
       // with the wake and the chips, channels.mjs mentionTargets), so "@shard"
       // lists shard and shard-1 while "@shard-1" lists only itself.
-      const names = state.snap?.mentionTargets?.[lower];
-      if (!names?.length) return all;
+      // Own keys only: the index is a plain object, so "@constructor" must not
+      // find Object.prototype's.
+      const targets = state.snap?.mentionTargets;
+      const names = targets && Object.prototype.hasOwnProperty.call(targets, lower) ? targets[lower] : null;
+      if (!Array.isArray(names) || !names.length) return all;
       const tip = mentionTip(names, (n) => {
         const mem = memberByLower(n);
         return mem ? statusLabel(mem.status) : '';
