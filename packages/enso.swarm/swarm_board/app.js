@@ -23,7 +23,6 @@
     rosterKey: '',  // board epoch + roster/channel digest
     memberByName: new Map(),
     memberByLower: new Map(),
-    memberLowerGroups: new Map(),  // lowercase '<prefix>' -> '<prefix>-<n>' shards
     // Incremental indexes over currently loaded snap.messages.
     msgBySeq: new Map(),
     posters: new Set(),
@@ -244,18 +243,27 @@
     return html.replace(MENTION_RE, (all, pre, name) => {
       const lower = name.toLowerCase();
       if (lower === 'all') return `${pre}<span class="mention all">@${name}</span>`;
-      const m = memberByLower(lower);
-      if (m) {
-        return `${pre}<span class="mention" title="${esc(m.name)} · ${esc(statusLabel(m.status))}">@${name}</span>`;
-      }
-      const group = state.memberLowerGroups.get(lower);
-      if (group?.length) {
-        const tip = group.map((mem) => mem.name).join(', ');
-        return `${pre}<span class="mention" title="${esc(tip)}">@${name}</span>`;
-      }
-      return all;
+      // Who a token calls on comes from the server's mention index (one rule
+      // with the wake and the chips, channels.mjs mentionTargets), so "@shard"
+      // lists shard and shard-1 while "@shard-1" lists only itself.
+      const names = state.snap?.mentionTargets?.[lower];
+      if (!names?.length) return all;
+      const tip = mentionTip(names, (n) => {
+        const mem = memberByLower(n);
+        return mem ? statusLabel(mem.status) : '';
+      });
+      return `${pre}<span class="mention" title="${esc(tip)}">@${name}</span>`;
     });
   }
+
+  // The hover title behind an "@name": every member the token calls on, each
+  // with its status when it has one. test/wait.test.mjs evals this block to
+  // keep the title and the board's chips on one rule.
+  // <mention-tip>
+  function mentionTip(names, statusOf) {
+    return names.map((n) => (statusOf(n) ? `${n} · ${statusOf(n)}` : n)).join(', ');
+  }
+  // </mention-tip>
 
   // Render #<digits> sequence references in post bodies as clickable citation
   // pills that jump to and highlight message #<seq> in the Board tab. Runs on
@@ -509,17 +517,9 @@
   function rebuildMemberIndex(memList) {
     state.memberByName.clear();
     state.memberByLower.clear();
-    state.memberLowerGroups.clear();
     for (const m of memList) {
       state.memberByName.set(m.name, m);
-      const lower = m.name.toLowerCase();
-      state.memberByLower.set(lower, m);
-      const match = m.name.match(/^(.+)-\d+$/);
-      if (match) {
-        const lPrefix = match[1].toLowerCase();
-        if (!state.memberLowerGroups.has(lPrefix)) state.memberLowerGroups.set(lPrefix, []);
-        state.memberLowerGroups.get(lPrefix).push(m);
-      }
+      state.memberByLower.set(m.name.toLowerCase(), m);
     }
   }
 

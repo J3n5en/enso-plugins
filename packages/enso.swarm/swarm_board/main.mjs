@@ -17,7 +17,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SidecarApp, Response } from './sidecar_sdk.mjs';
-import { activeAt, ALL, channelMentions, channelsAt, currentChannels, effectiveChannels, MAIN, memberView, visibleUnread } from './channels.mjs';
+import { boardAddressees, currentChannels, effectiveChannels, MAIN, memberView, mentionIndex, visibleUnread } from './channels.mjs';
 import { buildPinnedMessages, buildTailFields, computeDerivedBoard, findFirstUnreadSeq, narratorRefSeqs, NO_TRANSCRIPT, parsePositiveInt, prefixViewKey, readBoardCached, readTranscriptCached, sliceEarlierMessages, statOf } from './board_cache.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -738,36 +738,12 @@ function snapshot(appData, id) {
   });
 }
 
-// For "@#channel" addressing: a function (message index, text) ->
-// {channels, members}, the active channels the text addresses as of that
-// message and the members they call on (each member's set as of that
-// message); null when the board has no channels or no "@#" at all.
-function channelAddressees(roster, names, msgs, channels) {
-  if (!channels.length || !msgs.some((m) => String(m.text ?? '').includes('@#'))) return null;
-  const active = activeAt(channels, msgs);
-  const sets = new Map(names.map((n) => {
-    const m = roster.members[n];
-    const role = typeof m.role === 'string' ? m.role : '';
-    const current = currentChannels(n, Array.isArray(m.channels) ? m.channels : null, msgs);
-    return [n, channelsAt(n, current, msgs).map((set) => effectiveChannels(role, set, n))];
-  }));
-  return (i, text) => {
-    const chans = channelMentions(text).filter((c) => c !== MAIN && active[i]?.(c));
-    if (!chans.length) return null;
-    const members = names.filter((n) => {
-      const set = sets.get(n)[i];
-      return set.includes(ALL) || chans.some((c) => set.includes(c));
-    });
-    return { channels: chans, members };
-  };
-}
-
 const rosterNames = (roster) =>
   Object.keys(roster.members).filter((n) => roster.members[n] && typeof roster.members[n] === 'object');
 
 function derivedBoardOf(appData, id, { roster, names = rosterNames(roster), msgs, boardKey, boardEpoch = 0, remote = null }) {
   return computeDerivedBoard(`${appData}\0${id}\0${remote ? 'r' : 'f'}`, boardKey, boardEpoch, roster, names, msgs, remote, {
-    roleOf, isRoleWorker, boardTimeMs, channelAddressees,
+    roleOf, isRoleWorker, boardTimeMs, channelAddressees: boardAddressees,
     appendPostedFrames: BUILTIN_OVERVIEW ? appendPostedFrames : null,
     maxPostedFrames: MAX_POSTED_FRAMES,
   });
@@ -888,6 +864,10 @@ function buildSnapshot(appData, id, dir, { roster, msgs, sourceKey, boardKey = s
     etag,
     head,
     members,
+    // Lowercased "@token" -> the members it calls on, so the pane's hover
+    // title names "shard" and "shard-1" separately from one rule
+    // (channels.mjs mentionIndex, the same one that wakes them).
+    mentionTargets: mentionIndex(names),
     messages,
     ...(channels.length ? { channels } : {}),
     edges: edgeList,
