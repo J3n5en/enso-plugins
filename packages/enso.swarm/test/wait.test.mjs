@@ -215,6 +215,38 @@ test('the hover title lists every member a token calls on, shard and shard-1 ali
   assert.equal(mentionTargets.nobody, undefined);
 });
 
+/** app.js's own highlightMentions, evaled from its source with the pane state it reads. */
+const highlightSrc = /\n([ \t]*const MENTION_RE = [\s\S]*?)\/\/ <\/mention-tip>/.exec(appJs)[1];
+const escHtml = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+function paneHighlight(html, snap) {
+  const make = new Function(
+    'state', 'memberByLower', 'statusLabel', 'esc', 'hasChannels', 'swarmChannels',
+    `${highlightSrc}\nreturn highlightMentions;`
+  );
+  return make({ snap }, () => null, (s) => s, escHtml, () => false, () => [])(html);
+}
+
+test('a word every object answers to (@constructor) is no member: the pane leaves it plain', async () => {
+  const snap = await payload();
+  const html = 'JSDoc 的 <code>@constructor</code> 和 @__proto__ 不是成员，@shard-1 才是';
+  let out;
+  assert.doesNotThrow(() => { out = paneHighlight(html, snap); });
+  assert.ok(out.includes('<code>@constructor</code>'), out);
+  assert.ok(out.includes('@__proto__ '), out);
+  assert.ok(out.includes('<span class="mention" title="shard-1">@shard-1</span>'), out);
+});
+
+test('a swarm that never created a channel hands every post to everyone, as the pane shows it', async () => {
+  const legacyLead = 'legacy-coordinator';
+  const legacy = await swarmWith(legacyLead, ['plain']);
+  const since = board(legacyLead).at(-1).seq;
+  const seq = await post('tagged #ops before any channel exists', legacy.coordinator, 'ops');
+
+  assert.equal((await payload(legacy.coordinator)).channels, undefined, 'the pane has no channels, so everyone sees it');
+  assert.deepEqual(seqsIn((await call('swarm_read', { since }, legacy.plain)).content), [seq], 'swarm_read');
+  assert.deepEqual(seqsIn((await call('swarm_wait', { since, timeoutSec: 1 }, legacy.plain)).content), [seq], 'swarm_wait');
+});
+
 // #ops exists from this line on; secops holds it, walker holds every channel
 // ("*"), reader holds none of them.
 const chanLead = 'channel-coordinator';
