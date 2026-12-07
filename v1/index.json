@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-07T02:29:44.215Z",
-  "sequence": 177,
+  "generatedAt": "2026-12-07T08:22:36.019Z",
+  "sequence": 178,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -3977,11 +3977,11 @@
       ],
       "category": "integrations",
       "readme": {
-        "path": "packages/enso.whatsapp/0.1.0.readme.md",
-        "sha256": "6efd2941331f5e2e775a5e2ac673ff7b65bef0569600f4df5827d2a50ec251c6",
-        "size": 6775
+        "path": "packages/enso.whatsapp/0.1.1.readme.md",
+        "sha256": "65980063a174a523d5090778200400f22dd2556599de2b23b4c7c3100483bda1",
+        "size": 7720
       },
-      "latest": "0.1.0",
+      "latest": "0.1.1",
       "versions": [
         {
           "version": "0.1.0",
@@ -3998,6 +3998,22 @@
           "sha256": "6602452f82ebee66f3e222f98b7c5dc2ae8f960c3a74cf8671f2fd6ce50ba449",
           "size": 5192639,
           "publishedAt": "2026-11-21T04:59:41.845Z"
+        },
+        {
+          "version": "0.1.1",
+          "engines": {
+            "enso": ">=0.3.9"
+          },
+          "permissions": [
+            "secretary.contact",
+            "net.fetch",
+            "process.background",
+            "ui.view"
+          ],
+          "path": "packages/enso.whatsapp/0.1.1.zip",
+          "sha256": "e27999da8316431d8b5697e69dbdfc9d051f10a39fd15f21b1bdacaaded7e9a0",
+          "size": 5196860,
+          "publishedAt": "2026-12-07T08:22:36.019Z"
         }
       ]
     },
