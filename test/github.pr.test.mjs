@@ -111,35 +111,28 @@ function harness(opt = {}) {
 
 const see = (h, id = 's1', root = '/repo') => h.status.onSession({ sessionId: id }, { projectRoot: root });
 
-test('检查失败、运行中、可合并、冲突、落后、草稿、已合并和无检查各有徽标', async () => {
+test('徽标只留编号和状态图标，完整状态词进提示', async () => {
   const cases = [
-    {
-      name: '失败',
-      node: prNode({ checks: [check('ci', 'COMPLETED', 'FAILURE', T)] }),
-      text: '#123 ✕',
-      tone: 'danger',
-      tip: /1 项检查失败/,
-    },
-    {
-      name: '运行中',
-      node: prNode({ checks: [check('ci', 'IN_PROGRESS', null, T), check('lint', 'REQUESTED', null, T)] }),
-      text: '#123 …',
-      tone: 'warning',
-      tip: /2 项检查运行中/,
-    },
-    {
-      name: '可合并',
-      node: prNode(),
-      text: '#123 ✓',
-      tone: 'success',
-      tip: /检查通过 1\/1[\s\S]*可合并/,
-    },
     {
       name: '冲突',
       node: prNode({ mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }),
       text: '#123 ✕',
       tone: 'danger',
       tip: /有冲突/,
+    },
+    {
+      name: '检查失败',
+      node: prNode({ checks: [check('ci', 'COMPLETED', 'FAILURE', T)] }),
+      text: '#123 ✕',
+      tone: 'danger',
+      tip: /1 项检查失败/,
+    },
+    {
+      name: '要求修改',
+      node: prNode({ reviewDecision: 'CHANGES_REQUESTED' }),
+      text: '#123 ✕',
+      tone: 'danger',
+      tip: /要求修改/,
     },
     {
       name: '落后',
@@ -156,32 +149,48 @@ test('检查失败、运行中、可合并、冲突、落后、草稿、已合�
       tip: /被保护规则阻止/,
     },
     {
-      name: '要求修改',
-      node: prNode({ reviewDecision: 'CHANGES_REQUESTED' }),
-      text: '#123 ✕',
-      tone: 'danger',
-      tip: /要求修改/,
+      name: '检查运行中',
+      node: prNode({ checks: [check('ci', 'IN_PROGRESS', null, T), check('lint', 'REQUESTED', null, T)] }),
+      text: '#123 …',
+      tone: 'warning',
+      tip: /2 项检查运行中/,
+    },
+    {
+      name: '需要审查',
+      node: prNode({ checks: [], reviewDecision: 'REVIEW_REQUIRED', reviewRequests: { totalCount: 1 } }),
+      text: '#123 ⚑',
+      tone: 'warning',
+      tip: /需要审查/,
+    },
+    {
+      name: '可合并',
+      node: prNode(),
+      text: '#123 ✓',
+      tone: 'success',
+      tip: /检查通过 1\/1[\s\S]*可合并/,
     },
     {
       name: '草稿',
       node: prNode({ isDraft: true }),
-      text: '#123 草稿',
+      text: '#123 ◐',
       tone: 'neutral',
-      tip: /无检查|检查通过|草稿/,
+      tip: /草稿/,
     },
     {
       name: '已合并',
-      node: prNode({ state: 'MERGED', isDraft: false }),
-      text: '#123 已合并',
+      node: prNode({ state: 'MERGED', isDraft: false, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }),
+      text: '#123 ⤵',
       tone: 'accent',
-      tip: /#123/,
+      tip: /已合并/,
+      noTip: /合并状态计算中/,
     },
     {
       name: '已关闭',
-      node: prNode({ state: 'CLOSED' }),
-      text: '#123 已关闭',
+      node: prNode({ state: 'CLOSED', mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }),
+      text: '#123 ⊘',
       tone: 'neutral',
-      tip: /#123/,
+      tip: /已关闭/,
+      noTip: /合并状态计算中/,
     },
     {
       name: '无检查',
@@ -197,8 +206,11 @@ test('检查失败、运行中、可合并、冲突、落后、草稿、已合�
     await see(h);
     const badge = h.badge();
     assert.equal(badge.text, item.text, item.name);
+    assert.doesNotMatch(badge.text, /[\u4e00-\u9fa5]/, item.name);
+    assert.ok(badge.text.length <= '#123'.length + 2, item.name);
     assert.equal(badge.tone, item.tone, item.name);
     assert.match(badge.tooltip, item.tip, item.name);
+    if (item.noTip) assert.doesNotMatch(badge.tooltip, item.noTip, item.name);
     assert.ok(badge.text.length <= 16, item.name);
     assert.ok(badge.tooltip.length <= 120, item.name);
     const view = await h.status.state({}, { sessionId: 's1', projectRoot: '/repo' });

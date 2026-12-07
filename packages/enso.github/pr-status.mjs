@@ -15,16 +15,18 @@ const PAGE = 20;
 const BADGE_BATCH = 50;
 const CONFIG_RE = '^(remote\\..*\\.(url|gh-resolved)|branch\\..*\\.(remote|merge))$';
 
-const MARK = {
-  conflicts: ['✕', 'danger'],
-  checks_failed: ['✕', 'danger'],
-  changes_requested: ['✕', 'danger'],
-  blocked: ['✕', 'danger'],
-  checks_pending: ['…', 'warning'],
-  ready_to_merge: ['✓', 'success'],
-  draft: ['草稿', 'neutral'],
-  merged: ['已合并', 'accent'],
-  closed: ['已关闭', 'neutral'],
+// 徽标只放编号和图标，语气决定颜色；完整状态词写在提示里（宿主用它做 title 和 aria-label）
+const STATUS = {
+  conflicts: { icon: '✕', tone: 'danger' },
+  checks_failed: { icon: '✕', tone: 'danger' },
+  changes_requested: { icon: '✕', tone: 'danger' },
+  blocked: { icon: '✕', tone: 'danger' },
+  checks_pending: { icon: '…', tone: 'warning' },
+  review_requested: { icon: '⚑', tone: 'warning' },
+  ready_to_merge: { icon: '✓', tone: 'success' },
+  merged: { icon: '⤵', tone: 'accent' },
+  draft: { icon: '◐', tone: 'neutral' },
+  closed: { icon: '⊘', tone: 'neutral' },
 };
 
 const upper = (value) => (typeof value === 'string' ? value.toUpperCase() : null);
@@ -258,8 +260,15 @@ function mergeLabel(pr) {
   return '合并状态计算中';
 }
 
+// 已合并、已关闭的 PR 不再有合并状态可算，用终态词代替 mergeLabel，免得写成「合并状态计算中」
+function stateLabel(pr) {
+  if (pr.state === 'merged') return '已合并';
+  if (pr.state === 'closed') return '已关闭';
+  return mergeLabel(pr);
+}
+
 function tooltipOf(pr) {
-  const suffix = ` · ${checksLabel(pr.checks)} · ${mergeLabel(pr)}`;
+  const suffix = ` · ${checksLabel(pr.checks)} · ${stateLabel(pr)}`;
   const head = `#${pr.number}`;
   const budget = 120 - head.length - 1 - suffix.length;
   let title = String(pr.title ?? '');
@@ -277,10 +286,10 @@ function fit(number, mark) {
 
 export function badgeOf(snapshot) {
   if (!snapshot) return null;
-  const mark = MARK[snapshot.attention];
+  const status = STATUS[snapshot.attention] ?? null;
   return {
-    text: fit(`#${snapshot.number}`, mark?.[0]),
-    tone: mark?.[1] ?? 'neutral',
+    text: fit(`#${snapshot.number}`, status?.icon),
+    tone: status?.tone ?? 'neutral',
     tooltip: tooltipOf(snapshot),
   };
 }
