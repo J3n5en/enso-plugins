@@ -13,6 +13,18 @@ export const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 /** 宿主的只读命令和「确认 N」：群里只认主人发的，别的成员发了就当没看见 */
 const CONTROL_RE = /^\s*\/[A-Za-z]/u;
 const CONFIRM_RE = /^\s*(?:确认|confirm)\s*\d{1,2}\s*$/iu;
+/** WhatsApp Web 的客户端版本号：协议库把版本写死在包里，服务器只认够新的那个，所以要现取 */
+export const WA_WEB_VERSION_URL = 'https://web.whatsapp.com/sw.js';
+/** 取不到 sw.js 时的兜底版本（2026-12-07 实测服务器接受） */
+export const WA_WEB_VERSION_FALLBACK = [2, 3000, 1057666814];
+const CLIENT_REVISION_RE = /\\?"client_revision\\?":\s*(\d+)/;
+
+/** 从 sw.js 里取 client_revision，拼成 Baileys 要的 [2, 3000, revision]；取不到返回 null */
+export function parseWaWebVersion(body) {
+  const match = typeof body === 'string' ? body.match(CLIENT_REVISION_RE) : null;
+  const revision = match ? Number(match[1]) : 0;
+  return Number.isSafeInteger(revision) && revision > 0 ? [2, 3000, revision] : null;
+}
 
 // ---------- jid ----------
 

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "enso.whatsapp",
   "name": "WhatsApp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "icon.svg",
   "description": "WhatsApp 联系方式：扫码登录（WhatsApp Web 多设备协议，非官方），把主人发来的消息交给 EnsoCode 秘书，并把秘书的回复、图片和文件发回 WhatsApp。默认副号模式，也支持用自己号码的「给自己发消息」；可以在设置页启用群聊，群里 @ 这个号或回复秘书时触发。",
   "engines": {

@@ -82,3 +82,14 @@ cd scripts/whatsapp && npm ci && node build.mjs
 ```
 
 二维码在页面里本地生成，不访问外网。生成器是 Kazuhiko Arase 的 QR Code Generator（MIT），见 `lib/qrcode.js`。
+
+## 更新日志
+
+### 0.1.1
+
+- 修好「获取二维码失败」：协议库把 WhatsApp Web 的客户端版本号写死在包里，服务器不再接受旧版本，连接直接被拒（`405 Connection Failure`），二维码永远出不来。现在每次连接前从 `https://web.whatsapp.com/sw.js` 现取版本号，一小时内复用，取不到用内置版本；被服务器以 405 拒绝时丢掉缓存，下次重新取。
+- 登录失败写进插件日志（原因和状态码），设置页的报错也带状态码；连接超时的提示会说明去查网络或代理能不能访问 `web.whatsapp.com`。
+
+### 0.1.0
+
+- 第一个版本。
