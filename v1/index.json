@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-07T08:22:36.019Z",
-  "sequence": 178,
+  "generatedAt": "2026-12-07T08:57:11.299Z",
+  "sequence": 179,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -1348,11 +1348,11 @@
       "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.github.svg",
       "category": "integrations",
       "readme": {
-        "path": "packages/enso.github/0.7.0.readme.md",
-        "sha256": "35d78dd0ce56036362b6093cc4e0acea3a6b49be79a5cd3a56344d37f54713d4",
-        "size": 15122
+        "path": "packages/enso.github/0.7.1.readme.md",
+        "sha256": "c1d2ecc20b6bff1265e69b50298a68bb7ebf174772954fb0e1c6a6210441b1f3",
+        "size": 15426
       },
-      "latest": "0.7.0",
+      "latest": "0.7.1",
       "versions": [
         {
           "version": "0.1.0",
@@ -1648,6 +1648,29 @@
           "sha256": "e7a92e2fd73c960f35a4505736d7e9b08429b4fa5adcb0a3d3cd8a5daeed7989",
           "size": 186429,
           "publishedAt": "2026-12-06T05:32:57.487Z"
+        },
+        {
+          "version": "0.7.1",
+          "engines": {
+            "enso": ">=0.3.15"
+          },
+          "permissions": [
+            "agent.tool",
+            "net.fetch",
+            "ui.view",
+            "ui.openExternal",
+            "agent.inject",
+            "agent.observe",
+            "session.readAll",
+            "session.focus",
+            "session.badge",
+            "process.background",
+            "ui.notify"
+          ],
+          "path": "packages/enso.github/0.7.1.zip",
+          "sha256": "cbb57b59087f1c6ff46be5e78a49a072ce9a92001ea58740bb6f8e4c90a85706",
+          "size": 187330,
+          "publishedAt": "2026-12-07T08:57:11.299Z"
         }
       ]
     },
