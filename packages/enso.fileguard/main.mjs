@@ -668,7 +668,7 @@ function blockReason(result, label) {
   ].join('');
 }
 
-function evaluate(ctx, targets) {
+function evaluate(ctx, targets, shell) {
   const root = resolveToolRoot({ workspace: ctx?.projectRoot ?? null });
   const projectRoot = root.ok ? root.projectRoot : null;
   const allowSessionTemp = flag('allowSessionTemp', false);
@@ -677,6 +677,7 @@ function evaluate(ctx, targets) {
       explicit: mentionedByUser(ctx, target),
       extraRoots: extraRoots(),
       allowSessionTemp,
+      shell,
     });
     if (!result.allowed) return { result, target };
   }
@@ -708,7 +709,7 @@ async function onToolCall(data, ctx) {
     if (!flag('guardShell', true)) return undefined;
     const targets = shellTargets(shellCommand(input));
     if (targets.length === 0) return undefined;
-    const hit = evaluate(ctx, targets);
+    const hit = evaluate(ctx, targets, toolName);
     if (!hit) return undefined;
     return { block: true, reason: blockReason(hit.result, `${toolName} 命令的写入目标`) };
   }

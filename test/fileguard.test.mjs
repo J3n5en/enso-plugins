@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   classify,
+  resolvePath,
   resolveToolRoot,
   sessionTempRoot,
   validateProjectRoot,
@@ -142,6 +143,25 @@ test('classify 传入 <project>/Temp 作为根时自动回退到所属项目根'
     assert.equal(res.projectRoot, project);
   });
 });
+
+test(
+  '非 Windows 平台不做盘符方言映射，/j 与 /usr 这类 posix 路径保持原样',
+  { skip: process.platform === 'win32' },
+  async () => {
+    await withTempWorkspace(async (base) => {
+      const project = path.join(base, 'j', 'code', 'xx');
+      const scripts = path.join(project, 'Temp', 'scripts');
+      await fs.mkdir(scripts, { recursive: true });
+
+      for (const posix of ['/usr/bin/env', '/tmp/x', '/etc/hosts', '/j', '/j/code/xx/Temp/scripts', '/mnt/j/x']) {
+        assert.equal(resolvePath(posix), posix);
+      }
+
+      const res = classify(path.join(scripts, 'a.txt'), project);
+      assert.equal(res.allowed, true, res.reasons.join('; '));
+    });
+  }
+);
 
 test('未打开项目时：相对路径与非垃圾绝对路径放行，桌面与系统临时目录拦截', async () => {
   await withTempWorkspace(async (base) => {
