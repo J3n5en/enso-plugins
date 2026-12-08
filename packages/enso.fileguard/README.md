@@ -34,6 +34,7 @@
 
 - 只看写入目标：`write` 的 `path`、`edit` 的 `path` / `edits[].path`、`apply_patch` 里的 `*** Add|Update|Delete File:` 与 `*** Move to:`。
 - shell 只认明显的写入点：`>` / `>>`、`tee`、`-o` / `--output`、`touch` / `mkdir` / `Out-File` / `Set-Content` / `Add-Content`、`cp` / `mv` / `install` 的目标参数。`ls /tmp`、`2>/dev/null`、`grep "copy" /tmp/a.log`、`pip install /path/pkg.whl` 这类不会被拦。
+- Git Bash / MSYS / Cygwin 的盘符写法在解析前归一成 Windows 路径：`/j/...`、`/mnt/j/...`、`/cygdrive/j/...` 都按 `J:\...` 判定（不再被算到当前盘 C 盘）。`/usr`、`/tmp`、`/etc` 这类不是盘符方言的 posix 路径不受影响。
 - 用户本轮明确点名的绝对路径放行；桌面、下载、文档、系统临时目录始终不放行。
 - 未打开项目时不猜项目根：只拦「绝对禁止」的垃圾目录，相对路径放行。
 

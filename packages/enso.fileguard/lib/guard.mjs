@@ -56,8 +56,24 @@ export function isAbsolutePath(target) {
   return false;
 }
 
+/**
+ * win32 的 path.resolve 会用「当前盘根 + 剩余段」解释 `/j/...`，当前盘取自进程 cwd，
+ * 于是 `J:\code` 下的项目被算到 C 盘。
+ *
+ * 只认「单字母整段 + 至少一段后续路径」：`/j`、`/json/x` 这类不是盘符方言的 posix 路径
+ * 原样返回，仍按当前盘解释。
+ */
+function win32DrivePath(input) {
+  if (!WIN) return input;
+  const value = String(input ?? '');
+  if (!value.startsWith('/') || value.startsWith('//') || value.includes('\\')) return value;
+  const match = /^\/(?:mnt\/|cygdrive\/)?([a-z])\/(.+)$/i.exec(value);
+  if (!match) return value;
+  return `${match[1].toUpperCase()}:\\${match[2].replace(/\//g, '\\')}`;
+}
+
 export function resolvePath(input, base) {
-  const expanded = expandUser(input);
+  const expanded = win32DrivePath(expandUser(input));
   try {
     if (base && expanded && !isAbsolutePath(expanded)) {
       return path.resolve(resolvePath(base), expanded);
