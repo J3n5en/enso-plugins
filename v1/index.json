@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-07T08:57:11.299Z",
-  "sequence": 179,
+  "generatedAt": "2026-12-08T03:32:18.071Z",
+  "sequence": 180,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -1212,11 +1212,11 @@
       "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.fileguard.svg",
       "category": "agent",
       "readme": {
-        "path": "packages/enso.fileguard/1.1.0.readme.md",
-        "sha256": "286201de42d623868cacea138633e73c6d539c1858b03d89e37daea1e7d5ebc3",
-        "size": 4441
+        "path": "packages/enso.fileguard/1.1.1.readme.md",
+        "sha256": "6fdb599d924759c6a8d087e15af34b46aef7106e4f8f2134e02551874388289e",
+        "size": 4915
       },
-      "latest": "1.1.0",
+      "latest": "1.1.1",
       "versions": [
         {
           "version": "1.0.0",
@@ -1245,6 +1245,20 @@
           "sha256": "c32d43f174c377a36e5d5a65511c8330fb0d82061ee01f08ebef25d3c139af7a",
           "size": 69037,
           "publishedAt": "2026-12-02T12:11:38.939Z"
+        },
+        {
+          "version": "1.1.1",
+          "engines": {
+            "enso": ">=0.3.0"
+          },
+          "permissions": [
+            "agent.tool",
+            "agent.intercept"
+          ],
+          "path": "packages/enso.fileguard/1.1.1.zip",
+          "sha256": "287feeb15a44bdfe353aa533831fa529028b9b0b9c39547af2d36b5efc670558",
+          "size": 70818,
+          "publishedAt": "2026-12-08T03:32:18.071Z"
         }
       ]
     },
