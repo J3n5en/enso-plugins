@@ -62,18 +62,27 @@ export function isAbsolutePath(target) {
  *
  * 只认「单字母整段 + 至少一段后续路径」：`/j`、`/json/x` 这类不是盘符方言的 posix 路径
  * 原样返回，仍按当前盘解释。
+ *
+ * 方言按写入入口区分：
+ * - 文件工具（shell 省略）跟 pi 的 normalizeWindowsShellPath 一致：/j、/mnt/j、/cygdrive/j 都是 J:；
+ * - bash 是 Git Bash：只有 /j 是盘符，/mnt/j、/cygdrive/j 是 MSYS 根下的普通目录；`..` 先按 posix 收拢，
+ *   因为 `/j/..` 是 MSYS 根而不是 J:\；
+ * - powershell 不认盘符方言。
  */
-function win32DrivePath(input) {
-  if (!WIN) return input;
+function win32DrivePath(input, shell) {
+  if (!WIN || shell === 'powershell') return input;
   const value = String(input ?? '');
   if (!value.startsWith('/') || value.startsWith('//') || value.includes('\\')) return value;
-  const match = /^\/(?:mnt\/|cygdrive\/)?([a-z])\/(.+)$/i.exec(value);
+  const match =
+    shell === 'bash'
+      ? /^\/([a-z])\/(.+)$/i.exec(path.posix.normalize(value))
+      : /^\/(?:mnt\/|cygdrive\/)?([a-z])\/(.+)$/i.exec(value);
   if (!match) return value;
   return `${match[1].toUpperCase()}:\\${match[2].replace(/\//g, '\\')}`;
 }
 
-export function resolvePath(input, base) {
-  const expanded = win32DrivePath(expandUser(input));
+export function resolvePath(input, base, shell) {
+  const expanded = win32DrivePath(expandUser(input), shell);
   try {
     if (base && expanded && !isAbsolutePath(expanded)) {
       return path.resolve(resolvePath(base), expanded);
@@ -569,10 +578,11 @@ export function classify(inputPath, projectRoot, options = {}) {
   const evalCtx = createEvalContext();
   const extras = (options.extraRoots || []).map((item) => safeAllowedRoot(item, evalCtx)).filter(Boolean);
   const allowSessionTemp = options.allowSessionTemp === true;
+  const shell = options.shell;
   const raw = String(inputPath ?? '');
 
   if (!projectRoot) {
-    const target = resolvePath(raw, process.cwd());
+    const target = resolvePath(raw, process.cwd(), shell);
     if (!isAbsolutePath(expandUser(raw))) {
       return {
         path: target,
@@ -587,12 +597,12 @@ export function classify(inputPath, projectRoot, options = {}) {
   const rootPolicy = validateProjectRoot(projectRoot, evalCtx);
   if (!rootPolicy.ok) {
     const fallbackRoot = resolvePath(projectRoot);
-    const target = resolvePath(raw, fallbackRoot);
+    const target = resolvePath(raw, fallbackRoot, shell);
     return { path: target, projectRoot: fallbackRoot, allowed: false, reasons: [rootPolicy.error] };
   }
 
   const effectiveRoot = rootPolicy.projectRoot;
-  const target = resolvePath(raw, effectiveRoot);
+  const target = resolvePath(raw, effectiveRoot, shell);
   return judgeAbsolute(target, effectiveRoot, extras, options.explicit, evalCtx, allowSessionTemp);
 }
 
