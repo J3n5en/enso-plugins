@@ -38,6 +38,28 @@ const CASES = [
   ['posix', '\\\\server\\share\\a.txt', undefined, '\\\\server\\share\\a.txt'],
 ];
 
+/**
+ * 经真实入口 onToolCall 判定的写入。各入口的路径语义不同：
+ * - write / edit 走 pi 的 normalizeWindowsShellPath：/j、/mnt/j、/cygdrive/j 都是 J:，`..` 在映射后按 win32 收拢；
+ * - bash 是 Git Bash：只有 /j 是盘符，/mnt/j、/cygdrive/j 是 MSYS 根下的普通目录，`/j/..` 是 MSYS 根；
+ * - powershell 不认任何盘符方言，/j/... 是「当前盘根\j\...」。
+ * want 为字符串时是判定目标的精确值；为 'outside' 时真实落点在 MSYS 根或别的目录，只要求不被算进项目根。
+ */
+const ENTRY_CASES = [
+  ['bash', 'echo hi > /j/code/xx/Temp/a.txt', 'J:\\code\\xx\\Temp\\a.txt'],
+  ['bash', 'echo hi > /J/code//xx/./Temp/a.txt', 'J:\\code\\xx\\Temp\\a.txt'],
+  ['bash', 'echo hi > /j/code/xx/../../../c/Windows/x.txt', 'C:\\Windows\\x.txt'],
+  ['bash', 'echo hi > /j/code/xx/../../../c/Windows', 'C:\\Windows'],
+  ['bash', 'echo hi > /j/../code/xx/Temp/a.txt', 'outside'],
+  ['bash', 'mkdir -p /mnt/j/code/xx/Temp/out', 'outside'],
+  ['bash', 'mkdir -p /cygdrive/j/code/xx/Temp/out', 'outside'],
+  ['powershell', 'Set-Content /j/code/xx/Temp/a.txt hi', 'outside'],
+  ['write', '/j/code/xx/Temp/a.txt', 'J:\\code\\xx\\Temp\\a.txt'],
+  ['write', '/mnt/j/code/xx/Temp/a.txt', 'J:\\code\\xx\\Temp\\a.txt'],
+  ['write', '/cygdrive/j/code/xx/Temp/a.txt', 'J:\\code\\xx\\Temp\\a.txt'],
+  ['write', '/j/../code/xx/a.txt', 'J:\\code\\xx\\a.txt'],
+];
+
 if (process.argv.includes('--sim')) {
   // win32 的 path.resolve 用「当前盘 + 剩余段」解释 /j/...，当前盘来自进程 cwd，
   // 而插件进程 cwd 在 C 盘。这两条就是线上触发条件。
@@ -47,11 +69,20 @@ if (process.argv.includes('--sim')) {
   const { classify, driveOf, isRelativeTo, resolvePath } = await import(
     '../packages/enso.fileguard/lib/guard.mjs'
   );
-  const { fileToolTargets, shellTargets } = await import('../packages/enso.fileguard/main.mjs');
+  const { fileToolTargets, onToolCall, shellTargets } = await import('../packages/enso.fileguard/main.mjs');
 
   const targets = shellTargets(COMMAND);
   const result = classify(targets[0], PROJECT_ROOT);
   const [writeTarget] = fileToolTargets('write', { path: '/j/code/xx/Temp/scripts/tool.txt' });
+
+  // 模拟里没有真实的 J: 盘，规范化失败会让每次写入都被拒；拒绝原因里带着守卫判定的目标路径。
+  const entries = [];
+  for (const [tool, input, want] of ENTRY_CASES) {
+    const toolInput = tool === 'write' ? { path: input, content: 'x' } : { command: input };
+    const hit = await onToolCall({ toolName: tool, input: toolInput }, { projectRoot: PROJECT_ROOT, sessionId: 's' });
+    const judged = /（([^）]+)）。原因/.exec(hit?.reason ?? '')?.[1] ?? null;
+    entries.push({ tool, input, want, judged, insideRoot: judged ? isRelativeTo(judged, PROJECT_ROOT) : null });
+  }
 
   process.stdout.write(
     JSON.stringify({
@@ -67,6 +98,7 @@ if (process.argv.includes('--sim')) {
       reasons: result.reasons,
       writePath: resolvePath(writeTarget),
       cases: CASES.map(([kind, input, base, want]) => ({ kind, input, base, want, got: resolvePath(input, base) })),
+      entries,
     })
   );
   process.exit(0);
@@ -111,4 +143,16 @@ test('非盘符方言的 posix 路径与相对路径不被误映射', () => {
     const label = base ? `${input}（base ${base}）` : input;
     assert.equal(got, want, `${label} 解析成 ${got}，应为 ${want}`);
   }
+});
+
+test('各写入入口按自己的路径语义判定盘符方言与 ..，不把项目外的落点算进项目根', () => {
+  assert.equal(sim.entries.length, ENTRY_CASES.length);
+  const wrong = sim.entries
+    .filter(({ want, judged, insideRoot }) => !judged || (want === 'outside' ? insideRoot !== false : judged !== want))
+    .map(({ tool, input, want, judged }) =>
+      want === 'outside'
+        ? `${tool}: ${input} → ${judged}（被算进项目根 ${PROJECT_ROOT}，真实落点不在项目里）`
+        : `${tool}: ${input} → ${judged}，应为 ${want}`
+    );
+  assert.deepEqual(wrong, []);
 });
