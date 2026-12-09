@@ -789,7 +789,12 @@ async function loadPane() {
 }
 
 function ensurePane() {
-  if (!ready) ready = loadPane();
+  if (!ready) {
+    ready = loadPane().catch((error) => {
+      ready = null;
+      throw error;
+    });
+  }
   return ready;
 }
 

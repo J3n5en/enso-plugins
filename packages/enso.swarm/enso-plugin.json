@@ -9,6 +9,7 @@
     "enso": ">=0.3.14"
   },
   "main": "main.mjs",
+  "resident": true,
   "permissions": [
     "agent.inject",
     "agent.injectTrusted",
