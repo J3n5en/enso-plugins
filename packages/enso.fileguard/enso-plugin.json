@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "enso.fileguard",
   "name": "C盘防垃圾",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "icon": "icon.svg",
   "description": "拦住模型把测试、日志、缓存、临时文件写到系统盘、桌面、下载：越界写入直接拒绝，垃圾只待在当前项目的 Temp。",
   "main": "main.mjs",

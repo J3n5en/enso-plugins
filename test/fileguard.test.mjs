@@ -163,17 +163,28 @@ test(
   }
 );
 
-test('未打开项目时：相对路径与非垃圾绝对路径放行，桌面与系统临时目录拦截', async () => {
+test('未打开项目时：没有可核实的落点就不放行，桌面与系统临时目录一样拦截', async () => {
   await withTempWorkspace(async (base) => {
     const normalAbs = path.join(base, 'notes.txt');
     const normalRes = classify(normalAbs, null);
-    assert.equal(normalRes.allowed, true, normalRes.reasons.join('; '));
+    // 没有项目根就没有「项目盘」可比，进程 cwd 也不是写入方的工作目录：默认拒绝。
+    assert.equal(normalRes.allowed, false, normalRes.reasons.join('; '));
+    assert.match(normalRes.reasons.join('; '), /no project root/);
 
     const relRes = classify('foo/bar.txt', null);
-    assert.equal(relRes.allowed, true);
+    assert.equal(relRes.allowed, false);
+    assert.match(relRes.reasons.join('; '), /relative path without a known project root/);
+
+    // 用户本轮点名的目标仍然放行，这是文档里的例外。
+    const namedRel = classify('foo/bar.txt', null, { explicit: true });
+    assert.equal(namedRel.allowed, true, namedRel.reasons.join('; '));
+    const namedAbs = classify(normalAbs, null, { explicit: true });
+    assert.equal(namedAbs.allowed, true, namedAbs.reasons.join('; '));
 
     const desktopRes = classify(path.join(os.homedir(), 'Desktop', 'junk.txt'), null);
     assert.equal(desktopRes.allowed, false);
+    const desktopNamed = classify(path.join(os.homedir(), 'Desktop', 'junk.txt'), null, { explicit: true });
+    assert.equal(desktopNamed.allowed, false, '桌面即使用户点名也禁止');
 
     const tmpRes = classify(path.join(os.tmpdir(), 'junk.txt'), null);
     assert.equal(tmpRes.allowed, false);

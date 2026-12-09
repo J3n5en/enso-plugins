@@ -36,7 +36,7 @@
 - shell 只认明显的写入点：`>` / `>>`、`tee`、`-o` / `--output`、`touch` / `mkdir` / `Out-File` / `Set-Content` / `Add-Content`、`cp` / `mv` / `install` 的目标参数。`ls /tmp`、`2>/dev/null`、`grep "copy" /tmp/a.log`、`pip install /path/pkg.whl` 这类不会被拦。
 - 盘符写法按入口的真实语义归一成 Windows 路径（不再被算到当前盘 C 盘）：`write` / `edit` 跟宿主一致，`/j/...`、`/mnt/j/...`、`/cygdrive/j/...` 都按 `J:\...` 判定；bash（Git Bash）只认 `/j/...`，`..` 先按 Git Bash 收拢（`/j/../c/x` 判成 `C:\x`），`/mnt/j`、`/cygdrive/j` 在 Git Bash 里不是盘符，不映射；powershell 不映射。`/usr`、`/tmp`、`/etc` 这类不是盘符方言的 posix 路径不受影响。
 - 用户本轮明确点名的绝对路径放行；桌面、下载、文档、系统临时目录始终不放行。
-- 未打开项目时不猜项目根：只拦「绝对禁止」的垃圾目录，相对路径放行。
+- 未打开项目时不猜项目根：没有「项目盘」可比，插件进程 cwd 也不是写入方的工作目录，所以除了用户本轮点名的目标，任何落点都拒绝（相对路径、根相对路径、远端机器上才存在的路径都一样）。先打开项目，或让用户点名一个具体的绝对路径。
 
 ## 配置
 

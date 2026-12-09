@@ -12,6 +12,13 @@ const WIN = process.platform === 'win32';
 const DARWIN = process.platform === 'darwin';
 const CASE_INSENSITIVE = WIN || DARWIN;
 
+/**
+ * 没有项目根时的两条拒绝理由。此时没有「项目盘」可比，进程 cwd 也不是写入方的工作目录，
+ * 所以任何落点都没法核实：只有用户本轮点名的目标放行。
+ */
+const NO_PROJECT_ROOT = 'no project root; destination needs an explicit user request';
+const NO_PROJECT_ROOT_RELATIVE = 'relative path without a known project root';
+
 function lookupEnv(name) {
   if (Object.prototype.hasOwnProperty.call(process.env, name)) return process.env[name];
   if (WIN) {
@@ -583,12 +590,17 @@ export function classify(inputPath, projectRoot, options = {}) {
 
   if (!projectRoot) {
     const target = resolvePath(raw, process.cwd(), shell);
+    // 没有项目根时相对路径没有可核实的基准：插件进程 cwd 不是写入方的工作目录，
+    // 按它落盘再放行，就是把 `proc\x`、`root\x` 这类路径算到插件启动目录去写。
     if (!isAbsolutePath(expandUser(raw))) {
       return {
         path: target,
         projectRoot: null,
-        allowed: true,
-        reasons: ['relative path without a known project root'],
+        allowed: options.explicit === true,
+        reasons:
+          options.explicit === true
+            ? ['relative path named by the user; no project root']
+            : [NO_PROJECT_ROOT_RELATIVE],
       };
     }
     return judgeAbsolute(target, null, extras, options.explicit, evalCtx, allowSessionTemp);
@@ -703,8 +715,10 @@ function judgeAbsolute(target, root, extras, explicit, evalCtx, allowSessionTemp
     return {
       path: target,
       projectRoot: null,
-      allowed: true,
-      reasons: ['no project root; destination is not a denied junk path'],
+      allowed: Boolean(explicit),
+      reasons: explicit
+        ? ['explicit destination named by the user; no project root', ...reasons]
+        : [NO_PROJECT_ROOT, ...reasons],
     };
   }
 
