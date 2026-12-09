@@ -260,6 +260,34 @@ test('未打开项目根时按宿主的 projectRemote 分流：SSH 与旧宿主�
   });
 });
 
+test('SSH 与旧宿主无项目根时拦到垃圾目录：说明是桌面/下载/临时目录保护，不叫用户打开项目', async () => {
+  await mountFileguard(() => ({ enforce: true, guardShell: true }));
+  try {
+    const junk = path.join(os.tmpdir(), 'junk.txt');
+    for (const ctx of [
+      { sessionId: 's-ssh-msg', projectRoot: null, projectRemote: true },
+      { sessionId: 's-old-host-msg' },
+    ]) {
+      const hit = await onToolCall({ toolName: 'write', input: { path: junk } }, ctx);
+      assert.equal(hit?.block, true);
+      assert.doesNotMatch(hit.reason, /打开项目|open a project/i, JSON.stringify(ctx));
+      assert.match(hit.reason, /SSH/);
+      assert.match(hit.reason, /桌面.*下载.*临时目录/);
+      assert.match(hit.reason, /remote \(SSH\) project/);
+    }
+
+    // 本地会话没有项目根时，打开项目仍是正确的下一步。
+    const local = await onToolCall(
+      { toolName: 'write', input: { path: junk } },
+      { sessionId: 's-local-msg', projectRoot: null, projectRemote: false }
+    );
+    assert.match(local.reason, /先打开项目/);
+    assert.doesNotMatch(local.reason, /SSH/);
+  } finally {
+    deactivate();
+  }
+});
+
 test('有项目根时 projectRemote 不影响判定：项目内放行，项目外与垃圾目录拒绝', async () => {
   await withTempWorkspace(async (base) => {
     const project = path.join(base, 'proj');
