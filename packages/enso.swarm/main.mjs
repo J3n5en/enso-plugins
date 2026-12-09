@@ -788,6 +788,16 @@ async function loadPane() {
   return app;
 }
 
+function ensurePane() {
+  if (!ready) {
+    ready = loadPane().catch((error) => {
+      ready = null;
+      throw error;
+    });
+  }
+  return ready;
+}
+
 function requireSwarm(ctx) {
   const me = identify(ctx);
   if (me && readRoster(me.swarm)) return me;
@@ -799,13 +809,11 @@ function requireSwarm(ctx) {
 
 export async function activate(inner) {
   enso = inner;
-  ready = loadPane();
 
   // Clicking a bee (or a graph node, or an Overview action) upstream calls
   // window.sidecar.ui.toggleConversation with the board's own conv hash. The
   // host knows how to show a subagent's detail; this maps one to the other.
   enso.renderer.handle('openMember', async (args, ctx) => {
-    await ready;
     const want = String((args && (args.conv || args.name)) || '');
     if (!want) return { ok: false, message: 'nothing to open' };
     // The pane can be open on a coworker's tab, whose id is <main>::…; the
@@ -882,7 +890,7 @@ export async function activate(inner) {
   });
 
   enso.renderer.handle('api', async (args, ctx) => {
-    await ready;
+    await ensurePane();
     if (!app) throw new Error('swarm pane server is not loaded');
     const url = typeof args?.url === 'string' ? args.url : '';
     const sessionId = typeof args?.sessionId === 'string' ? args.sessionId : (ctx && ctx.sessionId) || '';
@@ -901,7 +909,6 @@ export async function activate(inner) {
   });
 
   enso.tools.register('swarm', async (args, ctx) => {
-    await ready;
     const action = String(args?.action || 'status');
     if (action === 'open') {
       const { conv, created, title: swarmTitle, retitled } = openSwarm(ctx, args || {});
@@ -1013,7 +1020,6 @@ export async function activate(inner) {
   });
 
   enso.tools.register('swarm_post', async (args, ctx) => {
-    await ready;
     const conv = requireSwarm(ctx).swarm;
     const res = postMessage(ctx, conv, args || {});
     if (res.error) return { content: res.error };
@@ -1021,7 +1027,6 @@ export async function activate(inner) {
   });
 
   enso.tools.register('swarm_read', async (args, ctx) => {
-    await ready;
     const conv = requireSwarm(ctx).swarm;
     const out = readBoardFor(ctx, conv, args || {});
     const lines = out.posts.map((msg) => `#${msg.seq} ${msg.agent}${msg.channel && msg.channel !== MAIN ? ` #${msg.channel}` : ''}: ${msg.text}`);
@@ -1031,7 +1036,6 @@ export async function activate(inner) {
   });
 
   enso.tools.register('swarm_wait', async (args, ctx) => {
-    await ready;
     const conv = requireSwarm(ctx).swarm;
     const out = await waitForPosts(ctx, conv, args || {});
     if (out.timedOut) {
@@ -1048,7 +1052,6 @@ export async function activate(inner) {
   });
 
   enso.tools.register('swarm_view', async (args, ctx) => {
-    await ready;
     const conv = requireSwarm(ctx).swarm;
     const res = writeView(ctx, conv, args || {});
     if (res.error) return { content: res.error };
@@ -1056,7 +1059,6 @@ export async function activate(inner) {
   });
 
   enso.tools.register('swarm_plan', async (args, ctx) => {
-    await ready;
     const conv = requireSwarm(ctx).swarm;
     const plan = args && typeof args === 'object' ? args.plan : null;
     if (!plan || typeof plan !== 'object' || Array.isArray(plan))
@@ -1126,7 +1128,6 @@ export async function activate(inner) {
   }
 
   enso.schedules.register('stall-check', async () => {
-    await ready;
     const QUIET_MS = 10 * 60 * 1000;
     const REPEAT_MS = 15 * 60 * 1000;
     for (const conv of swarmConvs()) {
