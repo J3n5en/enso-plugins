@@ -142,7 +142,10 @@ if (process.argv.includes('--sim-noroot')) {
   const entries = [];
   for (const [input, want] of NO_ROOT_CASES) {
     const verdict = classify(input, null, { shell: 'bash' });
-    const hit = await onToolCall({ toolName: 'write', input: { path: input, content: 'x' } }, { sessionId: 's' });
+    const call = { toolName: 'write', input: { path: input, content: 'x' } };
+    const hit = await onToolCall(call, { sessionId: 's', projectRemote: false });
+    const remoteHit = await onToolCall(call, { sessionId: 's', projectRemote: true });
+    const oldHostHit = await onToolCall(call, { sessionId: 's' });
     entries.push({
       input,
       want,
@@ -151,6 +154,8 @@ if (process.argv.includes('--sim-noroot')) {
       reasons: verdict.reasons,
       blocked: Boolean(hit?.block),
       reason: hit?.reason ?? null,
+      remoteBlocked: Boolean(remoteHit?.block),
+      oldHostBlocked: Boolean(oldHostHit?.block),
     });
   }
 
@@ -262,6 +267,17 @@ test('拒绝理由说明没有项目根，并给出可执行的下一步', () =>
     missing.map(({ input, reason }) => `${input} → ${reason}`),
     []
   );
+});
+
+test('SSH 会话（projectRemote=true）与旧宿主（无该字段）下，同样三个落点不被拦', () => {
+  for (const cwd of ['J:\\', 'C:\\']) {
+    const noRoot = runNoRootSim(cwd);
+    assert.deepEqual(
+      noRoot.entries.filter(({ remoteBlocked, oldHostBlocked }) => remoteBlocked || oldHostBlocked).map(({ input }) => input),
+      [],
+      `cwd ${cwd}`
+    );
+  }
 });
 
 test('插件进程 cwd 在 C 盘时，同样的落点被算成 C 盘并拒绝', () => {

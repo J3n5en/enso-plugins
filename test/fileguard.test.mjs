@@ -195,7 +195,7 @@ test('未打开项目时：用户原话里出现 test、src 这类常见词，�
   await withTempWorkspace(async (base) => {
     await mountFileguard(() => ({ enforce: true, guardShell: true }));
     try {
-      const ctx = { sessionId: 's-noroot-word', projectRoot: null };
+      const ctx = { sessionId: 's-noroot-word', projectRoot: null, projectRemote: false };
       const named = path.join(base, 'out', 'report.md');
       rememberPrompt(ctx, `帮我写个 test 脚本，再看看 src 里的代码，报告放到 ${named}`);
 
@@ -216,6 +216,65 @@ test('未打开项目时：用户原话里出现 test、src 这类常见词，�
       // 用户点名的绝对路径仍然可以写。
       const allowed = await onToolCall({ toolName: 'write', input: { path: named } }, ctx);
       assert.equal(allowed, undefined);
+    } finally {
+      deactivate();
+    }
+  });
+});
+
+test('未打开项目根时按宿主的 projectRemote 分流：SSH 与旧宿主不套用无根拒绝，本地会话照样拒绝', async () => {
+  await withTempWorkspace(async (base) => {
+    await mountFileguard(() => ({ enforce: true, guardShell: true }));
+    try {
+      const remotePath = path.join(base, 'srv', 'app', 'x.txt');
+      const calls = {
+        relWrite: { toolName: 'write', input: { path: 'src/a.ts' } },
+        relShell: { toolName: 'bash', input: { command: 'echo hi > out/a.log' } },
+        absWrite: { toolName: 'write', input: { path: remotePath } },
+        junkWrite: { toolName: 'write', input: { path: path.join(os.tmpdir(), 'junk.txt') } },
+      };
+      const verdicts = async (ctx) => {
+        const out = {};
+        for (const [label, call] of Object.entries(calls)) {
+          out[label] = (await onToolCall(call, ctx))?.block === true ? 'blocked' : 'allowed';
+        }
+        return out;
+      };
+      const remoteWant = { relWrite: 'allowed', relShell: 'allowed', absWrite: 'allowed', junkWrite: 'blocked' };
+
+      // SSH 项目：宿主不给本机项目根，写入落在远端机器，回到 1.1.1 的判定，垃圾目录照旧拦。
+      assert.deepEqual(await verdicts({ sessionId: 's-ssh', projectRoot: null, projectRemote: true }), remoteWant);
+      // 旧宿主没有 projectRemote 字段：那时没有项目根只会是 SSH 会话，按 SSH 处理。
+      assert.deepEqual(await verdicts({ sessionId: 's-old-host', projectRoot: null }), remoteWant);
+      assert.deepEqual(await verdicts({ sessionId: 's-old-host-2' }), remoteWant);
+      // 本地会话却没有项目根：落点无从核实，全部拒绝。
+      assert.deepEqual(await verdicts({ sessionId: 's-local', projectRoot: null, projectRemote: false }), {
+        relWrite: 'blocked',
+        relShell: 'blocked',
+        absWrite: 'blocked',
+        junkWrite: 'blocked',
+      });
+    } finally {
+      deactivate();
+    }
+  });
+});
+
+test('有项目根时 projectRemote 不影响判定：项目内放行，项目外与垃圾目录拒绝', async () => {
+  await withTempWorkspace(async (base) => {
+    const project = path.join(base, 'proj');
+    await fs.mkdir(project, { recursive: true });
+    await mountFileguard(() => ({ enforce: true, guardShell: true }));
+    try {
+      for (const projectRemote of [true, false, undefined]) {
+        const ctx = { sessionId: `s-root-${projectRemote}`, projectRoot: project, projectRemote };
+        const inside = await onToolCall({ toolName: 'write', input: { path: 'src/a.ts' } }, ctx);
+        assert.equal(inside, undefined, `projectRemote=${projectRemote} 项目内相对路径应放行`);
+        const outside = await onToolCall({ toolName: 'write', input: { path: path.join(base, 'other.txt') } }, ctx);
+        assert.equal(outside?.block, true, `projectRemote=${projectRemote} 项目外应拒绝`);
+        const junk = await onToolCall({ toolName: 'bash', input: { command: `echo hi > ${path.join(os.tmpdir(), 'j.log')}` } }, ctx);
+        assert.equal(junk?.block, true, `projectRemote=${projectRemote} 系统临时目录应拒绝`);
+      }
     } finally {
       deactivate();
     }
