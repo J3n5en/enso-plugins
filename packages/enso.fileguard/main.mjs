@@ -657,13 +657,15 @@ function rulesText(ctx) {
 
 /* ------------------------------------------------------------ tool_call */
 
-function blockReason(result, label) {
+function blockReason(result, label, remote) {
   const layout = result.projectRoot ? tmpLayout(result.projectRoot) : null;
   const where = layout ? `${layout.tmp}/{tests,scripts,cache,out}` : '<project>/Temp/';
   const reasons = result.reasons.length ? result.reasons.join('；') : 'outside project root';
   const advice = layout
     ? `改写到 ${where} 后重试；一次性文件用完即可删除，正式产物留在项目树里。`
-    : '没有已打开的项目，无从核实这个落点：先打开项目，或请用户点名一个具体的绝对路径。';
+    : remote
+      ? '这是 SSH 远端项目，不需要打开本地项目：这里只拦桌面、下载、系统临时目录这类垃圾目录。换一个不在这些目录里的落点（例如远端项目里的 Temp/），不要原样重试。'
+      : '没有已打开的项目，无从核实这个落点：先打开项目，或请用户点名一个具体的绝对路径。';
   return [
     `C盘防垃圾：拒绝写入 ${label}（${result.path}）。`,
     `原因：${reasons}。`,
@@ -685,7 +687,7 @@ function evaluate(ctx, targets, shell) {
       shell,
       remote,
     });
-    if (!result.allowed) return { result, target };
+    if (!result.allowed) return { result, target, remote };
   }
   return null;
 }
@@ -708,7 +710,7 @@ async function onToolCall(data, ctx) {
     if (targets.length === 0) return undefined;
     const hit = evaluate(ctx, targets);
     if (!hit) return undefined;
-    return { block: true, reason: blockReason(hit.result, `工具 ${toolName} 的目标`) };
+    return { block: true, reason: blockReason(hit.result, `工具 ${toolName} 的目标`, hit.remote) };
   }
 
   if (SHELL_TOOLS.has(toolName)) {
@@ -717,7 +719,7 @@ async function onToolCall(data, ctx) {
     if (targets.length === 0) return undefined;
     const hit = evaluate(ctx, targets, toolName);
     if (!hit) return undefined;
-    return { block: true, reason: blockReason(hit.result, `${toolName} 命令的写入目标`) };
+    return { block: true, reason: blockReason(hit.result, `${toolName} 命令的写入目标`, hit.remote) };
   }
 
   return undefined;

@@ -20,6 +20,7 @@ const NO_PROJECT_ROOT = 'no project root; destination needs an explicit user req
 const NO_PROJECT_ROOT_RELATIVE = 'relative path without a known project root';
 const REMOTE_RELATIVE = 'remote project; relative path resolves on the remote host';
 const REMOTE_ABSOLUTE = 'remote project; destination is not a denied junk path';
+const REMOTE_BLOCKED = 'remote (SSH) project: no project root check, only desktop/downloads/temp junk paths are blocked';
 
 function lookupEnv(name) {
   if (Object.prototype.hasOwnProperty.call(process.env, name)) return process.env[name];
@@ -608,7 +609,9 @@ export function classify(inputPath, projectRoot, options = {}) {
         reasons: [NO_PROJECT_ROOT_RELATIVE],
       };
     }
-    return judgeAbsolute(target, null, extras, options.explicit, evalCtx, allowSessionTemp, remote);
+    const verdict = judgeAbsolute(target, null, extras, options.explicit, evalCtx, allowSessionTemp, remote);
+    if (remote && !verdict.allowed) verdict.reasons.unshift(REMOTE_BLOCKED);
+    return verdict;
   }
 
   const rootPolicy = validateProjectRoot(projectRoot, evalCtx);
