@@ -12,6 +12,16 @@ const WIN = process.platform === 'win32';
 const DARWIN = process.platform === 'darwin';
 const CASE_INSENSITIVE = WIN || DARWIN;
 
+/**
+ * 没有项目根时的两条拒绝理由。此时没有「项目盘」可比，进程 cwd 也不是写入方的工作目录，
+ * 所以任何落点都没法核实：只有用户本轮点名的目标放行。
+ */
+const NO_PROJECT_ROOT = 'no project root; destination needs an explicit user request';
+const NO_PROJECT_ROOT_RELATIVE = 'relative path without a known project root';
+const REMOTE_RELATIVE = 'remote project; relative path resolves on the remote host';
+const REMOTE_ABSOLUTE = 'remote project; destination is not a denied junk path';
+const REMOTE_BLOCKED = 'remote (SSH) project: no project root check, only desktop/downloads/temp junk paths are blocked';
+
 function lookupEnv(name) {
   if (Object.prototype.hasOwnProperty.call(process.env, name)) return process.env[name];
   if (WIN) {
@@ -572,26 +582,36 @@ export function formatEnv(mapping, shell) {
 
 /**
  * 分类一次写入。
- * projectRoot 为 null 时只判定「绝对禁止的垃圾目录」，相对路径与非垃圾目录放行。
+ * projectRoot 为 null 时相对路径一律拒绝；绝对路径只放行用户本轮点名且不在垃圾目录里的。
+ * options.remote 为 true（SSH 项目，本机没有项目根）时写入落在远端：相对路径放行，绝对路径只拦垃圾目录。
  */
 export function classify(inputPath, projectRoot, options = {}) {
   const evalCtx = createEvalContext();
   const extras = (options.extraRoots || []).map((item) => safeAllowedRoot(item, evalCtx)).filter(Boolean);
   const allowSessionTemp = options.allowSessionTemp === true;
   const shell = options.shell;
+  const remote = options.remote === true;
   const raw = String(inputPath ?? '');
 
   if (!projectRoot) {
+    if (remote && !isAbsolutePath(expandUser(raw))) {
+      return { path: raw, projectRoot: null, allowed: true, reasons: [REMOTE_RELATIVE] };
+    }
     const target = resolvePath(raw, process.cwd(), shell);
+    // 没有项目根时相对路径没有可核实的基准：插件进程 cwd 不是写入方的工作目录，
+    // 按它落盘再放行，就是把 `proc\x`、`root\x` 这类路径算到插件启动目录去写。
+    // 点名也不放行：相对路径的「点名」只是原话里出现了 test、src 这类目录名，落点仍然无从核实。
     if (!isAbsolutePath(expandUser(raw))) {
       return {
         path: target,
         projectRoot: null,
-        allowed: true,
-        reasons: ['relative path without a known project root'],
+        allowed: false,
+        reasons: [NO_PROJECT_ROOT_RELATIVE],
       };
     }
-    return judgeAbsolute(target, null, extras, options.explicit, evalCtx, allowSessionTemp);
+    const verdict = judgeAbsolute(target, null, extras, options.explicit, evalCtx, allowSessionTemp, remote);
+    if (remote && !verdict.allowed) verdict.reasons.unshift(REMOTE_BLOCKED);
+    return verdict;
   }
 
   const rootPolicy = validateProjectRoot(projectRoot, evalCtx);
@@ -606,7 +626,7 @@ export function classify(inputPath, projectRoot, options = {}) {
   return judgeAbsolute(target, effectiveRoot, extras, options.explicit, evalCtx, allowSessionTemp);
 }
 
-function judgeAbsolute(target, root, extras, explicit, evalCtx, allowSessionTemp = false) {
+function judgeAbsolute(target, root, extras, explicit, evalCtx, allowSessionTemp = false, remote = false) {
   const targetInfo = canonicalPath(target);
   if (!targetInfo.ok) {
     return {
@@ -700,11 +720,16 @@ function judgeAbsolute(target, root, extras, explicit, evalCtx, allowSessionTemp
   );
 
   if (!root && !blockedByPolicy) {
+    if (remote) {
+      return { path: target, projectRoot: null, allowed: true, reasons: [REMOTE_ABSOLUTE, ...reasons] };
+    }
     return {
       path: target,
       projectRoot: null,
-      allowed: true,
-      reasons: ['no project root; destination is not a denied junk path'],
+      allowed: Boolean(explicit),
+      reasons: explicit
+        ? ['explicit destination named by the user; no project root', ...reasons]
+        : [NO_PROJECT_ROOT, ...reasons],
     };
   }
 

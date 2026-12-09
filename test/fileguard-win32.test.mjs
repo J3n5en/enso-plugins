@@ -60,6 +60,16 @@ const ENTRY_CASES = [
   ['write', '/j/../code/xx/a.txt', 'J:\\code\\xx\\a.txt'],
 ];
 
+/**
+ * 用户报的三个落点。它们只有在「没有解析出项目根」时才会算成这三个绝对路径：
+ * 单前导反斜杠取进程 cwd 所在盘，两段相对路径取进程 cwd 的根。
+ */
+const NO_ROOT_CASES = [
+  ['\\j\\code\\xxxx\\Temp\\out', 'J:\\j\\code\\xxxx\\Temp\\out'],
+  ['proc\\definitely-not-writable', 'J:\\proc\\definitely-not-writable'],
+  ['root\\ghreadme', 'J:\\root\\ghreadme'],
+];
+
 if (process.argv.includes('--sim')) {
   // win32 的 path.resolve 用「当前盘 + 剩余段」解释 /j/...，当前盘来自进程 cwd，
   // 而插件进程 cwd 在 C 盘。这两条就是线上触发条件。
@@ -104,9 +114,90 @@ if (process.argv.includes('--sim')) {
   process.exit(0);
 }
 
+if (process.argv.includes('--sim-noroot')) {
+  // 用户报的三个落点：没有已打开的项目根，插件进程 cwd 在被写入的那块盘上。
+  // 假 fs（FG_WIN32_FS=1）让 canonicalize 在模拟里也能成功，allowed 才是真的判定。
+  const winEnv = {
+    SystemDrive: 'C:',
+    SystemRoot: 'C:\\Windows',
+    windir: 'C:\\Windows',
+    USERPROFILE: 'C:\\Users\\tester',
+    HOME: 'C:\\Users\\tester',
+    APPDATA: 'C:\\Users\\tester\\AppData\\Roaming',
+    LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local',
+    TEMP: 'C:\\Users\\tester\\AppData\\Local\\Temp',
+    TMP: 'C:\\Users\\tester\\AppData\\Local\\Temp',
+    TMPDIR: 'C:\\Users\\tester\\AppData\\Local\\Temp',
+    ProgramFiles: 'C:\\Program Files',
+    ProgramData: 'C:\\ProgramData',
+    PUBLIC: 'C:\\Users\\Public',
+  };
+  for (const [key, value] of Object.entries(winEnv)) process.env[key] = value;
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  process.cwd = () => process.env.FG_CWD;
+
+  const { classify } = await import('../packages/enso.fileguard/lib/guard.mjs');
+  const { onToolCall } = await import('../packages/enso.fileguard/main.mjs');
+
+  const entries = [];
+  for (const [input, want] of NO_ROOT_CASES) {
+    const verdict = classify(input, null, { shell: 'bash' });
+    const call = { toolName: 'write', input: { path: input, content: 'x' } };
+    const hit = await onToolCall(call, { sessionId: 's', projectRemote: false });
+    const remoteHit = await onToolCall(call, { sessionId: 's', projectRemote: true });
+    const oldHostHit = await onToolCall(call, { sessionId: 's' });
+    entries.push({
+      input,
+      want,
+      path: verdict.path,
+      allowed: verdict.allowed,
+      reasons: verdict.reasons,
+      blocked: Boolean(hit?.block),
+      reason: hit?.reason ?? null,
+      remoteBlocked: Boolean(remoteHit?.block),
+      oldHostBlocked: Boolean(oldHostHit?.block),
+    });
+  }
+
+  const ROOT = 'J:\\code\\xx';
+  const negatives = [];
+  const check = (label, input, root, options = {}) => {
+    const verdict = classify(input, root, { shell: 'bash', ...options });
+    negatives.push({ label, input, root, allowed: verdict.allowed, path: verdict.path, reasons: verdict.reasons });
+  };
+  // 项目根在 J 盘时，相对路径照旧算进项目里
+  check('insideRel', 'proc\\definitely-not-writable', ROOT);
+  check('insideSrc', 'src\\a.ts', ROOT);
+  // 项目自己的 Temp 照旧放行
+  check('projectTemp', 'J:\\code\\xx\\Temp\\out\\x.txt', ROOT);
+  // UNC 目标保持原判定：项目外、默认拒绝，用户点名才放行
+  check('uncOutside', '\\\\server\\share\\x.txt', ROOT);
+  check('uncExplicit', '\\\\server\\share\\x.txt', ROOT, { explicit: true });
+  // 没有项目根时，垃圾目录仍然硬拒（点名也不行）
+  check('junkNoRoot', 'C:\\Windows\\System32\\x.dll', null);
+  check('junkNoRootExplicit', 'C:\\Windows\\System32\\x.dll', null, { explicit: true });
+  // 没有项目根时，用户点名的绝对路径仍然可以写
+  check('namedNoRoot', 'D:\\data\\x.txt', null, { explicit: true });
+  check('namedNoRootSystem', 'C:\\j\\code\\xxxx\\Temp\\out', null, { explicit: true });
+  // 项目本身在系统盘时，项目内路径照旧放行
+  check('projectOnC', 'src\\a.ts', 'C:\\code\\xx');
+
+  process.stdout.write(JSON.stringify({ cwd: process.cwd(), entries, negatives }));
+  process.exit(0);
+}
+
 function runWin32Sim() {
   const child = spawnSync(process.execPath, ['--import', registerEntry, selfPath, '--sim'], { encoding: 'utf8' });
   assert.equal(child.status, 0, `win32 模拟子进程失败：${child.stderr || child.stdout}`);
+  return JSON.parse(child.stdout);
+}
+
+function runNoRootSim(cwd) {
+  const child = spawnSync(process.execPath, ['--import', registerEntry, selfPath, '--sim-noroot'], {
+    encoding: 'utf8',
+    env: { ...process.env, FG_WIN32_FS: '1', FG_CWD: cwd },
+  });
+  assert.equal(child.status, 0, `no-root win32 模拟子进程失败：${child.stderr || child.stdout}`);
   return JSON.parse(child.stdout);
 }
 
@@ -155,4 +246,64 @@ test('各写入入口按自己的路径语义判定盘符方言与 ..，不把�
         : `${tool}: ${input} → ${judged}，应为 ${want}`
     );
   assert.deepEqual(wrong, []);
+});
+
+test('没有项目根时，\\j\\…、相对路径与 root\\… 都不再按插件进程 cwd 放行', () => {
+  const noRoot = runNoRootSim('J:\\');
+  assert.equal(noRoot.entries.length, NO_ROOT_CASES.length);
+  const wrong = noRoot.entries
+    .filter(({ want, path, allowed, blocked }) => path !== want || allowed || !blocked)
+    .map(
+      ({ input, want, path, allowed, blocked, reasons }) =>
+        `${input} → ${path}（应为 ${want}），allowed=${allowed}，blocked=${blocked}（${reasons.join('; ')}）`
+    );
+  assert.deepEqual(wrong, []);
+});
+
+test('拒绝理由说明没有项目根，并给出可执行的下一步', () => {
+  const noRoot = runNoRootSim('J:\\');
+  const missing = noRoot.entries.filter(({ reason }) => !/没有已打开的项目/.test(reason ?? ''));
+  assert.deepEqual(
+    missing.map(({ input, reason }) => `${input} → ${reason}`),
+    []
+  );
+});
+
+test('SSH 会话（projectRemote=true）与旧宿主（无该字段）下，同样三个落点不被拦', () => {
+  for (const cwd of ['J:\\', 'C:\\']) {
+    const noRoot = runNoRootSim(cwd);
+    assert.deepEqual(
+      noRoot.entries.filter(({ remoteBlocked, oldHostBlocked }) => remoteBlocked || oldHostBlocked).map(({ input }) => input),
+      [],
+      `cwd ${cwd}`
+    );
+  }
+});
+
+test('插件进程 cwd 在 C 盘时，同样的落点被算成 C 盘并拒绝', () => {
+  const noRoot = runNoRootSim('C:\\');
+  assert.deepEqual(
+    noRoot.entries.map(({ path }) => path),
+    ['C:\\j\\code\\xxxx\\Temp\\out', 'C:\\proc\\definitely-not-writable', 'C:\\root\\ghreadme']
+  );
+  assert.deepEqual(
+    noRoot.entries.filter(({ allowed, blocked }) => allowed || !blocked).map(({ input }) => input),
+    []
+  );
+});
+
+test('收紧判定不影响合法路径：项目内相对路径、项目 Temp、UNC 与用户点名保持原判定', () => {
+  const { negatives } = runNoRootSim('J:\\');
+  const got = Object.fromEntries(negatives.map((item) => [item.label, item]));
+  assert.equal(got.insideRel.allowed, true, got.insideRel.reasons.join('; '));
+  assert.equal(got.insideRel.path, 'J:\\code\\xx\\proc\\definitely-not-writable');
+  assert.equal(got.insideSrc.allowed, true, got.insideSrc.reasons.join('; '));
+  assert.equal(got.projectTemp.allowed, true, got.projectTemp.reasons.join('; '));
+  assert.equal(got.uncOutside.allowed, false);
+  assert.equal(got.uncExplicit.allowed, true, got.uncExplicit.reasons.join('; '));
+  assert.equal(got.junkNoRoot.allowed, false);
+  assert.equal(got.junkNoRootExplicit.allowed, false);
+  assert.equal(got.namedNoRoot.allowed, true, got.namedNoRoot.reasons.join('; '));
+  assert.equal(got.namedNoRootSystem.allowed, true, got.namedNoRootSystem.reasons.join('; '));
+  assert.equal(got.projectOnC.allowed, true, got.projectOnC.reasons.join('; '));
 });
