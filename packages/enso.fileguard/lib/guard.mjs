@@ -579,7 +579,7 @@ export function formatEnv(mapping, shell) {
 
 /**
  * 分类一次写入。
- * projectRoot 为 null 时只判定「绝对禁止的垃圾目录」，相对路径与非垃圾目录放行。
+ * projectRoot 为 null 时相对路径一律拒绝；绝对路径只放行用户本轮点名且不在垃圾目录里的。
  */
 export function classify(inputPath, projectRoot, options = {}) {
   const evalCtx = createEvalContext();
@@ -592,15 +592,13 @@ export function classify(inputPath, projectRoot, options = {}) {
     const target = resolvePath(raw, process.cwd(), shell);
     // 没有项目根时相对路径没有可核实的基准：插件进程 cwd 不是写入方的工作目录，
     // 按它落盘再放行，就是把 `proc\x`、`root\x` 这类路径算到插件启动目录去写。
+    // 点名也不放行：相对路径的「点名」只是原话里出现了 test、src 这类目录名，落点仍然无从核实。
     if (!isAbsolutePath(expandUser(raw))) {
       return {
         path: target,
         projectRoot: null,
-        allowed: options.explicit === true,
-        reasons:
-          options.explicit === true
-            ? ['relative path named by the user; no project root']
-            : [NO_PROJECT_ROOT_RELATIVE],
+        allowed: false,
+        reasons: [NO_PROJECT_ROOT_RELATIVE],
       };
     }
     return judgeAbsolute(target, null, extras, options.explicit, evalCtx, allowSessionTemp);

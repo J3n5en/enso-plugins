@@ -175,9 +175,9 @@ test('未打开项目时：没有可核实的落点就不放行，桌面与系�
     assert.equal(relRes.allowed, false);
     assert.match(relRes.reasons.join('; '), /relative path without a known project root/);
 
-    // 用户本轮点名的目标仍然放行，这是文档里的例外。
+    // 用户本轮点名的绝对路径仍然放行，这是文档里的例外；相对路径点名也无从核实落点。
     const namedRel = classify('foo/bar.txt', null, { explicit: true });
-    assert.equal(namedRel.allowed, true, namedRel.reasons.join('; '));
+    assert.equal(namedRel.allowed, false, namedRel.reasons.join('; '));
     const namedAbs = classify(normalAbs, null, { explicit: true });
     assert.equal(namedAbs.allowed, true, namedAbs.reasons.join('; '));
 
