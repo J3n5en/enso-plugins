@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { createContext, runInContext } from 'node:vm';
 import { deflateSync } from 'node:zlib';
 
@@ -100,6 +101,230 @@ async function withTemp(fn) {
   }
 }
 
+// 宿主 ui.view.emit 的真实约束：事件名正则 + data 序列化后不超过 256KB（docs/plugins.md）
+const VIEW_EVENT_NAME = /^[a-z][a-z0-9._-]{0,63}$/;
+const VIEW_EMIT_MAX_BYTES = 256 * 1024;
+
+function hostLikeEnso(dataDir, { emitted = [], emitRejected = [], copied = [] } = {}) {
+  const handlers = {};
+  return {
+    handlers,
+    emitted,
+    emitRejected,
+    copied,
+    enso: {
+      dataDir,
+      renderer: { handle: (name, fn) => { handlers[name] = fn; } },
+      ui: {
+        view: {
+          emit: async (name, data) => {
+            const bytes = Buffer.byteLength(JSON.stringify(data ?? null), 'utf8');
+            if (!VIEW_EVENT_NAME.test(name) || bytes > VIEW_EMIT_MAX_BYTES) {
+              emitRejected.push({ name, bytes });
+              throw Object.assign(new Error('INVALID_ARGS'), { code: 'INVALID_ARGS' });
+            }
+            emitted.push({ name, data, bytes });
+          },
+        },
+        clipboard: { writeText: async (text) => copied.push(text) },
+      },
+    },
+  };
+}
+
+// 跑一段独立的 node 子进程（带超时，结束必收），返回 stdout 最后一行 JSON
+function runNodeScript(code, { env = process.env, timeoutMs = 30000 } = {}) {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', code], {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (c) => { stdout += c; });
+    child.stderr.on('data', (c) => { stderr += c; });
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`子进程超时：${stderr}`));
+    }, timeoutMs);
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) return reject(new Error(`子进程退出码 ${code}：${stderr}`));
+      const last = stdout.trim().split('\n').at(-1);
+      try {
+        resolvePromise(JSON.parse(last));
+      } catch {
+        reject(new Error(`子进程输出不是 JSON：${stdout}\n${stderr}`));
+      }
+    });
+  });
+}
+
+// 小而不可压缩的 PNG（< 24KB 会被内联成预览）
+function makeNoisyPng(width, height, seed) {
+  const stride = width * 4 + 1;
+  const raw = Buffer.alloc(stride * height);
+  let s = seed >>> 0;
+  for (let y = 0; y < height; y++) {
+    raw[y * stride] = 0;
+    for (let x = 0; x < width * 4; x++) {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      raw[y * stride + 1 + x] = s >>> 24;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+// 在模拟不可配置 window.enso + 极简 DOM 的 vm 沙箱中真实运行 view.html 内联脚本
+class FakeNode {
+  constructor(tag) {
+    this.tagName = tag;
+    this.children = [];
+    this.textContent = '';
+    this.className = '';
+    this.attrs = {};
+    this.listeners = {};
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this._innerHTML = '';
+  }
+  set innerHTML(val) {
+    this._innerHTML = String(val);
+    this.content = { firstChild: new FakeNode('svg') };
+  }
+  get innerHTML() {
+    return this._innerHTML;
+  }
+  append(...kids) {
+    this.children.push(...kids);
+  }
+  replaceChildren(...kids) {
+    this.children = kids;
+  }
+  addEventListener(name, fn) {
+    this.listeners[name] = fn;
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+  }
+  querySelector() {
+    return null;
+  }
+}
+
+const collectText = (node) =>
+  typeof node === 'string' ? node : [node.textContent, ...(node.children ?? []).map(collectText)].join('');
+const findButtons = (node, acc = []) => {
+  if (!node || typeof node === 'string') return acc;
+  if (node.tagName === 'button') acc.push(node);
+  for (const c of node.children ?? []) findButtons(c, acc);
+  return acc;
+};
+const settle = () => new Promise((r) => setImmediate(r));
+
+async function bootView(script, { state, call }) {
+  const app = new FakeNode('div');
+  const toastRoot = new FakeNode('div');
+  const calls = [];
+  const listeners = {};
+  const context = createContext({
+    Node: FakeNode,
+    document: {
+      getElementById: (id) => (id === 'app' ? app : id === 'toast-root' ? toastRoot : null),
+      createElement: (tag) => new FakeNode(tag),
+      createTextNode: (text) => {
+        const n = new FakeNode('#text');
+        n.textContent = String(text);
+        return n;
+      },
+      addEventListener() {},
+    },
+    setInterval: () => 1,
+    clearInterval() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    requestAnimationFrame: (fn) => fn(),
+  });
+  context.__call = async (method, args) => {
+    calls.push({ method, args });
+    if (call) {
+      const res = await call(method, args);
+      if (res !== undefined) return res;
+    }
+    if (method === 'state') return state;
+    return { ok: true, state };
+  };
+  context.__on = (name, fn) => {
+    listeners[name] = fn;
+  };
+  runInContext(
+    "Object.defineProperty(globalThis, 'enso', { configurable: false, writable: false, value: { call: __call, on: __on } }); globalThis.window = globalThis;",
+    context,
+  );
+  runInContext(script, context);
+  await settle();
+  return { app, toastRoot, calls, listeners };
+}
+
+async function viewScript() {
+  const html = await readFile(`${PKG}/view.html`, 'utf8');
+  const scripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)]
+    .map((m) => m[1])
+    .filter((code) => code.trim().length > 0);
+  return scripts[0];
+}
+
+const READY_DOCTOR = {
+  ok: true,
+  ready: true,
+  nodeOk: true,
+  nodeVersion: 'v22.12.0',
+  ffmpeg: { available: true },
+  ffprobe: { available: true },
+  remediations: [],
+  installCommands: { ffmpeg: 'brew install ffmpeg' },
+};
+
+function viewState(overrides = {}) {
+  return {
+    doctor: READY_DOCTOR,
+    sources: {
+      status: 'ready',
+      permissionGranted: true,
+      screens: [{ id: '1', name: '主屏幕', width: 1440, height: 900 }],
+      windows: [],
+    },
+    recording: { active: false, status: 'idle', startedAt: null },
+    autoCapture: { auto_capture: 'ask' },
+    drafts: [
+      {
+        id: 'shot1',
+        name: 'shot-demo.png',
+        path: '/tmp/drafts/shot-demo.png',
+        type: 'image',
+        size: 12345,
+        mtimeMs: Date.now() - 30_000,
+        width: 1000,
+        height: 600,
+        previewDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      },
+    ],
+    presets: PRESETS,
+    ...overrides,
+  };
+}
+
 test('清单、市场元数据、6 套技能、图标与共享 UI 副本全部有效且一致', async () => {
   const manifest = JSON.parse(await readFile(`${PKG}/enso-plugin.json`, 'utf8'));
   const meta = JSON.parse(await readFile('registry/meta/enso.opencapture.json', 'utf8'));
@@ -107,7 +332,13 @@ test('清单、市场元数据、6 套技能、图标与共享 UI 副本全部�
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.id, 'enso.opencapture');
   assert.equal(manifest.name, 'OpenCapture');
-  assert.equal(manifest.resident, true);
+  // 常驻名额宿主同时只有 5 个，按插件 id 排序启动，多占一个会把排在后面的常驻插件（swarm、telegram…）挤掉
+  assert.notEqual(manifest.resident, true, '录屏不该靠常驻保活');
+  assert.deepEqual(
+    [...manifest.permissions].sort(),
+    ['composer.draft', 'mcp.server', 'ui.clipboard', 'ui.view'],
+    '权限只留实际用到的',
+  );
   assert.equal(manifest.icon, 'icon.svg');
   assert.deepEqual(
     manifest.contributes.mcpServers,
@@ -463,127 +694,13 @@ test('view.html 静态与运行时校验：无 enso 遮蔽、全部 RPC 与清�
   }
 
   // 在模拟不可配置 window.enso + 极简 DOM 的 vm 沙箱中真实运行并验证状态渲染
-  class FakeNode {
-    constructor(tag) {
-      this.tagName = tag;
-      this.children = [];
-      this.textContent = '';
-      this.className = '';
-      this.attrs = {};
-      this.listeners = {};
-      this.value = '';
-      this.checked = false;
-      this.disabled = false;
-      this._innerHTML = '';
-    }
-    set innerHTML(val) {
-      this._innerHTML = String(val);
-      this.content = { firstChild: new FakeNode('svg') };
-    }
-    get innerHTML() {
-      return this._innerHTML;
-    }
-    append(...kids) {
-      this.children.push(...kids);
-    }
-    replaceChildren(...kids) {
-      this.children = kids;
-    }
-    addEventListener(name, fn) {
-      this.listeners[name] = fn;
-    }
-    setAttribute(k, v) {
-      this.attrs[k] = String(v);
-    }
-    querySelector() {
-      return null;
-    }
-  }
-
-  const app = new FakeNode('div');
-  const toastRoot = new FakeNode('div');
-  const calls = [];
-  let onStateHandler = null;
-
-  const baseState = {
-    doctor: {
-      ok: true,
-      ready: true,
-      nodeOk: true,
-      nodeVersion: 'v22.12.0',
-      ffmpeg: { available: true },
-      ffprobe: { available: true },
-      remediations: [],
-      installCommands: { ffmpeg: 'brew install ffmpeg' },
-    },
-    sources: {
-      status: 'ready',
-      permissionGranted: true,
-      screens: [{ id: '1', name: '主屏幕', width: 1440, height: 900 }],
-      windows: [],
-    },
-    recording: { active: false, status: 'idle', startedAt: null },
-    autoCapture: { auto_capture: 'ask' },
-    drafts: [
-      {
-        id: 'shot1',
-        name: 'shot-demo.png',
-        path: '/tmp/drafts/shot-demo.png',
-        type: 'image',
-        size: 12345,
-        mtimeMs: Date.now() - 30_000,
-        width: 1000,
-        height: 600,
-        previewDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
-      },
-    ],
-    presets: PRESETS,
-  };
-
-  const context = createContext({
-    Node: FakeNode,
-    document: {
-      getElementById: (id) => (id === 'app' ? app : id === 'toast-root' ? toastRoot : null),
-      createElement: (tag) => new FakeNode(tag),
-      createTextNode: (text) => {
-        const n = new FakeNode('#text');
-        n.textContent = String(text);
-        return n;
-      },
-      addEventListener() {},
-    },
-    setInterval: () => 1,
-    clearInterval() {},
-    setTimeout: () => 1,
-    clearTimeout() {},
-    requestAnimationFrame: (fn) => fn(),
+  const baseState = viewState();
+  const { app, calls, listeners } = await bootView(script, {
+    state: baseState,
+    call: (method) =>
+      method === 'annotate' ? { ok: true, draft: baseState.drafts[0], state: baseState } : undefined,
   });
-
-  context.__call = async (method, args) => {
-    calls.push({ method, args });
-    if (method === 'state') return baseState;
-    if (method === 'annotate') return { ok: true, draft: baseState.drafts[0], state: baseState };
-    return { ok: true, state: baseState };
-  };
-  context.__on = (name, fn) => {
-    if (name === 'state') onStateHandler = fn;
-  };
-
-  runInContext(
-    "Object.defineProperty(globalThis, 'enso', { configurable: false, writable: false, value: { call: __call, on: __on } }); globalThis.window = globalThis;",
-    context,
-  );
-  runInContext(script, context);
-  await new Promise((r) => setImmediate(r));
-
-  const collectText = (node) =>
-    typeof node === 'string' ? node : [node.textContent, ...(node.children ?? []).map(collectText)].join('');
-  const findButtons = (node, acc = []) => {
-    if (!node || typeof node === 'string') return acc;
-    if (node.tagName === 'button') acc.push(node);
-    for (const c of node.children ?? []) findButtons(c, acc);
-    return acc;
-  };
+  const onStateHandler = listeners.state;
 
   assert.equal(calls[0].method, 'state');
   const rendered = collectText(app);
@@ -629,4 +746,158 @@ test('view.html 静态与运行时校验：无 enso 遮蔽、全部 RPC 与清�
   assert.ok(rect.width >= 100 && rect.height >= 10, 'redactions rect 必须按图片像素尺寸换算');
   assert.equal(rect.w, undefined);
   assert.equal(rect.h, undefined);
+});
+
+test('共享插件宿主：加载、激活并调用 main.mjs 不改宿主进程的 PATH / FFMPEG_PATH / FFPROBE_PATH，也不挂信号监听', { skip: process.platform === 'win32' }, async () => {
+  await withTemp(async (tmp) => {
+    const mainUrl = pathToFileURL(resolve(PKG, 'main.mjs')).href;
+    const code = `
+      const keys = ['PATH', 'FFMPEG_PATH', 'FFPROBE_PATH'];
+      const snap = () => Object.fromEntries(keys.map((k) => [k, process.env[k] ?? null]));
+      const sig = () => ['SIGINT', 'SIGTERM'].map((s) => process.listenerCount(s));
+      const before = snap();
+      const sigBefore = sig();
+      const m = await import(${JSON.stringify(mainUrl)});
+      const handlers = {};
+      await m.activate({
+        dataDir: ${JSON.stringify(join(tmp, 'data'))},
+        renderer: { handle: (n, f) => { handlers[n] = f; } },
+        ui: { view: { emit: async () => {} }, clipboard: { writeText: async () => {} } },
+      });
+      await handlers.state({ refresh: true }, { projectRoot: null });
+      await m.deactivate();
+      console.log(JSON.stringify({ before, after: snap(), sigBefore, sigAfter: sig() }));
+    `;
+    const env = {
+      ...process.env,
+      HOME: join(tmp, 'home'),
+      PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+      OPEN_CAPTURE_CONFIG_DIR: join(tmp, 'prefs'),
+    };
+    delete env.FFMPEG_PATH;
+    delete env.FFPROBE_PATH;
+    const out = await runNodeScript(code, { env, timeoutMs: 90000 });
+    assert.deepEqual(out.after, out.before, '插件共享宿主进程，环境变量一改其他插件全跟着变');
+    assert.deepEqual(out.sigAfter, out.sigBefore);
+  });
+});
+
+test('侧栏推送遵守宿主 256KB 上限：草稿预览再多，ui.view.emit 也不会被宿主拒收', async () => {
+  await withTemp(async (tmp) => {
+    const prevConfigDir = process.env.OPEN_CAPTURE_CONFIG_DIR;
+    process.env.OPEN_CAPTURE_CONFIG_DIR = join(tmp, 'prefs');
+    const dataDir = join(tmp, 'plugin-data');
+    const draftsDir = join(dataDir, 'drafts');
+    await mkdir(draftsDir, { recursive: true });
+    for (let i = 0; i < 12; i++) {
+      const png = makeNoisyPng(80, 70, 1000 + i);
+      assert.ok(png.length < 24 * 1024);
+      await writeFile(join(draftsDir, `shot-${i}.png`), png);
+    }
+    const host = hostLikeEnso(dataDir);
+    try {
+      await activate(host.enso);
+      const ctx = { projectRoot: null };
+      const state = await host.handlers.state({ refresh: false }, ctx);
+      assert.ok(state.drafts.filter((d) => d.previewDataUrl).length >= 6, 'state 仍带缩略图预览');
+      await host.handlers.setAutoCapture({ mode: 'never' }, ctx);
+      await host.handlers.annotate(
+        { inputPath: join(draftsDir, 'shot-0.png'), annotations: { caption: 'x' } },
+        ctx,
+      );
+      await new Promise((r) => setTimeout(r, 50));
+      assert.deepEqual(host.emitRejected, [], '推送被宿主拒收，侧栏就收不到更新');
+    } finally {
+      await deactivate();
+      if (prevConfigDir === undefined) delete process.env.OPEN_CAPTURE_CONFIG_DIR;
+      else process.env.OPEN_CAPTURE_CONFIG_DIR = prevConfigDir;
+    }
+  });
+});
+
+test('删除只认草稿媒体文件：草稿目录里的非媒体文件、经软链指到别处的 .open-capture 都拒绝', { skip: process.platform === 'win32' }, async () => {
+  await withTemp(async (tmp) => {
+    const prevConfigDir = process.env.OPEN_CAPTURE_CONFIG_DIR;
+    process.env.OPEN_CAPTURE_CONFIG_DIR = join(tmp, 'prefs');
+    const dataDir = join(tmp, 'plugin-data');
+    const draftsDir = join(dataDir, 'drafts');
+    const projectRoot = join(tmp, 'workspace');
+    const outside = join(tmp, 'outside');
+    await mkdir(draftsDir, { recursive: true });
+    await mkdir(projectRoot, { recursive: true });
+    await mkdir(outside, { recursive: true });
+    const notes = join(draftsDir, 'notes.txt');
+    await writeFile(notes, 'keep me');
+    const victim = join(outside, 'victim.png');
+    await writeFile(victim, makeSolidPng(8, 8, [1, 2, 3, 255]));
+    await symlink(outside, join(projectRoot, '.open-capture'));
+
+    const host = hostLikeEnso(dataDir);
+    try {
+      await activate(host.enso);
+      const ctx = { projectRoot };
+      await assert.rejects(host.handlers.deleteDraft({ path: notes }, ctx));
+      assert.ok(existsSync(notes), '非媒体文件不该被删');
+
+      const state = await host.handlers.state({ refresh: false }, ctx);
+      assert.ok(!state.drafts.some((d) => d.name === 'victim.png'), '软链出去的目录不该列成草稿');
+      await assert.rejects(
+        host.handlers.deleteDraft({ path: join(projectRoot, '.open-capture', 'victim.png') }, ctx),
+      );
+      assert.ok(existsSync(victim), '软链指向的外部文件不该被删');
+    } finally {
+      await deactivate();
+      if (prevConfigDir === undefined) delete process.env.OPEN_CAPTURE_CONFIG_DIR;
+      else process.env.OPEN_CAPTURE_CONFIG_DIR = prevConfigDir;
+    }
+  });
+});
+
+test('侧栏：复制 Markdown 时带空格的本地路径仍是合法链接', async () => {
+  const draftPath = '/Users/x/Library/Application Support/enso-code/drafts/shot demo.png';
+  const state = viewState({
+    drafts: [{ ...viewState().drafts[0], name: 'shot demo.png', path: draftPath }],
+  });
+  const { app, calls } = await bootView(await viewScript(), { state });
+  const btn = findButtons(app).find((b) => collectText(b).includes('复制 MD'));
+  assert.ok(btn);
+  await btn.listeners.click();
+  const copy = calls.find((c) => c.method === 'copyText');
+  assert.equal(copy.args.text, `![shot demo.png](<${draftPath}>)`);
+});
+
+test('侧栏：复制安装命令失败时不再提示「已复制」', async () => {
+  const state = viewState({
+    doctor: { ...READY_DOCTOR, ok: false, ready: false, ffmpeg: { available: false } },
+  });
+  const { app, toastRoot } = await bootView(await viewScript(), {
+    state,
+    call: (method) => {
+      if (method === 'copyText') throw new Error('剪贴板不可用');
+      return undefined;
+    },
+  });
+  const pill = findButtons(app).find((b) => collectText(b).includes('还差 FFmpeg'));
+  assert.ok(pill);
+  await pill.listeners.click();
+  await settle();
+  const toast = collectText(toastRoot);
+  assert.doesNotMatch(toast, /已复制/);
+  assert.match(toast, /剪贴板不可用/);
+});
+
+test('侧栏：删除草稿要再点一次确认，单击不会直接删', async () => {
+  const state = viewState();
+  const { app, calls } = await bootView(await viewScript(), { state });
+  const trash = findButtons(app).find((b) => b.attrs['data-tip'] === '删除');
+  assert.ok(trash);
+  await trash.listeners.click();
+  await settle();
+  assert.ok(!calls.some((c) => c.method === 'deleteDraft'), '单击不该直接删除');
+  const confirm = findButtons(app).find((b) => b.attrs['data-tip'] === '再点一次确认删除');
+  assert.ok(confirm, '应出现确认删除按钮');
+  await confirm.listeners.click();
+  await settle();
+  const del = calls.find((c) => c.method === 'deleteDraft');
+  assert.equal(del?.args.path, state.drafts[0].path);
 });
