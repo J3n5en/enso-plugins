@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-09T13:24:17.600Z",
-  "sequence": 181,
+  "generatedAt": "2026-12-09T17:42:03.534Z",
+  "sequence": 182,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -2829,11 +2829,11 @@
       "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.swarm.svg",
       "category": "productivity",
       "readme": {
-        "path": "packages/enso.swarm/0.1.16.readme.md",
+        "path": "packages/enso.swarm/0.1.17.readme.md",
         "sha256": "0cf9dd72a3e8501674a09ae39064752130ffc5acfdf76303f6e92d567ce209c7",
         "size": 12268
       },
-      "latest": "0.1.16",
+      "latest": "0.1.17",
       "versions": [
         {
           "version": "0.1.10",
@@ -2954,6 +2954,26 @@
           "sha256": "bd655a20cdbf30453e645b730df4b993bed7d7aeb9e8a7e44fc5810620010318",
           "size": 745863,
           "publishedAt": "2026-12-07T02:29:44.215Z"
+        },
+        {
+          "version": "0.1.17",
+          "engines": {
+            "enso": ">=0.3.14"
+          },
+          "permissions": [
+            "agent.inject",
+            "agent.injectTrusted",
+            "agent.observe",
+            "agent.tool",
+            "process.background",
+            "session.focus",
+            "session.read",
+            "ui.view"
+          ],
+          "path": "packages/enso.swarm/0.1.17.zip",
+          "sha256": "0314fcd78f856ca7a17e9f3e325710ce26c93cc8358a1fbb14e00cccd2972c46",
+          "size": 748471,
+          "publishedAt": "2026-12-09T17:42:03.534Z"
         }
       ]
     },
