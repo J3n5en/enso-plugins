@@ -191,6 +191,37 @@ test('未打开项目时：没有可核实的落点就不放行，桌面与系�
   });
 });
 
+test('未打开项目时：用户原话里出现 test、src 这类常见词，不能让同名相对路径被放行', async () => {
+  await withTempWorkspace(async (base) => {
+    await mountFileguard(() => ({ enforce: true, guardShell: true }));
+    try {
+      const ctx = { sessionId: 's-noroot-word', projectRoot: null };
+      const named = path.join(base, 'out', 'report.md');
+      rememberPrompt(ctx, `帮我写个 test 脚本，再看看 src 里的代码，报告放到 ${named}`);
+
+      // 相对路径没有可核实的基准，原话里碰巧出现目录名不等于用户点名了这个落点。
+      const attempts = [
+        { toolName: 'write', input: { path: 'test/run.py' } },
+        { toolName: 'edit', input: { path: 'src/a.ts' } },
+        { toolName: 'bash', input: { command: 'echo hi > test/a.log' } },
+        { toolName: 'powershell', input: { command: 'Set-Content -Path src\\b.txt -Value hi' } },
+      ];
+      const leaked = [];
+      for (const call of attempts) {
+        const verdict = await onToolCall(call, ctx);
+        if (verdict?.block !== true) leaked.push(`${call.toolName} ${JSON.stringify(call.input)}`);
+      }
+      assert.deepEqual(leaked, []);
+
+      // 用户点名的绝对路径仍然可以写。
+      const allowed = await onToolCall({ toolName: 'write', input: { path: named } }, ctx);
+      assert.equal(allowed, undefined);
+    } finally {
+      deactivate();
+    }
+  });
+});
+
 test('shellTargets 准确提取写入目标且不误杀只读/包管理命令，支持环境变量展开', () => {
   const prevTmp = process.env.TMPDIR;
   process.env.TMPDIR = '/tmp';
