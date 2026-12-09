@@ -1,0 +1,2263 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OpenCapture</title>
+    <link rel="stylesheet" href="enso-ui.css" />
+    <style>
+      :root {
+        --oc-rec: oklch(0.577 0.245 27.325);
+        --oc-shot: oklch(0.62 0.17 245);
+        --oc-stitch: oklch(0.58 0.17 295);
+        --oc-magic: oklch(0.63 0.17 150);
+      }
+      :root[data-theme='dark'] {
+        --oc-rec: oklch(0.704 0.191 22.216);
+        --oc-shot: oklch(0.74 0.155 240);
+        --oc-stitch: oklch(0.75 0.15 295);
+        --oc-magic: oklch(0.75 0.17 150);
+      }
+
+      body {
+        padding: 10px;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        overflow-x: hidden;
+      }
+
+      #app {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        flex: 1;
+        min-width: 0;
+      }
+
+      /* ---------- Header ---------- */
+      .oc-header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .oc-brand {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+        flex: 1;
+      }
+      .oc-logo {
+        width: 22px;
+        height: 22px;
+        border-radius: 6px;
+        flex: none;
+        box-shadow: var(--shadow-xs);
+      }
+      .oc-title {
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      /* ---------- Status Pill ---------- */
+      .oc-status-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .oc-status-pill {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        padding: 8px 10px;
+        border-radius: var(--radius-lg);
+        border: 1px solid var(--border);
+        background: var(--card);
+        color: var(--foreground);
+        font: 500 12px/1.35 var(--font-sans);
+        text-align: left;
+        cursor: pointer;
+        box-shadow: var(--shadow-xs);
+        transition:
+          background-color var(--dur-1) var(--ease-out),
+          border-color var(--dur-1) var(--ease-out),
+          transform var(--dur-2) var(--ease-spring);
+      }
+      .oc-status-pill:hover {
+        background: color-mix(in oklch, var(--card) 92%, var(--foreground));
+      }
+      .oc-status-pill:hover:active {
+        transform: scale(var(--press-scale));
+      }
+      .oc-status-pill.is-ready {
+        border-color: color-mix(in oklch, var(--success) 32%, var(--border));
+        background: color-mix(in oklch, var(--success) 8%, var(--card));
+      }
+      .oc-status-pill.is-warn {
+        border-color: color-mix(in oklch, var(--warning) 42%, var(--border));
+        background: color-mix(in oklch, var(--warning) 10%, var(--card));
+      }
+      .oc-status-pill.is-error {
+        border-color: color-mix(in oklch, var(--destructive) 42%, var(--border));
+        background: color-mix(in oklch, var(--destructive) 10%, var(--card));
+      }
+      .oc-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+        flex: none;
+      }
+      .is-ready .oc-dot {
+        background: var(--success);
+        box-shadow: 0 0 0 3px color-mix(in oklch, var(--success) 20%, transparent);
+      }
+      .is-warn .oc-dot {
+        background: var(--warning);
+        box-shadow: 0 0 0 3px color-mix(in oklch, var(--warning) 22%, transparent);
+      }
+      .is-error .oc-dot {
+        background: var(--destructive);
+        box-shadow: 0 0 0 3px color-mix(in oklch, var(--destructive) 22%, transparent);
+      }
+      .oc-status-text {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .oc-status-chevron {
+        width: 14px;
+        height: 14px;
+        flex: none;
+        color: var(--muted-foreground);
+        transition: transform var(--dur-2) var(--ease-out);
+      }
+      .oc-status-pill[aria-expanded='true'] .oc-status-chevron {
+        transform: rotate(180deg);
+      }
+      .oc-status-details {
+        padding: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        animation: ui-rise var(--dur-2) var(--ease-out), ui-fade-in var(--dur-2) var(--ease-out);
+      }
+      .oc-check-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 11.5px;
+      }
+      .oc-remediation {
+        padding: 8px;
+        border-radius: var(--radius-md);
+        background: var(--muted);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .oc-remediation-title {
+        font-size: 11.5px;
+        font-weight: 600;
+      }
+      .oc-remediation-detail {
+        font-size: 11px;
+        color: var(--muted-foreground);
+        line-height: 1.45;
+      }
+      .oc-cmd {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 7px;
+        border-radius: var(--radius-sm);
+        background: var(--background);
+        border: 1px solid var(--border);
+        font: 11px/1.3 var(--font-mono);
+        word-break: break-all;
+      }
+      .oc-cmd code {
+        flex: 1;
+        min-width: 0;
+        user-select: all;
+      }
+
+      /* ---------- Error Banner ---------- */
+      .oc-error-banner {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 9px 10px;
+        border-radius: var(--radius-lg);
+        border: 1px solid color-mix(in oklch, var(--destructive) 35%, var(--border));
+        background: color-mix(in oklch, var(--destructive) 9%, var(--card));
+        font-size: 11.5px;
+        line-height: 1.45;
+        animation: ui-rise var(--dur-2) var(--ease-out), ui-fade-in var(--dur-2) var(--ease-out);
+      }
+      .oc-error-banner svg {
+        width: 15px;
+        height: 15px;
+        flex: none;
+        margin-top: 1px;
+        color: var(--destructive);
+      }
+      .oc-error-body {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      .oc-error-msg {
+        font-weight: 500;
+        color: var(--foreground);
+        word-break: break-word;
+      }
+      .oc-error-hint {
+        font-size: 11px;
+        color: var(--muted-foreground);
+      }
+
+      /* ---------- Live Recording Banner & Countdown ---------- */
+      .oc-live-banner {
+        padding: 12px;
+        border-radius: var(--radius-lg);
+        border: 1px solid color-mix(in oklch, var(--oc-rec) 45%, var(--border));
+        background: color-mix(in oklch, var(--oc-rec) 11%, var(--card));
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        box-shadow: var(--shadow-sm);
+        animation: ui-rise var(--dur-2) var(--ease-out), ui-fade-in var(--dur-2) var(--ease-out);
+      }
+      .oc-live-top {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .oc-pulse-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 999px;
+        background: var(--oc-rec);
+        flex: none;
+        animation: oc-pulse 1.2s var(--ease-out) infinite;
+      }
+      @keyframes oc-pulse {
+        0%, 100% {
+          box-shadow: 0 0 0 0 color-mix(in oklch, var(--oc-rec) 55%, transparent);
+          opacity: 1;
+        }
+        60% {
+          box-shadow: 0 0 0 7px color-mix(in oklch, var(--oc-rec) 0%, transparent);
+          opacity: 0.78;
+        }
+      }
+      .oc-live-info {
+        flex: 1;
+        min-width: 0;
+      }
+      .oc-live-title {
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+      .oc-live-target {
+        font-size: 11px;
+        color: var(--muted-foreground);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .oc-live-timer {
+        font: 600 16px/1 var(--font-mono);
+        font-variant-numeric: tabular-nums;
+        color: var(--oc-rec);
+      }
+      .oc-stop-btn {
+        width: 100%;
+        height: 38px;
+        border-radius: var(--radius-md);
+        border: 0;
+        background: var(--oc-rec);
+        color: #fff;
+        font: 600 13px/1 var(--font-sans);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        cursor: pointer;
+        box-shadow: var(--shadow-sm);
+        transition:
+          filter var(--dur-1) var(--ease-out),
+          transform var(--dur-2) var(--ease-spring);
+      }
+      .oc-stop-btn:hover {
+        filter: brightness(1.06);
+      }
+      .oc-stop-btn:hover:active {
+        transform: scale(var(--press-scale));
+      }
+      .oc-stop-btn:disabled {
+        opacity: 0.65;
+        pointer-events: none;
+      }
+
+      .oc-countdown-banner {
+        padding: 14px 12px;
+        border-radius: var(--radius-lg);
+        border: 1px solid color-mix(in oklch, var(--brand) 40%, var(--border));
+        background: color-mix(in oklch, var(--brand) 10%, var(--card));
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        animation: ui-rise var(--dur-2) var(--ease-out), ui-fade-in var(--dur-2) var(--ease-out);
+      }
+      .oc-countdown-num {
+        width: 38px;
+        height: 38px;
+        border-radius: 999px;
+        background: var(--brand);
+        color: #fff;
+        display: grid;
+        place-items: center;
+        font: 700 19px/1 var(--font-mono);
+        flex: none;
+      }
+
+      /* ---------- Hero Action Cards ---------- */
+      .oc-heroes {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+      .oc-hero {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        width: 100%;
+        padding: 11px 12px;
+        border-radius: var(--radius-lg);
+        border: 1px solid var(--border);
+        background: var(--card);
+        color: var(--foreground);
+        text-align: left;
+        cursor: pointer;
+        box-shadow: var(--shadow-xs);
+        transition:
+          border-color var(--dur-1) var(--ease-out),
+          background-color var(--dur-1) var(--ease-out),
+          transform var(--dur-2) var(--ease-spring),
+          box-shadow var(--dur-2) var(--ease-out);
+      }
+      .oc-hero:hover {
+        border-color: color-mix(in oklch, var(--hero-accent, var(--brand)) 42%, var(--border));
+        box-shadow: var(--shadow-sm);
+      }
+      .oc-hero:hover:active {
+        transform: scale(var(--press-scale));
+      }
+      .oc-hero[aria-expanded='true'] {
+        border-color: color-mix(in oklch, var(--hero-accent, var(--brand)) 55%, var(--border));
+        background: color-mix(in oklch, var(--hero-accent, var(--brand)) 6%, var(--card));
+      }
+      .oc-hero:disabled {
+        opacity: 0.55;
+        pointer-events: none;
+      }
+      .oc-hero--rec { --hero-accent: var(--oc-rec); }
+      .oc-hero--shot { --hero-accent: var(--oc-shot); }
+      .oc-hero--stitch { --hero-accent: var(--oc-stitch); }
+
+      .oc-hero-icon {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        flex: none;
+        display: grid;
+        place-items: center;
+        color: var(--hero-accent);
+        background: color-mix(in oklch, var(--hero-accent) 13%, transparent);
+      }
+      .oc-hero-icon svg {
+        width: 19px;
+        height: 19px;
+      }
+      .oc-hero-text {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .oc-hero-title {
+        font-size: 13px;
+        font-weight: 600;
+        line-height: 1.25;
+      }
+      .oc-hero-sub {
+        font-size: 11px;
+        color: var(--muted-foreground);
+        line-height: 1.35;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .oc-hero-arrow {
+        width: 15px;
+        height: 15px;
+        flex: none;
+        color: var(--muted-foreground);
+        transition: transform var(--dur-2) var(--ease-out);
+      }
+      .oc-hero:hover .oc-hero-arrow {
+        transform: translateX(2px);
+        color: var(--foreground);
+      }
+
+      /* ---------- Target Picker Chips ---------- */
+      .oc-drawer {
+        padding: 11px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        animation: ui-rise var(--dur-2) var(--ease-out), ui-fade-in var(--dur-2) var(--ease-out);
+      }
+      .oc-drawer-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .oc-drawer-title {
+        font-size: 12.5px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .oc-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      .oc-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        max-width: 100%;
+        padding: 5px 9px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--background);
+        color: var(--foreground);
+        font: 500 11.5px/1.2 var(--font-sans);
+        cursor: pointer;
+        transition:
+          border-color var(--dur-1) var(--ease-out),
+          background-color var(--dur-1) var(--ease-out),
+          color var(--dur-1) var(--ease-out),
+          transform var(--dur-2) var(--ease-spring);
+      }
+      .oc-chip:hover {
+        background: var(--hover);
+      }
+      .oc-chip:hover:active {
+        transform: scale(var(--press-scale));
+      }
+      .oc-chip[aria-pressed='true'] {
+        border-color: var(--primary);
+        background: var(--primary);
+        color: var(--primary-foreground);
+      }
+      .oc-chip-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        max-width: 190px;
+      }
+      .oc-options-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 8px;
+        border-radius: var(--radius-md);
+        background: var(--muted);
+        font-size: 11.5px;
+      }
+      .oc-toggle-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        cursor: pointer;
+        user-select: none;
+      }
+
+      /* ---------- Instant Shot Preview ---------- */
+      .oc-shot-preview {
+        padding: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        border-color: color-mix(in oklch, var(--oc-shot) 38%, var(--border));
+        animation: ui-rise var(--dur-2) var(--ease-out), ui-fade-in var(--dur-2) var(--ease-out);
+      }
+      .oc-thumb-frame {
+        position: relative;
+        width: 100%;
+        border-radius: var(--radius-md);
+        overflow: hidden;
+        border: 1px solid var(--border);
+        background: var(--muted);
+        aspect-ratio: 16 / 10;
+        display: grid;
+        place-items: center;
+      }
+      .oc-thumb-frame img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+
+      /* ---------- Stitch 2-Slot Picker ---------- */
+      .oc-stitch-slots {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+      .oc-slot {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        padding: 7px;
+        border-radius: var(--radius-md);
+        border: 1.5px dashed var(--border);
+        background: var(--background);
+        cursor: pointer;
+        text-align: left;
+        color: var(--foreground);
+        transition:
+          border-color var(--dur-1) var(--ease-out),
+          background-color var(--dur-1) var(--ease-out);
+      }
+      .oc-slot.is-active {
+        border-style: solid;
+        border-color: var(--oc-stitch);
+        background: color-mix(in oklch, var(--oc-stitch) 7%, var(--card));
+      }
+      .oc-slot.is-filled {
+        border-style: solid;
+      }
+      .oc-slot-tag {
+        font-size: 10.5px;
+        font-weight: 600;
+        color: var(--muted-foreground);
+      }
+      .oc-slot-thumb {
+        width: 100%;
+        aspect-ratio: 16 / 10;
+        border-radius: var(--radius-sm);
+        background: var(--muted);
+        overflow: hidden;
+        display: grid;
+        place-items: center;
+        font-size: 11px;
+        color: var(--muted-foreground);
+      }
+      .oc-slot-thumb img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+      .oc-slot-name {
+        font-size: 11px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .oc-picker-strip {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        max-height: 148px;
+        overflow-y: auto;
+      }
+      .oc-picker-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 7px;
+        border-radius: var(--radius-md);
+        border: 1px solid var(--border);
+        background: var(--background);
+        cursor: pointer;
+        text-align: left;
+        color: var(--foreground);
+        font: 11.5px/1.3 var(--font-sans);
+      }
+      .oc-picker-item:hover {
+        background: var(--hover);
+      }
+      .oc-picker-mini {
+        width: 34px;
+        height: 22px;
+        border-radius: 4px;
+        background: var(--muted);
+        overflow: hidden;
+        flex: none;
+        display: grid;
+        place-items: center;
+      }
+      .oc-picker-mini img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+
+      /* ---------- Polish Presets ---------- */
+      .oc-presets {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .oc-preset {
+        display: flex;
+        align-items: flex-start;
+        gap: 9px;
+        width: 100%;
+        padding: 9px 10px;
+        border-radius: var(--radius-md);
+        border: 1px solid var(--border);
+        background: var(--background);
+        color: var(--foreground);
+        text-align: left;
+        cursor: pointer;
+        transition:
+          border-color var(--dur-1) var(--ease-out),
+          background-color var(--dur-1) var(--ease-out),
+          transform var(--dur-2) var(--ease-spring);
+      }
+      .oc-preset:hover {
+        border-color: color-mix(in oklch, var(--brand) 48%, var(--border));
+        background: var(--hover);
+      }
+      .oc-preset:hover:active {
+        transform: scale(var(--press-scale));
+      }
+      .oc-preset:disabled {
+        opacity: 0.55;
+        pointer-events: none;
+      }
+      .oc-preset-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 999px;
+        margin-top: 4px;
+        flex: none;
+      }
+      .oc-preset-body {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .oc-preset-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .oc-preset-desc {
+        font-size: 11px;
+        color: var(--muted-foreground);
+        line-height: 1.4;
+      }
+
+      /* ---------- Accent Swatches ---------- */
+      .oc-swatches {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .oc-swatch {
+        width: 18px;
+        height: 18px;
+        border-radius: 999px;
+        border: 2px solid transparent;
+        cursor: pointer;
+        padding: 0;
+        transition: transform var(--dur-1) var(--ease-out);
+      }
+      .oc-swatch[aria-pressed='true'] {
+        border-color: var(--foreground);
+        transform: scale(1.1);
+      }
+
+      /* ---------- Recent Works Gallery ---------- */
+      .oc-section-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 2px 2px 0;
+      }
+      .oc-section-title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--foreground);
+      }
+      .oc-gallery {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .oc-work {
+        padding: 9px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .oc-work-top {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        min-width: 0;
+      }
+      .oc-work-thumb {
+        width: 58px;
+        height: 40px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--border);
+        background: var(--muted);
+        overflow: hidden;
+        flex: none;
+        display: grid;
+        place-items: center;
+        cursor: pointer;
+        padding: 0;
+        color: var(--muted-foreground);
+      }
+      .oc-work-thumb img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+      .oc-work-meta {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .oc-work-name {
+        font-size: 12px;
+        font-weight: 500;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .oc-work-sub {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 5px;
+        font-size: 10.5px;
+        color: var(--muted-foreground);
+      }
+      .oc-work-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+      .oc-work-actions .ui-btn--sm {
+        padding: 0 7px;
+      }
+
+      /* ---------- Empty State ---------- */
+      .oc-empty {
+        padding: 22px 12px;
+        border: 1px dashed var(--border);
+        border-radius: var(--radius-lg);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+        text-align: center;
+        color: var(--muted-foreground);
+      }
+      .oc-empty-arrow {
+        width: 22px;
+        height: 22px;
+        color: var(--brand);
+        animation: oc-bob 2.2s var(--ease-out) infinite;
+      }
+      @keyframes oc-bob {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(-4px); }
+      }
+      .oc-empty-title {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--foreground);
+      }
+      .oc-empty-sub {
+        font-size: 11px;
+      }
+
+      /* ---------- Bottom Auto-Offer ---------- */
+      .oc-footer {
+        margin-top: auto;
+        padding-top: 6px;
+        border-top: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .oc-footer-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 11px;
+        color: var(--muted-foreground);
+      }
+      .oc-footer .ui-seg {
+        width: 100%;
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+      }
+      .oc-footer .ui-seg > button {
+        padding: 0 4px;
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      /* ---------- Toast ---------- */
+      .oc-toast {
+        position: fixed;
+        left: 10px;
+        right: 10px;
+        bottom: 12px;
+        z-index: 950;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        pointer-events: none;
+      }
+      .oc-toast-pill {
+        max-width: 100%;
+        padding: 7px 12px;
+        border-radius: 999px;
+        background: var(--primary);
+        color: var(--primary-foreground);
+        font: 500 11.5px/1.35 var(--font-sans);
+        box-shadow: var(--shadow-lg);
+        animation: ui-rise var(--dur-2) var(--ease-out), ui-fade-in var(--dur-2) var(--ease-out);
+      }
+      .oc-toast-pill.is-error {
+        background: var(--destructive);
+        color: #fff;
+      }
+
+      /* ---------- Full-width action btn ---------- */
+      .oc-cta {
+        width: 100%;
+        height: 34px;
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+      .oc-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+      .oc-grow {
+        flex: 1;
+        min-width: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <div class="ui-card" style="padding: 12px; display: flex; flex-direction: column; gap: 8px;">
+        <div class="ui-skeleton" style="height: 16px; width: 45%"></div>
+        <div class="ui-skeleton" style="height: 36px; width: 100%"></div>
+        <div class="ui-skeleton" style="height: 54px; width: 100%"></div>
+        <div class="ui-skeleton" style="height: 54px; width: 100%"></div>
+      </div>
+    </div>
+    <div id="toast-root" class="oc-toast" aria-live="polite"></div>
+
+    <script src="enso-ui.js"></script>
+    <script>
+      // 宿主将 window.enso 定义为不可配置的全局属性，使用 host 别名引用。
+      const host = window.enso;
+      const app = document.getElementById('app');
+      const toastRoot = document.getElementById('toast-root');
+
+      const ui = {
+        state: null,
+        busy: false,
+        busyLabel: '',
+        error: '',
+        errorHint: '',
+        statusExpanded: false,
+        activeDrawer: null, // null | 'record' | 'annotate' | 'stitch' | 'polish'
+        // Target selection (defaults to primary screen)
+        targetType: 'screen', // 'screen' | 'window'
+        targetId: null,
+        targetLabel: '',
+        countdownEnabled: true,
+        cursorVisible: true,
+        countdownSec: 0,
+        countdownTimer: null,
+        // Instant preview after screenshot
+        lastShot: null,
+        // Annotate drawer state
+        annotateDraft: null,
+        annotateCaption: '',
+        annotateRedactions: new Set(),
+        annotateAccent: '#38BDF8',
+        // Stitch drawer state
+        stitchBefore: null,
+        stitchAfter: null,
+        stitchActiveSlot: 'before',
+        stitchBeforeLabel: '改之前',
+        stitchAfterLabel: '改之后',
+        // Polish drawer state
+        polishDraft: null,
+        polishFormat: 'mp4',
+        polishCaption: '',
+      };
+
+      const REDACTION_PRESETS = [
+        { id: 'top_bar', label: '遮住顶部地址栏', rect: { x: 0, y: 0, w: 1, h: 0.1 } },
+        { id: 'right_rail', label: '遮住右侧边栏', rect: { x: 0.76, y: 0.08, w: 0.24, h: 0.84 } },
+        { id: 'bottom_bar', label: '遮住底部状态栏', rect: { x: 0, y: 0.9, w: 1, h: 0.1 } },
+      ];
+
+      const ACCENT_COLORS = [
+        { hex: '#38BDF8', name: '天空蓝' },
+        { hex: '#22C55E', name: '翡翠绿' },
+        { hex: '#F59E0B', name: '琥珀橙' },
+        { hex: '#F43F5E', name: '玫瑰红' },
+      ];
+
+      const DEFAULT_PRESETS = [
+        {
+          id: 'pr_cinema',
+          name: 'PR 精修大片',
+          badge: '自动变焦 + 跳等待',
+          description: '自动聚焦重点区域并跳过空白等待，适合直接贴进 PR。',
+          format: 'mp4',
+          accent: '#38BDF8',
+        },
+        {
+          id: 'fast_forward',
+          name: '极速演示',
+          badge: '4x 倍速',
+          description: '4 倍速压缩冗长过程，几秒钟看完完整演示。',
+          format: 'mp4',
+          accent: '#F59E0B',
+        },
+        {
+          id: 'privacy_shield',
+          name: '隐私保护',
+          badge: '一键打码',
+          description: '自动遮挡敏感边缘信息，分享给同事或开源社区更放心。',
+          format: 'mp4',
+          accent: '#22C55E',
+        },
+      ];
+
+      const SVG_ICONS = {
+        refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',
+        chevron: '<svg class="oc-status-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>',
+        arrowRight: '<svg class="oc-hero-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>',
+        arrowUp: '<svg class="oc-empty-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>',
+        video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="14" height="12" rx="2.5"/><path d="m16 10 5-3v10l-5-3Z"/></svg>',
+        camera: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7.5 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3.5Z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+        stitch: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7.5" height="16" rx="1.8"/><rect x="13.5" y="4" width="7.5" height="16" rx="1.8"/></svg>',
+        spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/></svg>',
+        stop: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
+        copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+        folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>',
+        trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>',
+        close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
+        alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>',
+        edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+        brand: '<svg class="oc-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="oc-bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0EA5E9"/><stop offset="0.52" stop-color="#2563EB"/><stop offset="1" stop-color="#4F46E5"/></linearGradient><linearGradient id="oc-hi" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".28"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/></linearGradient></defs><rect width="64" height="64" rx="15" fill="url(#oc-bg)"/><rect width="64" height="64" rx="15" fill="url(#oc-hi)"/><rect x=".5" y=".5" width="63" height="63" rx="14.5" fill="none" stroke="#fff" stroke-opacity=".2"/><g fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" opacity=".88"><path d="M14 22v-4a4 4 0 0 1 4-4h4"/><path d="M50 22v-4a4 4 0 0 0-4-4h-4"/><path d="M14 42v4a4 4 0 0 0 4 4h4"/><path d="M50 42v4a4 4 0 0 1-4 4h-4"/></g><circle cx="32" cy="32" r="13.5" fill="#fff" fill-opacity=".14" stroke="#fff" stroke-width="2.8"/><g stroke="#fff" stroke-width="2.2" stroke-linecap="round" opacity=".9"><path d="M32 18.8l5.5 9.5"/><path d="M43.4 25.4h-11"/><path d="M43.4 38.6l-5.5-9.5"/><path d="M32 45.2l-5.5-9.5"/><path d="M20.6 38.6h11"/><path d="M20.6 25.4l5.5 9.5"/></g><circle cx="32" cy="32" r="5" fill="#fff"/><path d="M48 11l1.4 3.6L53 16l-3.6 1.4L48 21l-1.4-3.6L43 16l3.6-1.4Z" fill="#FEF08A"/></svg>',
+      };
+
+      function svg(name) {
+        const tpl = document.createElement('template');
+        tpl.innerHTML = SVG_ICONS[name] || '';
+        return tpl.content.firstChild;
+      }
+
+      function h(tag, props, ...children) {
+        const el = document.createElement(tag);
+        for (const [k, v] of Object.entries(props || {})) {
+          if (v === null || v === undefined || v === false) continue;
+          if (k.startsWith('on') && typeof v === 'function') {
+            el.addEventListener(k.slice(2), v);
+          } else if (k === 'class') {
+            el.className = v;
+          } else if (k === 'value') {
+            el.value = v;
+          } else if (k === 'checked') {
+            el.checked = Boolean(v);
+          } else if (k === 'disabled') {
+            if (v) el.disabled = true;
+          } else {
+            el.setAttribute(k, String(v));
+          }
+        }
+        for (const child of children.flat(Infinity)) {
+          if (child === null || child === undefined || child === false) continue;
+          el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+        }
+        return el;
+      }
+
+      let toastTimer = 0;
+      function showToast(text, tone = 'default') {
+        clearTimeout(toastTimer);
+        toastRoot.replaceChildren(
+          h('div', { class: `oc-toast-pill${tone === 'error' ? ' is-error' : ''}` }, text)
+        );
+        toastTimer = setTimeout(() => {
+          toastRoot.replaceChildren();
+        }, 2400);
+      }
+
+      function friendlyError(err) {
+        const raw = err?.message || String(err || '操作失败');
+        let hint = '可以点右上角刷新状态后重试。';
+        if (/permission|screen recording|录屏权限/i.test(raw)) {
+          hint = '请在系统「隐私与安全性 → 录屏与系统录音」里允许 EnsoCode，然后点上方红色状态栏重试。';
+        } else if (/ffmpeg|ffprobe/i.test(raw)) {
+          hint = '未检测到 FFmpeg，点上方黄色状态栏复制安装命令，装完后点刷新即可。';
+        } else if (/same type|mismatch|类型/i.test(raw)) {
+          hint = '前后对比需要两张图片配对，或两段视频配对。';
+        }
+        return { msg: raw, hint };
+      }
+
+      function formatSize(bytes) {
+        if (!bytes || bytes < 0) return '';
+        if (bytes < 1024) return `${bytes} B`;
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+      }
+
+      function formatDuration(ms) {
+        if (!ms || ms <= 0) return '';
+        const sec = Math.max(1, Math.round(ms / 1000));
+        const m = Math.floor(sec / 60);
+        const s = sec % 60;
+        return m > 0 ? `${m}:${String(s).padStart(2, '0')}` : `${s} 秒`;
+      }
+
+      function formatTimer(startedAt) {
+        if (!startedAt) return '00:00';
+        const ms = typeof startedAt === 'number' ? startedAt : Date.parse(startedAt);
+        if (!Number.isFinite(ms)) return '00:00';
+        const elapsed = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+        const m = Math.floor(elapsed / 60);
+        const s = elapsed % 60;
+        return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+      }
+
+      function formatAgo(ms) {
+        if (!ms) return '';
+        const diff = Math.floor((Date.now() - ms) / 1000);
+        if (diff < 60) return '刚刚';
+        const min = Math.floor(diff / 60);
+        if (min < 60) return `${min} 分钟前`;
+        const hr = Math.floor(min / 60);
+        if (hr < 24) return `${hr} 小时前`;
+        return `${Math.floor(hr / 24)} 天前`;
+      }
+
+      function ensureDefaultTarget() {
+        const screens = ui.state?.sources?.screens || [];
+        const windows = ui.state?.sources?.windows || [];
+        if (ui.targetType === 'screen' && ui.targetId !== null) {
+          if (screens.some((s) => String(s.id) === String(ui.targetId))) return;
+        }
+        if (ui.targetType === 'window' && ui.targetId !== null) {
+          if (windows.some((w) => String(w.id) === String(ui.targetId))) return;
+        }
+        if (screens.length > 0) {
+          const primary = screens[0];
+          ui.targetType = 'screen';
+          ui.targetId = primary.id;
+          ui.targetLabel = primary.name || '主屏幕';
+        } else if (windows.length > 0) {
+          const win = windows[0];
+          ui.targetType = 'window';
+          ui.targetId = win.id;
+          ui.targetLabel = win.title || win.app || '窗口';
+        } else {
+          ui.targetType = 'screen';
+          ui.targetId = null;
+          ui.targetLabel = '主屏幕';
+        }
+      }
+
+      function applyState(next) {
+        if (!next || typeof next !== 'object') return;
+        ui.state = next;
+        ensureDefaultTarget();
+        const drafts = next.drafts || [];
+        if (ui.lastShot) {
+          const updated = drafts.find((d) => d.path === ui.lastShot.path);
+          ui.lastShot = updated || null;
+        }
+        if (ui.stitchBefore) {
+          const updated = drafts.find((d) => d.path === ui.stitchBefore.path);
+          ui.stitchBefore = updated || null;
+        }
+        if (ui.stitchAfter) {
+          const updated = drafts.find((d) => d.path === ui.stitchAfter.path);
+          ui.stitchAfter = updated || null;
+        }
+        if (ui.annotateDraft) {
+          const updated = drafts.find((d) => d.path === ui.annotateDraft.path);
+          if (!updated) {
+            ui.annotateDraft = null;
+            if (ui.activeDrawer === 'annotate') ui.activeDrawer = null;
+          } else {
+            ui.annotateDraft = updated;
+          }
+        }
+        if (ui.polishDraft) {
+          const updated = drafts.find((d) => d.path === ui.polishDraft.path);
+          if (!updated) {
+            ui.polishDraft = null;
+            if (ui.activeDrawer === 'polish') ui.activeDrawer = null;
+          } else {
+            ui.polishDraft = updated;
+          }
+        }
+        render();
+      }
+
+      async function rpc(method, args = {}, opts = {}) {
+        const silent = Boolean(opts.silent);
+        if (!silent) {
+          ui.busy = true;
+          ui.busyLabel = opts.label || '';
+          render();
+        }
+        try {
+          const res = await host.call(method, args);
+          ui.error = '';
+          ui.errorHint = '';
+          if (res && typeof res === 'object') {
+            if (res.state && typeof res.state === 'object') {
+              applyState(res.state);
+            } else if ('doctor' in res && 'drafts' in res) {
+              applyState(res);
+            }
+          }
+          return res;
+        } catch (err) {
+          const info = friendlyError(err);
+          ui.error = info.msg;
+          ui.errorHint = info.hint;
+          showToast(info.msg, 'error');
+          render();
+          return null;
+        } finally {
+          if (!silent) {
+            ui.busy = false;
+            ui.busyLabel = '';
+            render();
+          }
+        }
+      }
+
+      function computeStatusSummary() {
+        const doc = ui.state?.doctor;
+        const src = ui.state?.sources;
+        if (src?.status === 'permission_required' || src?.permissionGranted === false) {
+          return {
+            tone: 'is-error',
+            text: '需要录屏权限 — 点我授权',
+            action: 'permission',
+          };
+        }
+        if (doc && doc.ffmpeg && !doc.ffmpeg.available) {
+          return {
+            tone: 'is-warn',
+            text: '还差 FFmpeg — 点这里复制安装命令',
+            action: 'copy-ffmpeg',
+            command: doc.installCommands?.ffmpeg || 'brew install ffmpeg',
+          };
+        }
+        if (doc && !doc.ready) {
+          const firstRem = (doc.remediations || [])[0];
+          return {
+            tone: 'is-warn',
+            text: firstRem?.title ? `${firstRem.title} — 点此查看解决方式` : '环境还没准备好 — 点此查看详情',
+            action: firstRem?.command ? 'copy-cmd' : 'toggle',
+            command: firstRem?.command || null,
+          };
+        }
+        return {
+          tone: 'is-ready',
+          text: '一切就绪，点下面就能拍',
+          action: 'toggle',
+        };
+      }
+
+      async function handleStatusPillClick(summary) {
+        if (summary.action === 'permission') {
+          const res = await rpc('requestPermission', {}, { label: '正在请求录屏权限…' });
+          if (res?.permissionGranted) {
+            showToast('录屏权限已开启，现在就能拍了');
+          } else {
+            ui.statusExpanded = true;
+            showToast('请在系统设置中勾选 EnsoCode 录屏权限');
+            render();
+          }
+          return;
+        }
+        if (summary.action === 'copy-ffmpeg' || summary.action === 'copy-cmd') {
+          if (summary.command) {
+            await rpc('copyText', { text: summary.command }, { silent: true });
+            showToast(`已复制安装命令：${summary.command}`);
+          }
+          ui.statusExpanded = !ui.statusExpanded;
+          render();
+          return;
+        }
+        ui.statusExpanded = !ui.statusExpanded;
+        render();
+      }
+
+      function cancelCountdown() {
+        if (ui.countdownTimer) {
+          clearInterval(ui.countdownTimer);
+          ui.countdownTimer = null;
+        }
+        ui.countdownSec = 0;
+        render();
+      }
+
+      async function startRecordingFlow() {
+        ensureDefaultTarget();
+        const launch = async () => {
+          const args = {
+            targetLabel: ui.targetLabel || '主屏幕',
+            cursor: ui.cursorVisible ? 'visible' : 'hidden',
+          };
+          if (ui.targetType === 'window' && ui.targetId !== null) {
+            args.window = ui.targetId;
+          } else if (ui.targetId !== null) {
+            args.screen = ui.targetId;
+          }
+          ui.activeDrawer = null;
+          const res = await rpc('recordStart', args, { label: '正在启动录屏…' });
+          if (res?.ok) {
+            showToast('开始录制！做完点「结束录制」');
+          }
+        };
+
+        if (ui.countdownEnabled) {
+          cancelCountdown();
+          ui.activeDrawer = null;
+          ui.countdownSec = 3;
+          render();
+          ui.countdownTimer = setInterval(() => {
+            ui.countdownSec -= 1;
+            if (ui.countdownSec <= 0) {
+              clearInterval(ui.countdownTimer);
+              ui.countdownTimer = null;
+              ui.countdownSec = 0;
+              render();
+              launch();
+            } else {
+              render();
+            }
+          }, 1000);
+        } else {
+          await launch();
+        }
+      }
+
+      async function stopRecordingFlow() {
+        const res = await rpc('recordStop', {}, { label: '正在保存视频…' });
+        if (res?.ok && res.draft) {
+          showToast('录好啦！选个魔法预设一键出片');
+          ui.polishDraft = res.draft;
+          ui.polishCaption = '';
+          ui.polishFormat = 'mp4';
+          ui.activeDrawer = 'polish';
+          render();
+        } else if (res?.error) {
+          showToast(res.error, 'error');
+        }
+      }
+
+      async function quickScreenshot() {
+        ensureDefaultTarget();
+        const args = { cursor: 'hidden' };
+        if (ui.targetType === 'window' && ui.targetId !== null) {
+          args.window = ui.targetId;
+        } else if (ui.targetId !== null) {
+          args.screen = ui.targetId;
+        }
+        const res = await rpc('screenshot', args, { label: '咔嚓一下…' });
+        if (res?.ok && res.draft) {
+          ui.lastShot = res.draft;
+          showToast('截图已保存！可直接加标题或打码');
+          render();
+        }
+      }
+
+      function openAnnotateDrawer(draft) {
+        ui.annotateDraft = draft;
+        ui.annotateCaption = '';
+        ui.annotateRedactions = new Set();
+        ui.annotateAccent = '#38BDF8';
+        ui.activeDrawer = 'annotate';
+        render();
+      }
+
+      async function submitAnnotate() {
+        if (!ui.annotateDraft) return;
+        const imgW = ui.annotateDraft.width || 1280;
+        const imgH = ui.annotateDraft.height || 720;
+        const redactions = REDACTION_PRESETS
+          .filter((p) => ui.annotateRedactions.has(p.id))
+          .map((p) => ({
+            x: Math.round(p.rect.x * imgW),
+            y: Math.round(p.rect.y * imgH),
+            width: Math.max(1, Math.round(p.rect.w * imgW)),
+            height: Math.max(1, Math.round(p.rect.h * imgH)),
+          }));
+        const caption = ui.annotateCaption.trim();
+        if (!caption && redactions.length === 0) {
+          showToast('先写一句标题，或点选一个打码区域吧');
+          return;
+        }
+        const annotations = { accent: ui.annotateAccent };
+        if (caption) annotations.caption = caption;
+        if (redactions.length) annotations.redactions = redactions;
+        const res = await rpc(
+          'annotate',
+          { inputPath: ui.annotateDraft.path, annotations },
+          { label: '正在保存标注…' }
+        );
+        if (res?.ok && res.draft) {
+          ui.lastShot = res.draft;
+          ui.activeDrawer = null;
+          showToast('已生成标注版截图');
+          render();
+        }
+      }
+
+      function openStitchDrawer() {
+        const drafts = ui.state?.drafts || [];
+        const images = drafts.filter((d) => d.type === 'image');
+        const videos = drafts.filter((d) => d.type === 'video');
+        const pool = images.length >= 2 ? images : videos.length >= 2 ? videos : drafts;
+        if (!ui.stitchBefore && pool[1]) ui.stitchBefore = pool[1];
+        if (!ui.stitchAfter && pool[0]) ui.stitchAfter = pool[0];
+        if (!ui.stitchBefore && pool[0]) ui.stitchBefore = pool[0];
+        ui.stitchActiveSlot = ui.stitchBefore ? 'after' : 'before';
+        ui.activeDrawer = ui.activeDrawer === 'stitch' ? null : 'stitch';
+        render();
+      }
+
+      async function submitStitch() {
+        if (!ui.stitchBefore || !ui.stitchAfter) {
+          showToast('请先选好「改之前」和「改之后」两份素材');
+          return;
+        }
+        const res = await rpc(
+          'stitch',
+          {
+            beforePath: ui.stitchBefore.path,
+            afterPath: ui.stitchAfter.path,
+            beforeLabel: ui.stitchBeforeLabel.trim() || '改之前',
+            afterLabel: ui.stitchAfterLabel.trim() || '改之后',
+          },
+          { label: '正在拼接对比图…' }
+        );
+        if (res?.ok && res.draft) {
+          if (res.draft.type === 'image') ui.lastShot = res.draft;
+          ui.activeDrawer = null;
+          showToast('PR 前后对比图拼好啦！');
+          render();
+        }
+      }
+
+      function openPolishDrawer(draft) {
+        ui.polishDraft = draft;
+        ui.polishFormat = 'mp4';
+        ui.polishCaption = '';
+        ui.activeDrawer = 'polish';
+        render();
+      }
+
+      async function applyPreset(preset) {
+        if (!ui.polishDraft) return;
+        const args = {
+          inputPath: ui.polishDraft.path,
+          presetId: preset.id,
+          format: ui.polishFormat || preset.format || 'mp4',
+        };
+        if (ui.polishCaption.trim()) args.caption = ui.polishCaption.trim();
+        const res = await rpc('renderPreset', args, { label: `正在制作「${preset.name}」…` });
+        if (res?.ok && res.draft) {
+          ui.activeDrawer = null;
+          showToast(`「${preset.name}」制作完成！`);
+          render();
+        }
+      }
+
+      async function sendDraftToAI(draft) {
+        const isVideo = draft.type === 'video' || draft.type === 'gif';
+        const promptText = isVideo
+          ? `请使用 OpenCapture 的 MCP 工具帮我精修这段演示视频：\`${draft.path}\`。先检查视频时长和关键画面，跳过空白等待，给重点操作加上平滑变焦和简洁标注，确认无隐私信息后导出适合贴进 PR 的版本。`
+          : `请使用 OpenCapture 的 MCP 工具帮我处理这张截图：\`${draft.path}\`。先检查是否有敏感信息需要打码，再帮我加上清晰的重点高亮和说明标题，方便直接贴进 PR。`;
+        const res = await rpc('sendPrompt', { text: promptText }, { silent: true });
+        if (res?.inserted) {
+          showToast('已填入聊天输入框，直接发送即可让 AI 精修');
+        } else if (res?.copied) {
+          showToast('已复制 AI 精修指令，粘贴到聊天框即可');
+        } else {
+          showToast('已准备好 AI 精修提示词');
+        }
+      }
+
+      async function copyMarkdown(draft) {
+        const md = `![${draft.name}](${draft.path})`;
+        const res = await rpc('copyText', { text: md }, { silent: true });
+        if (res?.ok) showToast('已复制 Markdown 链接');
+      }
+
+      async function revealDraft(draft) {
+        await rpc('openDraft', { path: draft.path, mode: 'reveal' }, { silent: true });
+      }
+
+      async function removeDraft(draft, cardEl) {
+        if (window.ensoUI && cardEl) {
+          await window.ensoUI.leave(cardEl);
+        }
+        const res = await rpc('deleteDraft', { path: draft.path }, { silent: true });
+        if (res?.ok) showToast('已删除');
+      }
+
+      async function changeAutoCapture(mode) {
+        const res = await rpc('setAutoCapture', { mode }, { silent: true });
+        if (res?.ok) {
+          const labels = { ask: '发 PR 时提醒', always: '自动拍演示', never: '已关闭自动提醒' };
+          showToast(labels[mode] || '已更新偏好');
+        }
+      }
+
+      /* ---------- Render Sections ---------- */
+
+      function renderHeader() {
+        return h('div', { class: 'oc-header' },
+          h('div', { class: 'oc-brand' },
+            svg('brand'),
+            h('span', { class: 'oc-title' }, 'OpenCapture')
+          ),
+          h('button', {
+            type: 'button',
+            class: 'ui-btn ui-btn--icon ui-btn--sm',
+            'data-tip': '刷新屏幕与作品列表',
+            disabled: ui.busy,
+            onclick: () => rpc('state', { refresh: true }, { label: '正在刷新…' }),
+          }, svg('refresh'))
+        );
+      }
+
+      function renderStatusPill() {
+        const summary = computeStatusSummary();
+        const doc = ui.state?.doctor;
+        const src = ui.state?.sources;
+        const wrap = h('div', { class: 'oc-status-wrap' });
+
+        const pill = h('button', {
+          type: 'button',
+          class: `oc-status-pill ${summary.tone}`,
+          'aria-expanded': ui.statusExpanded ? 'true' : 'false',
+          onclick: () => handleStatusPillClick(summary),
+        },
+          h('span', { class: 'oc-dot', 'aria-hidden': 'true' }),
+          h('span', { class: 'oc-status-text' }, summary.text),
+          svg('chevron')
+        );
+        wrap.append(pill);
+
+        if (ui.statusExpanded && doc) {
+          const details = h('div', { class: 'ui-card oc-status-details' },
+            h('div', { class: 'oc-check-row' },
+              h('span', null, '运行环境 (Node)'),
+              h('span', { class: `ui-badge ui-badge--${doc.nodeOk ? 'success' : 'destructive'}` },
+                doc.nodeOk ? `正常 ${doc.nodeVersion || ''}` : '需要升级')
+            ),
+            h('div', { class: 'oc-check-row' },
+              h('span', null, '视频引擎 (FFmpeg)'),
+              h('span', { class: `ui-badge ui-badge--${doc.ffmpeg?.available ? 'success' : 'warning'}` },
+                doc.ffmpeg?.available ? '已就绪' : '未安装')
+            ),
+            h('div', { class: 'oc-check-row' },
+              h('span', null, '录屏权限'),
+              h('span', { class: `ui-badge ui-badge--${src?.permissionGranted === false ? 'destructive' : 'success'}` },
+                src?.permissionGranted === false ? '未授权' : '已开启')
+            )
+          );
+
+          for (const rem of doc.remediations || []) {
+            details.append(
+              h('div', { class: 'oc-remediation' },
+                h('div', { class: 'oc-remediation-title' }, rem.title),
+                rem.detail ? h('div', { class: 'oc-remediation-detail' }, rem.detail) : null,
+                rem.command
+                  ? h('div', { class: 'oc-cmd' },
+                      h('code', null, rem.command),
+                      h('button', {
+                        type: 'button',
+                        class: 'ui-btn ui-btn--outline ui-btn--sm',
+                        onclick: async () => {
+                          await rpc('copyText', { text: rem.command }, { silent: true });
+                          showToast('已复制命令');
+                        },
+                      }, '复制'))
+                  : null
+              )
+            );
+          }
+
+          details.append(
+            h('div', { class: 'oc-row' },
+              src?.permissionGranted === false
+                ? h('button', {
+                    type: 'button',
+                    class: 'ui-btn ui-btn--primary ui-btn--sm oc-grow',
+                    onclick: () => rpc('requestPermission', {}, { label: '请求权限…' }),
+                  }, '打开录屏授权')
+                : null,
+              h('button', {
+                type: 'button',
+                class: 'ui-btn ui-btn--outline ui-btn--sm oc-grow',
+                disabled: ui.busy,
+                onclick: () => rpc('doctor', {}, { label: '重新检查…' }),
+              }, '重新检查')
+            )
+          );
+          wrap.append(details);
+        }
+        return wrap;
+      }
+
+      function renderErrorBanner() {
+        if (!ui.error) return null;
+        return h('div', { class: 'oc-error-banner', role: 'alert' },
+          svg('alert'),
+          h('div', { class: 'oc-error-body' },
+            h('div', { class: 'oc-error-msg' }, ui.error),
+            ui.errorHint ? h('div', { class: 'oc-error-hint' }, ui.errorHint) : null
+          ),
+          h('button', {
+            type: 'button',
+            class: 'ui-btn ui-btn--icon ui-btn--sm',
+            'data-tip': '关闭提示',
+            onclick: () => {
+              ui.error = '';
+              ui.errorHint = '';
+              render();
+            },
+          }, svg('close'))
+        );
+      }
+
+      function renderLiveOrCountdown() {
+        const rec = ui.state?.recording;
+        if (rec?.active) {
+          return h('div', { class: 'oc-live-banner' },
+            h('div', { class: 'oc-live-top' },
+              h('span', { class: 'oc-pulse-dot', 'aria-hidden': 'true' }),
+              h('div', { class: 'oc-live-info' },
+                h('div', { class: 'oc-live-title' }, rec.status === 'stopping' ? '正在收尾保存…' : '正在录制中'),
+                h('div', { class: 'oc-live-target' }, rec.targetLabel || '主屏幕')
+              ),
+              h('span', { id: 'oc-live-timer', class: 'oc-live-timer' }, formatTimer(rec.startedAt))
+            ),
+            h('button', {
+              type: 'button',
+              class: 'oc-stop-btn',
+              disabled: ui.busy || rec.status === 'stopping',
+              onclick: stopRecordingFlow,
+            }, svg('stop'), rec.status === 'stopping' ? '正在保存…' : '结束录制')
+          );
+        }
+
+        if (ui.countdownSec > 0) {
+          return h('div', { class: 'oc-countdown-banner' },
+            h('div', { class: 'oc-countdown-num' }, String(ui.countdownSec)),
+            h('div', { class: 'oc-grow' },
+              h('div', { class: 'oc-live-title' }, '即将开始录制'),
+              h('div', { class: 'oc-live-target' }, `请切到要演示的画面（${ui.targetLabel || '主屏幕'}）`)
+            ),
+            h('button', {
+              type: 'button',
+              class: 'ui-btn ui-btn--outline ui-btn--sm',
+              onclick: cancelCountdown,
+            }, '取消')
+          );
+        }
+        return null;
+      }
+
+      function renderTargetPicker() {
+        const screens = ui.state?.sources?.screens || [];
+        const windows = (ui.state?.sources?.windows || []).slice(0, 8);
+        const chips = [];
+
+        screens.forEach((sc, idx) => {
+          const active = ui.targetType === 'screen' && String(ui.targetId) === String(sc.id);
+          const label = sc.name || (idx === 0 ? '主屏幕' : `屏幕 ${idx + 1}`);
+          chips.push(
+            h('button', {
+              type: 'button',
+              class: 'oc-chip',
+              'aria-pressed': active ? 'true' : 'false',
+              onclick: () => {
+                ui.targetType = 'screen';
+                ui.targetId = sc.id;
+                ui.targetLabel = label;
+                render();
+              },
+            }, h('span', { class: 'oc-chip-label' }, idx === 0 ? `${label}（默认）` : label))
+          );
+        });
+
+        windows.forEach((win) => {
+          const active = ui.targetType === 'window' && String(ui.targetId) === String(win.id);
+          const label = win.title ? `${win.app ? `${win.app} · ` : ''}${win.title}` : win.app || `窗口 ${win.id}`;
+          chips.push(
+            h('button', {
+              type: 'button',
+              class: 'oc-chip',
+              'aria-pressed': active ? 'true' : 'false',
+              onclick: () => {
+                ui.targetType = 'window';
+                ui.targetId = win.id;
+                ui.targetLabel = label;
+                render();
+              },
+            }, h('span', { class: 'oc-chip-label' }, label))
+          );
+        });
+
+        if (!chips.length) {
+          chips.push(
+            h('span', { class: 'ui-muted', style: 'font-size: 11px;' }, '将默认录制主屏幕')
+          );
+        }
+
+        return h('div', { style: 'display:flex;flex-direction:column;gap:6px;' },
+          h('div', { class: 'oc-row' },
+            h('span', { class: 'ui-label oc-grow', style: 'margin:0;' }, '想拍哪一块画面？'),
+            h('button', {
+              type: 'button',
+              class: 'ui-btn ui-btn--sm',
+              disabled: ui.busy,
+              onclick: () => rpc('sources', {}, { label: '刷新窗口列表…' }),
+            }, '刷新窗口')
+          ),
+          h('div', { class: 'oc-chips' }, chips)
+        );
+      }
+
+      function renderRecordDrawer() {
+        return h('div', { class: 'ui-card oc-drawer' },
+          h('div', { class: 'oc-drawer-head' },
+            h('span', { class: 'oc-drawer-title' }, '录屏准备'),
+            h('button', {
+              type: 'button',
+              class: 'ui-btn ui-btn--icon ui-btn--sm',
+              'data-tip': '收起 (Esc)',
+              onclick: () => { ui.activeDrawer = null; render(); },
+            }, svg('close'))
+          ),
+          renderTargetPicker(),
+          h('div', { class: 'oc-options-row' },
+            h('label', { class: 'oc-toggle-label' },
+              h('input', {
+                type: 'checkbox',
+                class: 'ui-switch',
+                checked: ui.countdownEnabled,
+                onchange: (e) => {
+                  ui.countdownEnabled = e.target.checked;
+                  render();
+                },
+              }),
+              '3 秒倒计时'
+            ),
+            h('label', { class: 'oc-toggle-label' },
+              h('input', {
+                type: 'checkbox',
+                class: 'ui-switch',
+                checked: ui.cursorVisible,
+                onchange: (e) => { ui.cursorVisible = e.target.checked; },
+              }),
+              '显示鼠标'
+            )
+          ),
+          h('button', {
+            type: 'button',
+            class: 'ui-btn ui-btn--primary oc-cta',
+            disabled: ui.busy,
+            onclick: startRecordingFlow,
+          }, ui.busy ? (ui.busyLabel || '处理中…') : (ui.countdownEnabled ? '3 秒后开始录制' : '立刻开始录制'))
+        );
+      }
+
+      function renderInstantShotCard() {
+        const shot = ui.lastShot;
+        if (!shot || ui.activeDrawer === 'annotate') return null;
+        return h('div', { class: 'ui-card oc-shot-preview' },
+          h('div', { class: 'oc-drawer-head' },
+            h('span', { class: 'oc-drawer-title' },
+              h('span', { class: 'ui-badge ui-badge--success' }, '刚拍好'),
+              h('span', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px;' }, shot.name)
+            ),
+            h('button', {
+              type: 'button',
+              class: 'ui-btn ui-btn--icon ui-btn--sm',
+              'data-tip': '关闭预览',
+              onclick: () => { ui.lastShot = null; render(); },
+            }, svg('close'))
+          ),
+          shot.previewDataUrl
+            ? h('div', { class: 'oc-thumb-frame' }, h('img', { src: shot.previewDataUrl, alt: shot.name }))
+            : null,
+          h('div', { class: 'oc-row' },
+            h('button', {
+              type: 'button',
+              class: 'ui-btn ui-btn--primary ui-btn--sm oc-grow',
+              onclick: () => openAnnotateDrawer(shot),
+            }, svg('spark'), '加标题 / 打码'),
+            h('button', {
+              type: 'button',
+              class: 'ui-btn ui-btn--outline ui-btn--sm',
+              'data-tip': '复制 Markdown',
+              onclick: () => copyMarkdown(shot),
+            }, svg('copy'), '复制'),
+            h('button', {
+              type: 'button',
+              class: 'ui-btn ui-btn--outline ui-btn--sm',
+              'data-tip': '在文件夹中打开',
+              onclick: () => revealDraft(shot),
+            }, svg('folder'))
+          )
+        );
+      }
+
+      function renderAnnotateDrawer() {
+        const draft = ui.annotateDraft;
+        if (!draft) return null;
+        return h('div', { class: 'ui-card oc-drawer' },
+          h('div', { class: 'oc-drawer-head' },
+            h('span', { class: 'oc-drawer-title' }, svg('spark'), '加标题 / 一键打码'),
+            h('button', {
+              type: 'button',
+              class: 'ui-btn ui-btn--icon ui-btn--sm',
+              'data-tip': '收起 (Esc)',
+              onclick: () => { ui.activeDrawer = null; render(); },
+            }, svg('close'))
+          ),
+          draft.previewDataUrl
+            ? h('div', { class: 'oc-thumb-frame' }, h('img', { src: draft.previewDataUrl, alt: draft.name }))
+            : null,
+          h('div', null,
+            h('label', { class: 'ui-label', for: 'oc-caption-input' }, '底部加一句说明（选填）'),
+            h('input', {
+              id: 'oc-caption-input',
+              class: 'ui-input',
+              type: 'text',
+              placeholder: '例如：修复后的登录界面',
+              value: ui.annotateCaption,
+              oninput: (e) => { ui.annotateCaption = e.target.value; },
+            })
+          ),
+          h('div', null,
+            h('span', { class: 'ui-label' }, '快速打码隐私区域（点选即可）'),
+            h('div', { class: 'oc-chips' },
+              REDACTION_PRESETS.map((p) =>
+                h('button', {
+                  type: 'button',
+                  class: 'oc-chip',
+                  'aria-pressed': ui.annotateRedactions.has(p.id) ? 'true' : 'false',
+                  onclick: () => {
+                    if (ui.annotateRedactions.has(p.id)) ui.annotateRedactions.delete(p.id);
+                    else ui.annotateRedactions.add(p.id);
+                    render();
+                  },
+                }, p.label)
+              )
+            )
+          ),
+          h('div', { class: 'oc-row', style: 'justify-content:space-between;' },
+            h('span', { class: 'ui-label', style: 'margin:0;' }, '强调色'),
+            h('div', { class: 'oc-swatches' },
+              ACCENT_COLORS.map((c) =>
+                h('button', {
+                  type: 'button',
+                  class: 'oc-swatch',
+                  style: `background:${c.hex};`,
+                  'data-tip': c.name,
+                  'aria-pressed': ui.annotateAccent === c.hex ? 'true' : 'false',
+                  onclick: () => { ui.annotateAccent = c.hex; render(); },
+                })
+              )
+            )
+          ),
+          h('button', {
+            type: 'button',
+            class: 'ui-btn ui-btn--primary oc-cta',
+            disabled: ui.busy,
+            onclick: submitAnnotate,
+          }, ui.busy ? '正在生成…' : '保存标注版')
+        );
+      }
+
+      function renderStitchDrawer() {
+        const drafts = ui.state?.drafts || [];
+        const renderSlot = (key, title, item) =>
+          h('button', {
+            type: 'button',
+            class: `oc-slot${ui.stitchActiveSlot === key ? ' is-active' : ''}${item ? ' is-filled' : ''}`,
+            onclick: () => { ui.stitchActiveSlot = key; render(); },
+          },
+            h('span', { class: 'oc-slot-tag' }, title),
+            h('div', { class: 'oc-slot-thumb' },
+              item?.previewDataUrl
+                ? h('img', { src: item.previewDataUrl, alt: item.name })
+                : item
+                  ? svg('video')
+                  : '点下方素材'
+            ),
+            h('span', { class: 'oc-slot-name' }, item ? item.name : '未选择')
+          );
+
+        return h('div', { class: 'ui-card oc-drawer' },
+          h('div', { class: 'oc-drawer-head' },
+            h('span', { class: 'oc-drawer-title' }, '拼前后对比图'),
+            h('button', {
+              type: 'button',
+              class: 'ui-btn ui-btn--icon ui-btn--sm',
+              'data-tip': '收起 (Esc)',
+              onclick: () => { ui.activeDrawer = null; render(); },
+            }, svg('close'))
+          ),
+          h('div', { class: 'oc-stitch-slots' },
+            renderSlot('before', '改之前 (Before)', ui.stitchBefore),
+            renderSlot('after', '改之后 (After)', ui.stitchAfter)
+          ),
+          drafts.length > 0
+            ? h('div', null,
+                h('span', { class: 'ui-label' },
+                  `点选素材填入「${ui.stitchActiveSlot === 'before' ? '改之前' : '改之后'}」`
+                ),
+                h('div', { class: 'oc-picker-strip' },
+                  drafts.map((d) =>
+                    h('button', {
+                      type: 'button',
+                      class: 'oc-picker-item',
+                      onclick: () => {
+                        if (ui.stitchActiveSlot === 'before') {
+                          ui.stitchBefore = d;
+                          ui.stitchActiveSlot = 'after';
+                        } else {
+                          ui.stitchAfter = d;
+                        }
+                        render();
+                      },
+                    },
+                      h('span', { class: 'oc-picker-mini' },
+                        d.previewDataUrl ? h('img', { src: d.previewDataUrl, alt: '' }) : svg('video')
+                      ),
+                      h('span', { class: 'oc-grow', style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, d.name),
+                      h('span', { class: 'ui-badge' }, d.type === 'image' ? '图' : '视频')
+                    )
+                  )
+                )
+              )
+            : h('div', { class: 'ui-muted', style: 'font-size:11px;text-align:center;padding:8px 0;' },
+                '先拍两张截图或两段录屏，就能一键拼对比图啦。'),
+          h('button', {
+            type: 'button',
+            class: 'ui-btn ui-btn--primary oc-cta',
+            disabled: ui.busy || !ui.stitchBefore || !ui.stitchAfter,
+            onclick: submitStitch,
+          }, ui.busy ? '正在拼接…' : '一键拼成 PR 对比图')
+        );
+      }
+
+      function renderPolishDrawer() {
+        const draft = ui.polishDraft;
+        if (!draft) return null;
+        const presets = (ui.state?.presets && ui.state.presets.length) ? ui.state.presets : DEFAULT_PRESETS;
+
+        return h('div', { class: 'ui-card oc-drawer' },
+          h('div', { class: 'oc-drawer-head' },
+            h('span', { class: 'oc-drawer-title' }, svg('spark'), '魔法精修'),
+            h('button', {
+              type: 'button',
+              class: 'ui-btn ui-btn--icon ui-btn--sm',
+              'data-tip': '收起 (Esc)',
+              onclick: () => { ui.activeDrawer = null; render(); },
+            }, svg('close'))
+          ),
+          h('div', { class: 'ui-muted', style: 'font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' },
+            `素材：${draft.name}`
+          ),
+          h('div', { class: 'oc-row' },
+            h('input', {
+              class: 'ui-input oc-grow',
+              type: 'text',
+              placeholder: '可选：给视频加个小标题',
+              value: ui.polishCaption,
+              oninput: (e) => { ui.polishCaption = e.target.value; },
+            }),
+            h('div', { class: 'oc-chips', style: 'flex:none;' },
+              ['mp4', 'webm', 'gif'].map((fmt) =>
+                h('button', {
+                  type: 'button',
+                  class: 'oc-chip',
+                  style: 'padding:4px 7px;font-size:10.5px;',
+                  'aria-pressed': ui.polishFormat === fmt ? 'true' : 'false',
+                  onclick: () => { ui.polishFormat = fmt; render(); },
+                }, fmt.toUpperCase())
+              )
+            )
+          ),
+          h('div', { class: 'oc-presets' },
+            presets.map((p) =>
+              h('button', {
+                type: 'button',
+                class: 'oc-preset',
+                disabled: ui.busy,
+                onclick: () => applyPreset(p),
+              },
+                h('span', { class: 'oc-preset-dot', style: `background:${p.accent || 'var(--brand)'};` }),
+                h('div', { class: 'oc-preset-body' },
+                  h('div', { class: 'oc-preset-head' },
+                    h('span', null, p.name),
+                    p.badge ? h('span', { class: 'ui-badge ui-badge--brand' }, p.badge) : null
+                  ),
+                  h('div', { class: 'oc-preset-desc' }, p.description)
+                )
+              )
+            )
+          ),
+          h('button', {
+            type: 'button',
+            class: 'ui-btn ui-btn--outline oc-cta',
+            disabled: ui.busy,
+            onclick: () => sendDraftToAI(draft),
+          }, svg('spark'), '发给 AI 帮我精修')
+        );
+      }
+
+      function renderHeroCards() {
+        const isRecording = Boolean(ui.state?.recording?.active);
+        const heroGroup = h('div', { class: 'oc-heroes' },
+          h('button', {
+            type: 'button',
+            class: 'oc-hero oc-hero--rec',
+            'data-fill': '',
+            'aria-expanded': ui.activeDrawer === 'record' ? 'true' : 'false',
+            disabled: ui.busy || isRecording || ui.countdownSec > 0,
+            onclick: () => {
+              ui.activeDrawer = ui.activeDrawer === 'record' ? null : 'record';
+              render();
+            },
+          },
+            h('span', { class: 'oc-hero-icon' }, svg('video')),
+            h('span', { class: 'oc-hero-text' },
+              h('span', { class: 'oc-hero-title' }, '录一段演示'),
+              h('span', { class: 'oc-hero-sub' }, `选屏幕或窗口，一键录制（当前：${ui.targetLabel || '主屏幕'}）`)
+            ),
+            svg('arrowRight')
+          ),
+          h('button', {
+            type: 'button',
+            class: 'oc-hero oc-hero--shot',
+            'data-fill': '',
+            disabled: ui.busy || isRecording,
+            onclick: quickScreenshot,
+          },
+            h('span', { class: 'oc-hero-icon' }, svg('camera')),
+            h('span', { class: 'oc-hero-text' },
+              h('span', { class: 'oc-hero-title' }, '拍一张截图'),
+              h('span', { class: 'oc-hero-sub' }, '立刻定格当前画面，顺手加标题或打码')
+            ),
+            svg('arrowRight')
+          ),
+          h('button', {
+            type: 'button',
+            class: 'oc-hero oc-hero--stitch',
+            'data-fill': '',
+            'aria-expanded': ui.activeDrawer === 'stitch' ? 'true' : 'false',
+            disabled: ui.busy || isRecording,
+            onclick: openStitchDrawer,
+          },
+            h('span', { class: 'oc-hero-icon' }, svg('stitch')),
+            h('span', { class: 'oc-hero-text' },
+              h('span', { class: 'oc-hero-title' }, '拼前后对比'),
+              h('span', { class: 'oc-hero-sub' }, '选「改之前」和「改之后」，一键拼成 PR 对比图')
+            ),
+            svg('arrowRight')
+          )
+        );
+        return heroGroup;
+      }
+
+      function renderGallery() {
+        const drafts = ui.state?.drafts || [];
+        const section = h('div', { style: 'display:flex;flex-direction:column;gap:8px;' },
+          h('div', { class: 'oc-section-head' },
+            h('div', { class: 'oc-section-title' },
+              '我的作品',
+              h('span', { class: 'ui-badge' }, String(drafts.length))
+            )
+          )
+        );
+
+        if (!drafts.length) {
+          section.append(
+            h('div', { class: 'oc-empty' },
+              svg('arrowUp'),
+              h('div', { class: 'oc-empty-title' }, '点上面任意大按钮，3 秒出片'),
+              h('div', { class: 'oc-empty-sub' }, '拍好的截图、录屏和对比图都会整齐躺在这里')
+            )
+          );
+          return section;
+        }
+
+        const list = h('div', { class: 'oc-gallery ui-stagger' });
+        for (const draft of drafts) {
+          const isVideo = draft.type === 'video' || draft.type === 'gif';
+          const metaParts = [
+            isVideo ? (formatDuration(draft.durationMs) || (draft.type === 'gif' ? 'GIF' : '视频')) : '截图',
+            formatSize(draft.size),
+            draft.width && draft.height ? `${draft.width}×${draft.height}` : '',
+            formatAgo(draft.mtimeMs),
+          ].filter(Boolean);
+
+          const card = h('div', { class: 'ui-card oc-work' });
+          card.append(
+            h('div', { class: 'oc-work-top' },
+              h('button', {
+                type: 'button',
+                class: 'oc-work-thumb',
+                'data-tip': '打开文件',
+                onclick: () => rpc('openDraft', { path: draft.path, mode: 'open' }, { silent: true }),
+              }, draft.previewDataUrl ? h('img', { src: draft.previewDataUrl, alt: draft.name }) : svg('video')),
+              h('div', { class: 'oc-work-meta' },
+                h('div', { class: 'oc-work-name', title: draft.name }, draft.name),
+                h('div', { class: 'oc-work-sub' }, metaParts.join(' · '))
+              )
+            ),
+            h('div', { class: 'oc-work-actions' },
+              isVideo
+                ? h('button', {
+                    type: 'button',
+                    class: 'ui-btn ui-btn--primary ui-btn--sm',
+                    disabled: ui.busy,
+                    onclick: () => openPolishDrawer(draft),
+                  }, svg('spark'), '魔法精修')
+                : h('button', {
+                    type: 'button',
+                    class: 'ui-btn ui-btn--outline ui-btn--sm',
+                    disabled: ui.busy,
+                    onclick: () => openAnnotateDrawer(draft),
+                  }, svg('edit'), '标注/打码'),
+              h('button', {
+                type: 'button',
+                class: 'ui-btn ui-btn--outline ui-btn--sm',
+                'data-tip': '生成提示词发给 AI 精修',
+                onclick: () => sendDraftToAI(draft),
+              }, svg('spark'), 'AI 精修'),
+              h('button', {
+                type: 'button',
+                class: 'ui-btn ui-btn--outline ui-btn--sm',
+                'data-tip': '复制 Markdown',
+                onclick: () => copyMarkdown(draft),
+              }, svg('copy'), '复制 MD'),
+              h('button', {
+                type: 'button',
+                class: 'ui-btn ui-btn--icon ui-btn--sm',
+                'data-tip': '打开位置',
+                onclick: () => revealDraft(draft),
+              }, svg('folder')),
+              h('button', {
+                type: 'button',
+                class: 'ui-btn ui-btn--icon ui-btn--sm ui-btn--destructive',
+                'data-tip': '删除',
+                onclick: () => removeDraft(draft, card),
+              }, svg('trash'))
+            )
+          );
+          list.append(card);
+        }
+        section.append(list);
+        return section;
+      }
+
+      function renderAutoOfferFooter() {
+        const current = ui.state?.autoCapture?.auto_capture || 'ask';
+        const modes = [
+          { id: 'ask', label: '发 PR 时提醒' },
+          { id: 'always', label: '自动拍' },
+          { id: 'never', label: '关闭' },
+        ];
+        const seg = h('div', {
+          id: 'oc-auto-seg',
+          class: 'ui-seg',
+          role: 'radiogroup',
+          'aria-label': '发 PR 时自动演示偏好',
+        },
+          modes.map((m) =>
+            h('button', {
+              type: 'button',
+              'aria-pressed': current === m.id ? 'true' : 'false',
+              onclick: () => changeAutoCapture(m.id),
+            }, m.label)
+          )
+        );
+
+        return h('div', { class: 'oc-footer' },
+          h('div', { class: 'oc-footer-head' },
+            h('span', null, '发 PR 时自动配演示'),
+            h('span', null, current === 'always' ? '全自动' : current === 'never' ? '仅手动' : '先问我')
+          ),
+          seg
+        );
+      }
+
+      function render() {
+        if (!ui.state) {
+          if (ui.error) {
+            app.replaceChildren(
+              renderHeader(),
+              renderErrorBanner(),
+              h('div', { class: 'ui-card', style: 'padding:14px;display:flex;flex-direction:column;gap:8px;align-items:center;text-align:center;' },
+                h('div', { class: 'oc-muted' }, '初始化状态加载失败，可点下方按钮重试。'),
+                h('button', {
+                  type: 'button',
+                  class: 'ui-btn ui-btn--sm ui-btn--primary',
+                  onclick: () => rpc('state', { refresh: true }, { label: '正在重试…' }),
+                }, '重新加载')
+              )
+            );
+          }
+          return;
+        }
+        const nodes = [
+          renderHeader(),
+          renderStatusPill(),
+          renderErrorBanner(),
+          renderLiveOrCountdown(),
+          renderHeroCards(),
+        ];
+
+        if (ui.activeDrawer === 'record') nodes.push(renderRecordDrawer());
+        else if (ui.activeDrawer === 'annotate') nodes.push(renderAnnotateDrawer());
+        else if (ui.activeDrawer === 'stitch') nodes.push(renderStitchDrawer());
+        else if (ui.activeDrawer === 'polish') nodes.push(renderPolishDrawer());
+
+        nodes.push(renderInstantShotCard());
+        nodes.push(renderGallery());
+        nodes.push(renderAutoOfferFooter());
+
+        app.replaceChildren(...nodes.filter(Boolean));
+
+        if (window.ensoUI) {
+          const heroes = app.querySelector('.oc-heroes');
+          if (heroes) window.ensoUI.fill(heroes);
+          const gallery = app.querySelector('.oc-gallery');
+          if (gallery) window.ensoUI.stagger(gallery);
+          const segEl = document.getElementById('oc-auto-seg');
+          if (segEl) requestAnimationFrame(() => window.ensoUI.seg(segEl));
+        }
+      }
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          if (ui.countdownSec > 0) {
+            cancelCountdown();
+          } else if (ui.activeDrawer) {
+            ui.activeDrawer = null;
+            render();
+          } else if (ui.statusExpanded) {
+            ui.statusExpanded = false;
+            render();
+          }
+        }
+      });
+
+      // Live timer tick while recording (no RPC spam)
+      setInterval(() => {
+        const rec = ui.state?.recording;
+        if (rec?.active && rec.startedAt) {
+          const el = document.getElementById('oc-live-timer');
+          if (el) el.textContent = formatTimer(rec.startedAt);
+        }
+      }, 500);
+
+      if (window.ensoUI) {
+        window.ensoUI.tooltip();
+      }
+
+      if (!host || typeof host.call !== 'function') {
+        app.replaceChildren(
+          h('div', { class: 'ui-card', style: 'padding:14px;text-align:center;' },
+            '请在 EnsoCode 侧栏中打开 OpenCapture。'
+          )
+        );
+      } else {
+        if (typeof host.on === 'function') {
+          host.on('state', (snap) => {
+            if (snap && typeof snap === 'object') applyState(snap);
+          });
+        }
+        rpc('state', { refresh: false }, { silent: true });
+      }
+    </script>
+  </body>
+</html>

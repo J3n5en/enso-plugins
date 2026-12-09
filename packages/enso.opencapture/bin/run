@@ -1,0 +1,87 @@
+#!/bin/sh
+# OpenCapture MCP server launcher for EnsoCode.
+# Augments PATH for GUI-launched hosts and resolves Node.js >= 22 + FFmpeg/ffprobe.
+
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+
+# Augment PATH with common Homebrew, system, and Node version manager locations
+EXTRA_PATHS="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
+if [ -n "${HOME:-}" ]; then
+  EXTRA_PATHS="$HOME/.local/bin:$HOME/.volta/bin:$HOME/.fnm/current/bin:$HOME/.asdf/shims:$HOME/.local/share/mise/shims:$HOME/.nodenv/shims:$EXTRA_PATHS"
+fi
+
+case ":${PATH:-}:" in
+  *":/opt/homebrew/bin:"*) ;;
+  *) PATH="${PATH:+$PATH:}$EXTRA_PATHS" ;;
+esac
+export PATH
+
+is_node_ok() {
+  bin="$1"
+  [ -n "$bin" ] && [ -f "$bin" ] && [ -x "$bin" ] || return 1
+  ver=$("$bin" -p "Number(process.versions.node.split('.')[0])" 2>/dev/null || echo 0)
+  [ "$ver" -ge 22 ] 2>/dev/null
+}
+
+NODE_BIN=""
+
+# 1. Explicit override
+if [ -n "${ENSO_NODE:-}" ] && is_node_ok "$ENSO_NODE"; then
+  NODE_BIN="$ENSO_NODE"
+fi
+
+# 2. Current PATH (already augmented)
+if [ -z "$NODE_BIN" ]; then
+  cand=$(command -v node 2>/dev/null || true)
+  if is_node_ok "$cand"; then
+    NODE_BIN="$cand"
+  fi
+fi
+
+# 3. Common fixed locations
+if [ -z "$NODE_BIN" ]; then
+  for cand in \
+    /opt/homebrew/bin/node \
+    /usr/local/bin/node \
+    /usr/bin/node \
+    "${HOME:-}/.volta/bin/node" \
+    "${HOME:-}/.fnm/current/bin/node" \
+    "${HOME:-}/.asdf/shims/node" \
+    "${HOME:-}/.local/share/mise/shims/node"; do
+    if is_node_ok "$cand"; then
+      NODE_BIN="$cand"
+      break
+    fi
+  done
+fi
+
+# 4. nvm installed versions (pick highest >= 22)
+if [ -z "$NODE_BIN" ] && [ -n "${HOME:-}" ] && [ -d "$HOME/.nvm/versions/node" ]; then
+  for dir in $(ls -1r "$HOME/.nvm/versions/node" 2>/dev/null || true); do
+    cand="$HOME/.nvm/versions/node/$dir/bin/node"
+    if is_node_ok "$cand"; then
+      NODE_BIN="$cand"
+      break
+    fi
+  done
+fi
+
+if [ -z "$NODE_BIN" ]; then
+  echo "open-capture: 需要 Node.js >= 22（未在 PATH 或常见安装目录中找到）。请安装 Node.js 22+（如 brew install node）。" >&2
+  exit 127
+fi
+
+# Prepend resolved node's bin directory to PATH
+NODE_DIR=$(dirname "$NODE_BIN")
+case ":$PATH:" in
+  *":$NODE_DIR:"*) ;;
+  *) PATH="$NODE_DIR:$PATH"; export PATH ;;
+esac
+
+if [ $# -eq 0 ] || [ "${1:-}" = "mcp" ]; then
+  exec "$NODE_BIN" "$root/src/mcp/server.mjs"
+fi
+
+exec "$NODE_BIN" "$root/src/cli/index.mjs" "$@"

@@ -1,0 +1,7 @@
+{
+  "tier": "official",
+  "category": "productivity",
+  "tags": ["capture", "screenshot", "video", "demo", "pr", "mcp", "录屏", "截图"],
+  "homepage": "https://github.com/Shubhamsaboo/awesome-llm-apps/tree/main/plugins/open-capture",
+  "icon": "registry/icons/enso.opencapture.svg"
+}
