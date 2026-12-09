@@ -1,6 +1,5 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import fs from 'node:fs';
 import { chmod, lstat, mkdir, open, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -15,6 +14,10 @@ const MAX_PREVIEW_DATA_URL_CHARS = 48 * 1024;
 const MAX_TOTAL_PREVIEW_CHARS = 320 * 1024;
 const THUMB_CACHE_MAX = 64;
 const MAX_DRAFTS = 50;
+// 插件不常驻：宿主在最后一次调用后空闲 5 分钟回收进程并结束它拉起的子进程，
+// 侧栏录屏单次上限留 20 秒余量，保证侧栏关着也能录完、落盘、写元数据
+export const MAX_PANEL_RECORDING_MS = 280_000;
+const MAX_JOB_OUTPUT_CHARS = 1024 * 1024;
 const thumbnailCache = new Map();
 
 export const PRESETS = Object.freeze([
@@ -47,70 +50,98 @@ export const PRESETS = Object.freeze([
   },
 ]);
 
+const EXTRA_TOOL_DIRS = [
+  '/opt/homebrew/bin',
+  '/opt/homebrew/sbin',
+  '/usr/local/bin',
+  '/usr/local/sbin',
+  '/usr/bin',
+  '/bin',
+  '/usr/sbin',
+  '/sbin',
+];
+
 /**
- * Augment PATH so GUI-launched EnsoCode always resolves node, ffmpeg, and ffprobe.
+ * 给子进程用的环境：PATH 末尾补上 GUI 启动时常缺的 Homebrew / 系统目录。
+ * 返回新对象，不改 process.env：main.mjs 跑在多个插件共享的宿主进程里。
  */
-export function ensureAugmentedPath(env = process.env, platform = process.platform) {
-  if (platform === 'win32') return env.PATH || env.Path || '';
-  const home = env.HOME || homedir();
-  const extraDirs = [
-    '/opt/homebrew/bin',
-    '/opt/homebrew/sbin',
-    '/usr/local/bin',
-    '/usr/local/sbin',
-    '/usr/bin',
-    '/bin',
-    '/usr/sbin',
-    '/sbin',
-    join(home, '.local', 'bin'),
-    join(home, '.volta', 'bin'),
-    join(home, '.fnm', 'current', 'bin'),
-    join(home, '.asdf', 'shims'),
-    join(home, '.local', 'share', 'mise', 'shims'),
-    join(home, '.nodenv', 'shims'),
-  ];
-
-  // Include newest nvm node bin if present
-  try {
-    const nvmRoot = join(home, '.nvm', 'versions', 'node');
-    if (fs.existsSync(nvmRoot)) {
-      const dirs = fs.readdirSync(nvmRoot).sort().reverse();
-      if (dirs[0]) extraDirs.push(join(nvmRoot, dirs[0], 'bin'));
-    }
-  } catch {
-    // ignore nvm lookup errors
-  }
-
-  const current = (env.PATH || '').split(':').filter(Boolean);
-  const seen = new Set(current);
-  for (const dir of extraDirs) {
-    if (dir && !seen.has(dir)) {
-      current.push(dir);
-      seen.add(dir);
-    }
-  }
-  const nextPath = current.join(':');
-  env.PATH = nextPath;
-
-  // Populate FFMPEG_PATH / FFPROBE_PATH when unset so open-capture finds them reliably
-  for (const [bin, envKey] of [
-    ['ffmpeg', 'FFMPEG_PATH'],
-    ['ffprobe', 'FFPROBE_PATH'],
-  ]) {
-    if (env[envKey] && fs.existsSync(env[envKey])) continue;
-    for (const dir of current) {
-      const candidate = join(dir, bin);
-      if (fs.existsSync(candidate)) {
-        env[envKey] = candidate;
-        break;
-      }
-    }
-  }
-
-  return nextPath;
+export function toolEnv(env = process.env, platform = process.platform) {
+  if (platform === 'win32') return { ...env };
+  const dirs = (env.PATH || '').split(':').filter(Boolean);
+  const seen = new Set(dirs);
+  for (const dir of EXTRA_TOOL_DIRS) if (!seen.has(dir)) dirs.push(dir);
+  return { ...env, PATH: dirs.join(':') };
 }
 
-ensureAugmentedPath();
+function defaultJobCommand(platform = process.platform) {
+  // bin/run 负责找 Node >= 22，和 MCP 服务用同一个解释器；Windows 没有 sh，直接找 node
+  return platform === 'win32'
+    ? { command: process.env.ENSO_NODE || 'node', args: [join(ROOT, 'job.mjs')] }
+    : { command: join(ROOT, 'bin', 'run'), args: ['job'] };
+}
+
+let jobCommand = defaultJobCommand();
+
+/**
+ * 起一个引擎子进程跑 `name`。返回 `{ child, promise }`；宿主会在插件停用时收掉这个子进程。
+ */
+function startJob(name, args = {}, { timeoutMs } = {}) {
+  const child = spawn(jobCommand.command, [...jobCommand.args, name], {
+    env: toolEnv(),
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    if (stdout.length < MAX_JOB_OUTPUT_CHARS) stdout += chunk;
+  });
+  child.stderr.on('data', (chunk) => {
+    stderr = `${stderr}${chunk}`.slice(-16 * 1024);
+  });
+  child.stdin.on('error', () => {});
+  child.stdin.end(JSON.stringify(args));
+
+  let timedOut = false;
+  const timer = timeoutMs
+    ? setTimeout(() => {
+        timedOut = true;
+        child.kill('SIGKILL');
+      }, timeoutMs)
+    : null;
+
+  const promise = new Promise((resolvePromise, reject) => {
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      let payload = null;
+      try {
+        payload = JSON.parse(stdout.trim().split('\n').at(-1));
+      } catch {
+        // 没有结果行：用 stderr 说明原因
+      }
+      if (payload?.ok) return resolvePromise(payload.result);
+      const message = timedOut
+        ? `OpenCapture 处理超时（${Math.round(timeoutMs / 1000)} 秒）`
+        : payload?.error?.message ||
+          stderr.trim().split('\n').slice(-3).join('\n') ||
+          `OpenCapture 子进程异常退出（${signal || code}）`;
+      const err = new Error(message);
+      err.code = code === 127 ? 'NODE_MISSING' : payload?.error?.code;
+      reject(err);
+    });
+  });
+  return { child, promise };
+}
+
+function runJob(name, args, options) {
+  return startJob(name, args, options).promise;
+}
 
 export function installCommandsFor(platform = process.platform) {
   if (platform === 'darwin') {
@@ -139,7 +170,9 @@ export function installCommandsFor(platform = process.platform) {
  */
 export function formatDoctorReport(raw, platform = process.platform) {
   const cmds = installCommandsFor(platform);
-  const nodeMajor = Number(String(raw?.node_version || process.version).replace(/^v/, '').split('.')[0]) || 0;
+  // node_version 来自 bin/run 选中的 Node（MCP 服务同用），不是宿主进程自己的版本
+  const nodeVersion = raw?.node_version || null;
+  const nodeMajor = Number(String(nodeVersion || '').replace(/^v/, '').split('.')[0]) || 0;
   const nodeOk = nodeMajor >= 22;
   const remediations = [];
 
@@ -147,8 +180,12 @@ export function formatDoctorReport(raw, platform = process.platform) {
     remediations.push({
       id: 'node',
       severity: 'error',
-      title: `Node.js 版本过低（当前 ${raw?.node_version || process.version}）`,
-      detail: 'OpenCapture MCP 服务需要 Node.js 22 或更高版本。请升级后重启会话。',
+      title: nodeVersion ? `Node.js 版本过低（当前 ${nodeVersion}）` : '没找到可用的 Node.js 22+',
+      detail: nodeVersion
+        ? 'OpenCapture 的侧栏和 MCP 服务都需要 Node.js 22 或更高版本。请升级后重启会话。'
+        : `OpenCapture 的侧栏和 MCP 服务都需要 Node.js 22 或更高版本。${
+            Array.isArray(raw?.issues) && raw.issues[0] ? `（${raw.issues[0]}）` : ''
+          }`,
       command: cmds.node,
     });
   }
@@ -209,7 +246,7 @@ export function formatDoctorReport(raw, platform = process.platform) {
     ready,
     platform: raw?.platform || platform,
     arch: raw?.arch || process.arch,
-    nodeVersion: raw?.node_version || process.version,
+    nodeVersion,
     nodeOk,
     ffmpeg: raw?.ffmpeg || { available: false, path: 'ffmpeg', version: null },
     ffprobe: raw?.ffprobe || { available: false, path: 'ffprobe', version: null },
@@ -341,12 +378,9 @@ async function generateThumbnailDataUrl(filePath, st) {
   }
 
   try {
-    ensureAugmentedPath();
-    const { getFfmpegPath } = await import('./src/media/ffmpeg.mjs');
-    const ffmpegPath = getFfmpegPath();
     const jpegBuf = await new Promise((resolveThumb) => {
       execFile(
-        ffmpegPath,
+        process.env.FFMPEG_PATH || 'ffmpeg',
         [
           '-v',
           'error',
@@ -364,7 +398,7 @@ async function generateThumbnailDataUrl(filePath, st) {
           'mjpeg',
           'pipe:1',
         ],
-        { encoding: 'buffer', maxBuffer: 256 * 1024, timeout: 5000 },
+        { encoding: 'buffer', maxBuffer: 256 * 1024, timeout: 5000, env: toolEnv(), windowsHide: true },
         (err, stdout) => {
           if (err || !Buffer.isBuffer(stdout) || stdout.length < 32) return resolveThumb(null);
           resolveThumb(stdout);
@@ -446,11 +480,21 @@ export function getDraftDirs(dataDir, projectRoot) {
   return dirs;
 }
 
-export async function listDrafts(dataDir, projectRoot) {
+// 只认真实目录：仓库里的 .open-capture 若是软链，指向哪就会把哪里的文件当草稿列出、删除
+async function existingDraftDirs(dataDir, projectRoot) {
+  const dirs = [];
+  for (const entry of getDraftDirs(dataDir, projectRoot)) {
+    const st = await lstat(entry.dir).catch(() => null);
+    if (st?.isDirectory()) dirs.push(entry);
+  }
+  return dirs;
+}
+
+export async function listDrafts(dataDir, projectRoot, { previews = true } = {}) {
   const entries = [];
   const seen = new Set();
 
-  for (const { dir, source } of getDraftDirs(dataDir, projectRoot)) {
+  for (const { dir, source } of await existingDraftDirs(dataDir, projectRoot)) {
     let names;
     try {
       names = await readdir(dir);
@@ -471,6 +515,7 @@ export async function listDrafts(dataDir, projectRoot) {
 
   entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const limited = entries.slice(0, MAX_DRAFTS);
+  if (!previews) return limited;
 
   let remainingBudget = MAX_TOTAL_PREVIEW_CHARS;
   for (const draft of limited) {
@@ -502,37 +547,35 @@ export async function assertAllowedDraftPath(targetPath, dataDir, projectRoot) {
     throw new Error('缺少文件路径');
   }
   const resolved = resolve(targetPath);
-  for (const { dir } of getDraftDirs(dataDir, projectRoot)) {
-    if (await isInsideDir(resolved, dir)) {
-      return resolved;
+  if (SUPPORTED_DRAFT_EXTS.has(extname(resolved).toLowerCase())) {
+    for (const { dir } of await existingDraftDirs(dataDir, projectRoot)) {
+      if (await isInsideDir(resolved, dir)) {
+        return resolved;
+      }
     }
   }
-  throw new Error('出于安全限制，仅允许操作 OpenCapture 草稿目录或工作区 .open-capture 内的文件');
+  throw new Error('出于安全限制，仅允许操作 OpenCapture 草稿目录或工作区 .open-capture 内的截图与视频');
 }
 
-function runShellCommand(cmd, args) {
+function runCommand(cmd, args) {
   return new Promise((resolvePromise, reject) => {
-    execFile(cmd, args, { timeout: 10000 }, (err) => {
+    execFile(cmd, args, { timeout: 10000, windowsHide: true }, (err) => {
       if (err) reject(err);
       else resolvePromise();
     });
   });
 }
 
-async function openOrRevealPath(filePath, mode = 'reveal') {
+async function revealPath(filePath) {
   if (process.platform === 'darwin') {
-    await runShellCommand('open', mode === 'open' ? [filePath] : ['-R', filePath]);
+    await runCommand('open', ['-R', filePath]);
     return;
   }
   if (process.platform === 'win32') {
-    if (mode === 'open') {
-      await runShellCommand('cmd', ['/c', 'start', '', filePath]);
-    } else {
-      await runShellCommand('explorer', [`/select,${filePath}`]);
-    }
+    await runCommand('explorer', [`/select,${filePath}`]);
     return;
   }
-  await runShellCommand('xdg-open', [mode === 'open' ? filePath : dirname(filePath)]);
+  await runCommand('xdg-open', [dirname(filePath)]);
 }
 
 /**
@@ -659,9 +702,16 @@ async function writeComposerPrompt(enso, text, replace = false) {
 
 let activeRecordingRef = null;
 
-/** @param {import('enso-plugin').EnsoMain} enso */
-export async function activate(enso) {
-  ensureAugmentedPath();
+function stripPreviews(snapshot) {
+  return { ...snapshot, drafts: snapshot.drafts.map(({ previewDataUrl, ...draft }) => draft) };
+}
+
+/**
+ * @param {import('enso-plugin').EnsoMain} enso
+ * @param {{ jobCommand?: { command: string, args: string[] } }} [options] 仅测试用：替换引擎子进程命令
+ */
+export async function activate(enso, options = {}) {
+  jobCommand = options.jobCommand ?? defaultJobCommand();
   await ensureExecutable().catch((err) => console.error('bin/run chmod failed:', err.message));
 
   const dataDir = enso.dataDir || join(homedir(), '.config', 'open-capture', 'enso-data');
@@ -686,6 +736,7 @@ export async function activate(enso) {
         fps: null,
         cursor: null,
         systemAudio: false,
+        maxDurationMs: MAX_PANEL_RECORDING_MS,
       };
     }
     return {
@@ -700,53 +751,48 @@ export async function activate(enso) {
       fps: rec.fps,
       cursor: rec.cursor,
       systemAudio: rec.systemAudio,
+      maxDurationMs: MAX_PANEL_RECORDING_MS,
     };
   };
 
   const runDoctor = async () => {
-    ensureAugmentedPath();
-    const { detectMediaToolchain } = await import('./src/media/ffmpeg.mjs');
-    const raw = await detectMediaToolchain();
-    cachedDoctor = formatDoctorReport(raw);
+    try {
+      cachedDoctor = formatDoctorReport(await runJob('doctor', {}, { timeoutMs: 13000 }));
+    } catch (err) {
+      cachedDoctor = formatDoctorReport({ ok: false, issues: [err.message] });
+    }
     return cachedDoctor;
   };
 
   const runSources = async (requestPermission = false) => {
-    ensureAugmentedPath();
-    const { listCaptureSources } = await import('./src/media/recorder.mjs');
-    const raw = await listCaptureSources({ requestPermission });
-    cachedSources = formatSourcesReport(raw);
+    try {
+      cachedSources = formatSourcesReport(
+        await runJob('sources', { requestPermission }, { timeoutMs: requestPermission ? 18000 : 13000 })
+      );
+    } catch (err) {
+      cachedSources = {
+        backend: process.platform,
+        status: 'unavailable',
+        permissionGranted: false,
+        remediation: err.message,
+        screens: [],
+        windows: [],
+        checkedAt: new Date().toISOString(),
+      };
+    }
     return cachedSources;
   };
 
-  const readAutoCapture = async () => {
-    const { getAutoCapture } = await import('./src/mcp/prefs.mjs');
-    return getAutoCapture();
-  };
+  const readAutoCapture = () =>
+    runJob('prefsGet', {}, { timeoutMs: 8000 }).catch(() => ({ auto_capture: null }));
 
-  const buildState = async (ctx, { refresh = false } = {}) => {
+  const buildState = async (ctx, { refresh = false, previews = true } = {}) => {
     const projectRoot = ctx?.projectRoot || null;
-    if (!cachedDoctor || refresh) {
-      await runDoctor().catch((err) => {
-        cachedDoctor = formatDoctorReport({ ok: false, issues: [err.message] });
-      });
-    }
-    if (!cachedSources || refresh) {
-      await runSources(false).catch((err) => {
-        cachedSources = {
-          backend: process.platform,
-          status: 'unavailable',
-          permissionGranted: false,
-          remediation: err.message,
-          screens: [],
-          windows: [],
-          checkedAt: new Date().toISOString(),
-        };
-      });
-    }
-    const [autoCapture, drafts] = await Promise.all([
+    const [, , autoCapture, drafts] = await Promise.all([
+      !cachedDoctor || refresh ? runDoctor() : null,
+      !cachedSources || refresh ? runSources(false) : null,
       readAutoCapture(),
-      listDrafts(dataDir, projectRoot),
+      listDrafts(dataDir, projectRoot, { previews }),
     ]);
     return {
       doctor: cachedDoctor,
@@ -761,14 +807,14 @@ export async function activate(enso) {
     };
   };
 
+  // 推送给其他已打开的侧栏：宿主限 256KB，不带缩略图（页面沿用手里已有的预览）
   const emitState = async (ctx) => {
     const emit = enso.ui?.view?.emit;
     if (typeof emit !== 'function') return;
     try {
-      const snapshot = await buildState(ctx, { refresh: false });
-      await emit('state', snapshot);
-    } catch {
-      // ignore emit failures on older hosts
+      await emit('state', stripPreviews(await buildState(ctx, { previews: false })));
+    } catch (err) {
+      console.error('OpenCapture 侧栏推送失败：', err?.message || err);
     }
   };
 
@@ -800,25 +846,25 @@ export async function activate(enso) {
   });
 
   enso.renderer.handle('screenshot', async (args, ctx) => {
-    ensureAugmentedPath();
-    const { takeScreenshot } = await import('./src/media/recorder.mjs');
     await mkdir(defaultDraftsDir, { recursive: true });
 
     const stem = sanitizeStem(args?.name, `shot-${timestampSlug()}`);
     const outputPath = join(defaultDraftsDir, `${stem}.png`);
     const cursor = args?.cursor === 'visible' ? 'visible' : 'hidden';
 
-    const result = await takeScreenshot({
-      screen: args?.screen,
-      window: args?.window,
-      outputPath,
-      cursor,
-    });
+    const result = await runJob(
+      'screenshot',
+      { screen: args?.screen, window: args?.window, outputPath, cursor },
+      { timeoutMs: 25000 }
+    );
 
     let annotatedResult = null;
     if (args?.annotations && typeof args.annotations === 'object' && !Array.isArray(args.annotations)) {
-      const { runAnnotatePng } = await import('./src/mcp/server.mjs');
-      annotatedResult = await runAnnotatePng(outputPath, args.annotations, outputPath);
+      annotatedResult = await runJob(
+        'annotate',
+        { inputPath: outputPath, annotations: args.annotations, outputPath },
+        { timeoutMs: 25000 }
+      );
     }
 
     lastError = null;
@@ -837,10 +883,6 @@ export async function activate(enso) {
     if (activeRecordingRef) {
       throw new Error('当前已有正在进行的录屏，请先停止后再开始新的录屏。');
     }
-    ensureAugmentedPath();
-    const { recordScreen } = await import('./src/media/recorder.mjs');
-    await mkdir(defaultDraftsDir, { recursive: true });
-
     const stem = sanitizeStem(args?.name, `rec-${timestampSlug()}`);
     const outputPath = join(defaultDraftsDir, `${stem}.webm`);
     const fps = Math.max(1, Math.min(60, Math.round(Number(args?.fps) || 30)));
@@ -848,37 +890,17 @@ export async function activate(enso) {
     const systemAudio = Boolean(args?.systemAudio);
     const durationMs =
       typeof args?.durationMs === 'number' && Number.isFinite(args.durationMs) && args.durationMs >= 100
-        ? Math.min(300_000, Math.round(args.durationMs))
-        : undefined;
+        ? Math.min(MAX_PANEL_RECORDING_MS, Math.round(args.durationMs))
+        : MAX_PANEL_RECORDING_MS;
 
     const mode = args?.window !== undefined && args?.window !== null ? 'window' : 'screen';
     const targetId = mode === 'window' ? args.window : args?.screen ?? null;
     const targetLabel = String(args?.targetLabel || (mode === 'window' ? `窗口 #${targetId}` : targetId ? `显示器 #${targetId}` : '主显示器'));
 
-    const controller = new AbortController();
-    const recId = `rec_${Date.now().toString(36)}`;
-    let earlyError = null;
-
-    const recordPromise = recordScreen({
-      screen: mode === 'screen' ? args?.screen : undefined,
-      window: mode === 'window' ? args?.window : undefined,
-      outputPath,
-      fps,
-      cursor,
-      systemAudio,
-      durationMs,
-      signal: controller.signal,
-    }).then(
-      (res) => ({ ok: true, result: res }),
-      (err) => {
-        earlyError = err;
-        return { ok: false, error: err };
-      }
-    );
-
+    // 先占位再做任何 await，两次并发的 recordStart 只有一个能拉起录屏进程
     const rec = {
-      id: recId,
-      status: 'recording',
+      id: `rec_${Date.now().toString(36)}`,
+      status: 'starting',
       startedAt: new Date().toISOString(),
       mode,
       targetId,
@@ -887,25 +909,47 @@ export async function activate(enso) {
       fps,
       cursor,
       systemAudio,
-      controller,
-      promise: recordPromise,
+      child: null,
+      promise: null,
     };
     activeRecordingRef = rec;
 
-    // Wait briefly to catch immediate launch failures (e.g. missing permission or invalid target)
+    let job;
+    try {
+      await mkdir(defaultDraftsDir, { recursive: true });
+      job = startJob('record', {
+        screen: mode === 'screen' ? args?.screen : undefined,
+        window: mode === 'window' ? args?.window : undefined,
+        outputPath,
+        fps,
+        cursor,
+        systemAudio,
+        durationMs,
+      });
+    } catch (err) {
+      if (activeRecordingRef === rec) activeRecordingRef = null;
+      throw err;
+    }
+    rec.child = job.child;
+    rec.status = 'recording';
+    rec.promise = job.promise.then(
+      (result) => ({ ok: true, result }),
+      (error) => ({ ok: false, error })
+    );
+
+    // 等一小会儿，接住权限缺失、目标无效这类立即失败
     const startupProbe = await Promise.race([
-      recordPromise.then((outcome) => ({ settled: true, outcome })),
-      new Promise((r) => setTimeout(() => r({ settled: false }), 450)),
+      rec.promise.then((outcome) => ({ settled: true, outcome })),
+      new Promise((r) => setTimeout(() => r({ settled: false }), 1000)),
     ]);
 
     if (startupProbe.settled) {
-      if (activeRecordingRef?.id === recId) activeRecordingRef = null;
+      if (activeRecordingRef === rec) activeRecordingRef = null;
       if (!startupProbe.outcome.ok) {
         const msg = startupProbe.outcome.error?.message || '录屏启动失败';
         lastError = msg;
         throw new Error(msg);
       }
-      // Finished very quickly (e.g. tiny durationMs)
       lastError = null;
       const draft = await inspectDraftFile(outputPath, 'plugin');
       const state = await buildState(ctx, { refresh: false });
@@ -919,18 +963,16 @@ export async function activate(enso) {
       };
     }
 
-    // Auto-cleanup when background recording finishes on its own (e.g. durationMs reached)
-    recordPromise.finally(async () => {
-      if (activeRecordingRef?.id === recId) {
-        activeRecordingRef = null;
-        if (earlyError) lastError = earlyError.message || String(earlyError);
-        await emitState(ctx);
-      }
+    // 录满上限或录屏进程自己退出时，推送给侧栏，界面不会停在「录制中」
+    rec.promise.then(async (outcome) => {
+      if (activeRecordingRef !== rec) return;
+      activeRecordingRef = null;
+      lastError = outcome.ok ? null : outcome.error?.message || String(outcome.error);
+      await emitState(ctx);
     });
 
     lastError = null;
     const state = await buildState(ctx, { refresh: false });
-    emitState(ctx);
     return {
       ok: true,
       recording: serializeRecording(rec),
@@ -940,23 +982,22 @@ export async function activate(enso) {
 
   enso.renderer.handle('recordStop', async (_args, ctx) => {
     const rec = activeRecordingRef;
-    if (!rec) {
+    if (!rec || !rec.child) {
       const state = await buildState(ctx, { refresh: false });
       return { ok: false, error: '当前没有正在进行的录屏', state };
     }
 
     rec.status = 'stopping';
-    rec.controller.abort();
+    rec.child.kill('SIGINT');
 
     const outcome = await rec.promise;
-    if (activeRecordingRef?.id === rec.id) {
+    if (activeRecordingRef === rec) {
       activeRecordingRef = null;
     }
 
     if (!outcome.ok) {
       const msg = outcome.error?.message || '停止录屏失败';
       lastError = msg;
-      const state = await buildState(ctx, { refresh: false });
       emitState(ctx);
       throw new Error(msg);
     }
@@ -974,12 +1015,10 @@ export async function activate(enso) {
   });
 
   enso.renderer.handle('annotate', async (args, ctx) => {
-    ensureAugmentedPath();
     const inputPath = await assertAllowedDraftPath(args?.inputPath, dataDir, ctx?.projectRoot);
     if (!args?.annotations || typeof args.annotations !== 'object' || Array.isArray(args.annotations)) {
       throw new Error('缺少 annotations 标注对象');
     }
-    const { runAnnotatePng } = await import('./src/mcp/server.mjs');
     await mkdir(defaultDraftsDir, { recursive: true });
 
     const stem = sanitizeStem(basename(inputPath, extname(inputPath)), 'shot');
@@ -987,7 +1026,11 @@ export async function activate(enso) {
       ? inputPath
       : join(defaultDraftsDir, `${stem}-annotated-${timestampSlug()}.png`);
 
-    const result = await runAnnotatePng(inputPath, args.annotations, outputPath);
+    const result = await runJob(
+      'annotate',
+      { inputPath, annotations: args.annotations, outputPath },
+      { timeoutMs: 25000 }
+    );
     const draft = await inspectDraftFile(outputPath, 'plugin');
     const state = await buildState(ctx, { refresh: false });
     emitState(ctx);
@@ -995,20 +1038,25 @@ export async function activate(enso) {
   });
 
   enso.renderer.handle('stitch', async (args, ctx) => {
-    ensureAugmentedPath();
     const beforePath = await assertAllowedDraftPath(args?.beforePath, dataDir, ctx?.projectRoot);
     const afterPath = await assertAllowedDraftPath(args?.afterPath, dataDir, ctx?.projectRoot);
-    const { runStitchComparison } = await import('./src/mcp/server.mjs');
     await mkdir(defaultDraftsDir, { recursive: true });
 
     const isPng = extname(beforePath).toLowerCase() === '.png' && extname(afterPath).toLowerCase() === '.png';
     const ext = isPng ? '.png' : '.webm';
     const outputPath = join(defaultDraftsDir, `compare-${timestampSlug()}${ext}`);
 
-    const result = await runStitchComparison(beforePath, afterPath, outputPath, {
-      beforeLabel: typeof args?.beforeLabel === 'string' && args.beforeLabel.trim() ? args.beforeLabel.trim() : 'Before',
-      afterLabel: typeof args?.afterLabel === 'string' && args.afterLabel.trim() ? args.afterLabel.trim() : 'After',
-    });
+    const result = await runJob(
+      'stitch',
+      {
+        beforePath,
+        afterPath,
+        outputPath,
+        beforeLabel: typeof args?.beforeLabel === 'string' && args.beforeLabel.trim() ? args.beforeLabel.trim() : 'Before',
+        afterLabel: typeof args?.afterLabel === 'string' && args.afterLabel.trim() ? args.afterLabel.trim() : 'After',
+      },
+      { timeoutMs: 110000 }
+    );
 
     const draft = await inspectDraftFile(result.output || outputPath, 'plugin');
     const state = await buildState(ctx, { refresh: false });
@@ -1017,15 +1065,11 @@ export async function activate(enso) {
   });
 
   enso.renderer.handle('renderPreset', async (args, ctx) => {
-    ensureAugmentedPath();
     const inputPath = await assertAllowedDraftPath(args?.inputPath, dataDir, ctx?.projectRoot);
     const presetId = String(args?.presetId || 'pr_cinema');
-
-    const { inspectVideo } = await import('./src/media/ffmpeg.mjs');
-    const { renderScreenplay } = await import('./src/media/render.mjs');
     await mkdir(defaultDraftsDir, { recursive: true });
 
-    const videoMeta = await inspectVideo(inputPath);
+    const videoMeta = await runJob('inspect', { path: inputPath }, { timeoutMs: 20000 });
     const sidecar = (await readAdjacentSidecar(inputPath))?.data ?? null;
     const { screenplay, format, preset } = buildPresetScreenplay({
       inputPath,
@@ -1043,7 +1087,7 @@ export async function activate(enso) {
 
     const stem = sanitizeStem(basename(inputPath, extname(inputPath)), 'demo');
     const outputPath = join(defaultDraftsDir, `${stem}-${preset.id}-${timestampSlug()}.${format}`);
-    const result = await renderScreenplay(screenplay, outputPath, { format });
+    const result = await runJob('render', { screenplay, outputPath, format }, { timeoutMs: 95000 });
 
     const draft = await inspectDraftFile(result.output || outputPath, 'plugin');
     const state = await buildState(ctx, { refresh: false });
@@ -1052,9 +1096,7 @@ export async function activate(enso) {
   });
 
   enso.renderer.handle('setAutoCapture', async (args, ctx) => {
-    const mode = args?.mode ?? null;
-    const { setAutoCapture } = await import('./src/mcp/prefs.mjs');
-    const autoCapture = setAutoCapture(mode);
+    const autoCapture = await runJob('prefsSet', { mode: args?.mode ?? null }, { timeoutMs: 8000 });
     const state = await buildState(ctx, { refresh: false });
     emitState(ctx);
     return { ok: true, autoCapture, state };
@@ -1074,9 +1116,8 @@ export async function activate(enso) {
 
   enso.renderer.handle('openDraft', async (args, ctx) => {
     const targetPath = await assertAllowedDraftPath(args?.path, dataDir, ctx?.projectRoot);
-    const mode = args?.mode === 'open' ? 'open' : 'reveal';
-    await openOrRevealPath(targetPath, mode);
-    return { ok: true, path: targetPath, mode };
+    await revealPath(targetPath);
+    return { ok: true, path: targetPath, mode: 'reveal' };
   });
 
   enso.renderer.handle('copyText', async (args) => {
@@ -1108,13 +1149,15 @@ export async function activate(enso) {
   });
 }
 
-export function deactivate() {
-  if (activeRecordingRef) {
-    try {
-      activeRecordingRef.controller.abort();
-    } catch {
-      // ignore shutdown errors
-    }
-    activeRecordingRef = null;
+// 宿主停用、升级或空闲回收前调用（最多等 3 秒）：先让录屏进程正常收尾落盘，宿主随后会收掉残留子进程
+export async function deactivate() {
+  const rec = activeRecordingRef;
+  activeRecordingRef = null;
+  if (!rec?.child) return;
+  try {
+    rec.child.kill('SIGINT');
+  } catch {
+    // ignore shutdown errors
   }
+  await Promise.race([rec.promise, new Promise((r) => setTimeout(r, 2500))]);
 }

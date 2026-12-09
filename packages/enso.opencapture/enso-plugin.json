@@ -9,13 +9,10 @@
     "enso": ">=0.3.0"
   },
   "main": "main.mjs",
-  "resident": true,
   "permissions": [
     "ui.view",
     "ui.clipboard",
-    "ui.openExternal",
     "composer.draft",
-    "process.background",
     "mcp.server"
   ],
   "contributes": {

@@ -84,4 +84,9 @@ if [ $# -eq 0 ] || [ "${1:-}" = "mcp" ]; then
   exec "$NODE_BIN" "$root/src/mcp/server.mjs"
 fi
 
+if [ "${1:-}" = "job" ]; then
+  shift
+  exec "$NODE_BIN" "$root/job.mjs" "$@"
+fi
+
 exec "$NODE_BIN" "$root/src/cli/index.mjs" "$@"

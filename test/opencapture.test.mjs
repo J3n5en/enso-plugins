@@ -807,6 +807,7 @@ test('侧栏推送遵守宿主 256KB 上限：草稿预览再多，ui.view.emit 
       );
       await new Promise((r) => setTimeout(r, 50));
       assert.deepEqual(host.emitRejected, [], '推送被宿主拒收，侧栏就收不到更新');
+      assert.ok(host.emitted.some((e) => e.name === 'state'), '其他已打开的侧栏仍能收到更新');
     } finally {
       await deactivate();
       if (prevConfigDir === undefined) delete process.env.OPEN_CAPTURE_CONFIG_DIR;
@@ -900,4 +901,129 @@ test('侧栏：删除草稿要再点一次确认，单击不会直接删', async
   await settle();
   const del = calls.find((c) => c.method === 'deleteDraft');
   assert.equal(del?.args.path, state.drafts[0].path);
+});
+
+// 假引擎子进程：不碰屏幕，按 job 协议回结果；record 等到 SIGINT/SIGTERM 或时长到了才落盘返回
+async function writeFakeJob(dir) {
+  const pidFile = join(dir, 'record.pid');
+  const file = join(dir, 'fake-job.mjs');
+  await writeFile(
+    file,
+    `import { writeFileSync } from 'node:fs';
+const name = process.argv[2];
+let input = '';
+for await (const c of process.stdin) input += c;
+const args = input ? JSON.parse(input) : {};
+const out = (result) => process.stdout.write(JSON.stringify({ ok: true, result }) + '\\n', () => process.exit(0));
+if (name === 'doctor') out({ ok: true, node_version: 'v22.0.0', ffmpeg: { available: true }, ffprobe: { available: true }, encoders: { 'libvpx-vp9': true, libopus: true } });
+else if (name === 'sources') out({ status: 'ready', permission_granted: true, screens: [], windows: [] });
+else if (name === 'prefsGet') out({ auto_capture: null });
+else if (name === 'record') {
+  writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+  const finish = () => { writeFileSync(args.outputPath, 'webm'); out({ output: args.outputPath, args }); };
+  process.once('SIGINT', finish);
+  process.once('SIGTERM', finish);
+  if (args.durationMs < 5000) setTimeout(finish, args.durationMs);
+  else setInterval(() => {}, 1000);
+} else process.stdout.write(JSON.stringify({ ok: false, error: { message: 'fake: ' + name } }) + '\\n', () => process.exit(1));
+`,
+  );
+  return { jobCommand: { command: process.execPath, args: [file] }, pidFile };
+}
+
+const isAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test('侧栏录屏：单次封顶、并发只起一个、停止落盘、宿主进程不挂信号监听', async () => {
+  await withTemp(async (tmp) => {
+    const { jobCommand } = await writeFakeJob(tmp);
+    const host = hostLikeEnso(join(tmp, 'data'));
+    const sigBefore = ['SIGINT', 'SIGTERM'].map((s) => process.listenerCount(s));
+    try {
+      await activate(host.enso, { jobCommand });
+      const ctx = { projectRoot: null };
+      const starts = await Promise.allSettled([
+        host.handlers.recordStart({}, ctx),
+        host.handlers.recordStart({}, ctx),
+      ]);
+      assert.deepEqual(starts.map((s) => s.status).sort(), ['fulfilled', 'rejected']);
+      const started = starts.find((s) => s.status === 'fulfilled').value;
+      assert.equal(started.recording.active, true);
+      assert.deepEqual(['SIGINT', 'SIGTERM'].map((s) => process.listenerCount(s)), sigBefore);
+
+      const stopped = await host.handlers.recordStop({}, ctx);
+      assert.equal(stopped.ok, true);
+      assert.equal(stopped.result.args.durationMs, 280_000, '没给时长也要封顶，录完前进程不会被空闲回收');
+      assert.ok(existsSync(stopped.draft.path));
+      assert.equal(stopped.state.recording.active, false);
+    } finally {
+      await deactivate();
+    }
+  });
+});
+
+test('侧栏录屏：录满自己结束时推送给侧栏，界面不会卡在录制中', async () => {
+  await withTemp(async (tmp) => {
+    const { jobCommand } = await writeFakeJob(tmp);
+    const host = hostLikeEnso(join(tmp, 'data'));
+    try {
+      await activate(host.enso, { jobCommand });
+      const started = await host.handlers.recordStart({ durationMs: 1500 }, { projectRoot: null });
+      assert.equal(started.recording.active, true);
+      const deadline = Date.now() + 8000;
+      while (!host.emitted.some((e) => e.name === 'state' && e.data.recording.active === false)) {
+        assert.ok(Date.now() < deadline, '录屏结束后应推送空闲状态');
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.deepEqual(host.emitRejected, []);
+    } finally {
+      await deactivate();
+    }
+  });
+});
+
+test('侧栏录屏：插件停用时录屏子进程收尾退出，不留孤儿', async () => {
+  await withTemp(async (tmp) => {
+    const { jobCommand, pidFile } = await writeFakeJob(tmp);
+    const host = hostLikeEnso(join(tmp, 'data'));
+    let pid = 0;
+    try {
+      await activate(host.enso, { jobCommand });
+      await host.handlers.recordStart({}, { projectRoot: null });
+      pid = Number(await readFile(pidFile, 'utf8'));
+      assert.ok(isAlive(pid));
+    } finally {
+      await deactivate();
+    }
+    const deadline = Date.now() + 3000;
+    while (isAlive(pid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+    assert.equal(isAlive(pid), false, '停用后录屏子进程应已退出');
+  });
+});
+
+test('侧栏：找不到 Node 22+ 时状态栏先提示装 Node，而不是误报缺录屏权限', async () => {
+  const state = viewState({
+    doctor: {
+      ...READY_DOCTOR,
+      ok: false,
+      ready: false,
+      nodeOk: false,
+      nodeVersion: null,
+      remediations: [{ id: 'node', severity: 'error', title: '没找到可用的 Node.js 22+', command: 'brew install node' }],
+    },
+    sources: { status: 'unavailable', permissionGranted: false, screens: [], windows: [] },
+  });
+  const { app, calls } = await bootView(await viewScript(), { state });
+  const pill = findButtons(app).find((b) => collectText(b).includes('Node.js 22+'));
+  assert.ok(pill, '状态栏应提示 Node');
+  assert.doesNotMatch(collectText(pill), /录屏权限/);
+  await pill.listeners.click();
+  assert.equal(calls.find((c) => c.method === 'copyText')?.args.text, 'brew install node');
 });
