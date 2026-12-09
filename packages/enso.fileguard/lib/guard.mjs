@@ -18,6 +18,8 @@ const CASE_INSENSITIVE = WIN || DARWIN;
  */
 const NO_PROJECT_ROOT = 'no project root; destination needs an explicit user request';
 const NO_PROJECT_ROOT_RELATIVE = 'relative path without a known project root';
+const REMOTE_RELATIVE = 'remote project; relative path resolves on the remote host';
+const REMOTE_ABSOLUTE = 'remote project; destination is not a denied junk path';
 
 function lookupEnv(name) {
   if (Object.prototype.hasOwnProperty.call(process.env, name)) return process.env[name];
@@ -580,15 +582,20 @@ export function formatEnv(mapping, shell) {
 /**
  * 分类一次写入。
  * projectRoot 为 null 时相对路径一律拒绝；绝对路径只放行用户本轮点名且不在垃圾目录里的。
+ * options.remote 为 true（SSH 项目，本机没有项目根）时写入落在远端：相对路径放行，绝对路径只拦垃圾目录。
  */
 export function classify(inputPath, projectRoot, options = {}) {
   const evalCtx = createEvalContext();
   const extras = (options.extraRoots || []).map((item) => safeAllowedRoot(item, evalCtx)).filter(Boolean);
   const allowSessionTemp = options.allowSessionTemp === true;
   const shell = options.shell;
+  const remote = options.remote === true;
   const raw = String(inputPath ?? '');
 
   if (!projectRoot) {
+    if (remote && !isAbsolutePath(expandUser(raw))) {
+      return { path: raw, projectRoot: null, allowed: true, reasons: [REMOTE_RELATIVE] };
+    }
     const target = resolvePath(raw, process.cwd(), shell);
     // 没有项目根时相对路径没有可核实的基准：插件进程 cwd 不是写入方的工作目录，
     // 按它落盘再放行，就是把 `proc\x`、`root\x` 这类路径算到插件启动目录去写。
@@ -601,7 +608,7 @@ export function classify(inputPath, projectRoot, options = {}) {
         reasons: [NO_PROJECT_ROOT_RELATIVE],
       };
     }
-    return judgeAbsolute(target, null, extras, options.explicit, evalCtx, allowSessionTemp);
+    return judgeAbsolute(target, null, extras, options.explicit, evalCtx, allowSessionTemp, remote);
   }
 
   const rootPolicy = validateProjectRoot(projectRoot, evalCtx);
@@ -616,7 +623,7 @@ export function classify(inputPath, projectRoot, options = {}) {
   return judgeAbsolute(target, effectiveRoot, extras, options.explicit, evalCtx, allowSessionTemp);
 }
 
-function judgeAbsolute(target, root, extras, explicit, evalCtx, allowSessionTemp = false) {
+function judgeAbsolute(target, root, extras, explicit, evalCtx, allowSessionTemp = false, remote = false) {
   const targetInfo = canonicalPath(target);
   if (!targetInfo.ok) {
     return {
@@ -710,6 +717,9 @@ function judgeAbsolute(target, root, extras, explicit, evalCtx, allowSessionTemp
   );
 
   if (!root && !blockedByPolicy) {
+    if (remote) {
+      return { path: target, projectRoot: null, allowed: true, reasons: [REMOTE_ABSOLUTE, ...reasons] };
+    }
     return {
       path: target,
       projectRoot: null,

@@ -674,6 +674,8 @@ function blockReason(result, label) {
 function evaluate(ctx, targets, shell) {
   const root = resolveToolRoot({ workspace: ctx?.projectRoot ?? null });
   const projectRoot = root.ok ? root.projectRoot : null;
+  // 宿主对 SSH 项目不给本机项目根，并标 projectRemote=true；旧宿主没有该字段，那时没有项目根只会是 SSH 会话。
+  const remote = ctx?.projectRoot == null && ctx?.projectRemote !== false;
   const allowSessionTemp = flag('allowSessionTemp', false);
   for (const target of targets) {
     const result = classify(target, projectRoot, {
@@ -681,6 +683,7 @@ function evaluate(ctx, targets, shell) {
       extraRoots: extraRoots(),
       allowSessionTemp,
       shell,
+      remote,
     });
     if (!result.allowed) return { result, target };
   }
