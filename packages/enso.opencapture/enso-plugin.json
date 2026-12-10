@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "id": "enso.opencapture",
+  "name": "OpenCapture",
+  "version": "0.1.0",
+  "icon": "icon.svg",
+  "description": "原生录屏与截图工作室（移植自 open-capture，零依赖）：一键截屏标注打码、后台录屏、Before/After 对比拼接、Screenplay 精修大片预设，以及 15 个 MCP 工具与 6 套 PR 演示技能。",
+  "engines": {
+    "enso": ">=0.3.0"
+  },
+  "main": "main.mjs",
+  "permissions": [
+    "ui.view",
+    "ui.clipboard",
+    "composer.draft",
+    "mcp.server"
+  ],
+  "contributes": {
+    "views": [
+      {
+        "id": "opencapture",
+        "title": "OpenCapture",
+        "entry": "view.html"
+      }
+    ],
+    "methods": [
+      { "name": "state", "timeoutMs": 15000 },
+      { "name": "doctor", "timeoutMs": 20000 },
+      { "name": "sources", "timeoutMs": 20000 },
+      { "name": "requestPermission", "timeoutMs": 20000 },
+      { "name": "screenshot", "timeoutMs": 30000 },
+      { "name": "recordStart", "timeoutMs": 20000 },
+      { "name": "recordStop", "timeoutMs": 30000 },
+      { "name": "annotate", "timeoutMs": 30000 },
+      { "name": "stitch", "timeoutMs": 120000 },
+      { "name": "renderPreset", "timeoutMs": 120000 },
+      { "name": "setAutoCapture", "timeoutMs": 10000 },
+      { "name": "deleteDraft", "timeoutMs": 10000 },
+      { "name": "openDraft", "timeoutMs": 10000 },
+      { "name": "copyText", "timeoutMs": 10000 },
+      { "name": "sendPrompt", "timeoutMs": 10000 }
+    ],
+    "mcpServers": [
+      {
+        "name": "open-capture",
+        "command": "${ENSO_PLUGIN_ROOT}/bin/run",
+        "args": []
+      }
+    ],
+    "skills": [
+      "skills/capture-plan",
+      "skills/capture-video",
+      "skills/capture-edit",
+      "skills/capture-screenshot",
+      "skills/capture-share",
+      "skills/capture-pr-offer"
+    ]
+  }
+}

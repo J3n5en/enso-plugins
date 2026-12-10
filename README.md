@@ -62,6 +62,7 @@ EnsoCode 官方插件市场的源仓库 · [浏览插件](https://enso-plugins.j
 | Monokai Pro | `enso.monokaipro` | 1.0.0 | 社区 | Monokai Pro 风格深浅双色主题：炭黑/暖白画布，粉强调色，偏精致专业。 |
 | 奶龙 | `enso.nailong` | 0.1.5 | 官方 | 奶龙主题：奶油黄配巧克力棕，奶龙在输入框后面探头、在侧栏躺平、思考时「在忙」。 |
 | 奶蛙 | `enso.naiwa` | 0.1.2 | 官方 | 奶蛙主题：荷叶绿配奶黄，奶蛙在输入框后面探头、在侧栏爬行、思考时托腮，干完活就捧腹大笑。 |
+| [OpenCapture](https://github.com/Shubhamsaboo/awesome-llm-apps/tree/main/plugins/open-capture) | `enso.opencapture` | 0.1.0 | 官方 | 原生录屏与截图工作室（移植自 open-capture，零依赖）：一键截屏标注打码、后台录屏、Before/After 对比拼接、Screenplay 精修大片预设，以及 15 个 MCP 工具与 6 套 PR 演示技能。 |
 | OpenSpec | `enso.openspec` | 0.1.0 | 官方 | 侧栏按阶段查看当前项目的 OpenSpec 变更：任务进度、下一步、工单，以及文档里能识别的 PR。实现和收尾会把提示发到对应的 Enso 会话。 |
 | 提示词库 | `enso.promptlibrary` | 0.1.0 | 官方 | 自动记录你发出的提示词（启用后开始），可搜索、收藏、删除，一键插回输入框；数据只存在本机插件目录。 |
 | [pstack](https://github.com/cursor/plugins/tree/main/pstack) | `enso.pstack` | 0.3.6 | 官方 | Lauren Tan 的 pstack 0.15.48（MIT）：poteto-mode 按任务挑选 playbook，配套 arena、interrogate、architect 等 59 个 skill 和工程原则，先深挖再并行。只在输入框选了「pstack」预设的会话里加载。在输入框按钮里为某个会话打开后，该会话的每条消息自动展开 poteto-mode。 |
