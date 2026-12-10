@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-09T17:42:03.534Z",
-  "sequence": 182,
+  "generatedAt": "2026-12-10T00:33:53.576Z",
+  "sequence": 183,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -2252,6 +2252,49 @@
           "sha256": "b9eafd2a11f85415fbbfc51344638ed0c999d95960245b935953994b391eb9ba",
           "size": 712484,
           "publishedAt": "2026-11-06T10:59:12.902Z"
+        }
+      ]
+    },
+    {
+      "id": "enso.opencapture",
+      "name": "OpenCapture",
+      "description": "原生录屏与截图工作室（移植自 open-capture，零依赖）：一键截屏标注打码、后台录屏、Before/After 对比拼接、Screenplay 精修大片预设，以及 15 个 MCP 工具与 6 套 PR 演示技能。",
+      "tier": "official",
+      "tags": [
+        "capture",
+        "screenshot",
+        "video",
+        "demo",
+        "pr",
+        "mcp",
+        "录屏",
+        "截图"
+      ],
+      "homepage": "https://github.com/Shubhamsaboo/awesome-llm-apps/tree/main/plugins/open-capture",
+      "icon": "registry/icons/enso.opencapture.svg",
+      "category": "productivity",
+      "readme": {
+        "path": "packages/enso.opencapture/0.1.0.readme.md",
+        "sha256": "ae14c641ec342d027b78a37b2aad77ebae44176e20653a88c1b225cde5c35aad",
+        "size": 4001
+      },
+      "latest": "0.1.0",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "engines": {
+            "enso": ">=0.3.0"
+          },
+          "permissions": [
+            "ui.view",
+            "ui.clipboard",
+            "composer.draft",
+            "mcp.server"
+          ],
+          "path": "packages/enso.opencapture/0.1.0.zip",
+          "sha256": "d6836705a34a154ca6563d3ff52e77d0e88aea23db1599dcae34134cb0412c2f",
+          "size": 611508,
+          "publishedAt": "2026-12-10T00:33:53.576Z"
         }
       ]
     },
