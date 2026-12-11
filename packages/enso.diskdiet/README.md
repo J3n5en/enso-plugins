@@ -41,6 +41,7 @@
 ## 拦截范围
 
 - 只看 `bash` / `powershell` 命令里的删除动作，静态解析，不执行命令。
+- 切分命令前先认引号：`grep -nE "unlink|rm -rf" a.py`、`echo "a|rm -rf b"`、`git commit -m "add|rm helper"` 里的删除字样是搜索词或提交信息，不是命令，不会被拦。引号外照旧按 `&&`、`||`、`;`、`|`、换行切段。
 - 认得：`rm`、`unlink`、`rmdir`、`rd`、`del`、`erase`、`Remove-Item` / `ri`、`shred`、`srm`、`git clean -f`、`find … -delete`。
 - 放过：`gio trash`、`trash-put`、`git clean -n`（干跑）等本来就安全的命令。
 - 草稿夹（`<project>/Temp`）里的删除放行，按真实位置判断：`Temp` 或其中的链接指到项目外时照样拦。目标是变量或通配符（无法静态确认）时拦下。

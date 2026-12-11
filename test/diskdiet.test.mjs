@@ -135,6 +135,18 @@ test('findDeletes：解释器内联的删除调用当前放行（已知边界）
   }
 });
 
+test('拦截文案：说清是删除被拦，搜索请改用引号，改设置得请用户来', async (t) => {
+  const { project, home } = sandbox(t);
+  const mounted = await mount();
+  const blocked = await mounted.fire('tool_call', { toolName: 'bash', input: { command: `rm -rf ${home}/Documents` } }, {
+    projectRoot: project,
+  });
+  assert.equal(blocked.block, true);
+  assert.match(blocked.reason, /单引号/);
+  assert.match(blocked.reason, /拆成多次 grep/);
+  assert.match(blocked.reason, /请让用户/);
+});
+
 test('拦截：项目外的 rm -rf 被拦，草稿夹里的放行', async (t) => {
   const { project, home } = sandbox(t);
   const mounted = await mount();
