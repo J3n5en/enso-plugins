@@ -124,6 +124,39 @@ test('findDeletes：真的直接删除照样认出来', () => {
 });
 
 /**
+ * 引号认错的代价不对称：把引号外的分隔符当成在引号里，真删除就整段被吞。
+ * bash 和 PowerShell 认引号的规则不一样（转义字符、命令替换、注释、heredoc / here-string、弯引号），
+ * 这些写法里静态猜不准哪里是引号，就必须照旧按分隔符切开去查，宁可多拦。
+ */
+test('findDeletes：认不准引号时照旧按分隔符切开，不让真删除被引号吞掉', () => {
+  const missed = [];
+  for (const [command, kind] of [
+    ['echo "x; rm -rf /', 'rm'],
+    ["echo 'x; rm -rf /", 'rm'],
+    ['echo "x\nrm -rf b', 'rm'],
+    ["echo it\\'s; rm -rf b", 'rm'],
+    ['echo \\"; rm -rf b; echo \\"', 'rm'],
+    ["echo \\'; rm -rf b; echo \\'", 'rm'],
+    ['echo "a\\" ; rm -rf b ; echo \\"', 'rm'],
+    ['cd "C:\\Users\\me\\"; Remove-Item -Recurse -Force build', 'remove-item'],
+    ['Get-ChildItem "C:\\tmp\\" | Remove-Item -Recurse', 'remove-item'],
+    ['echo `"; Remove-Item -Recurse b; echo `"', 'remove-item'],
+    ['echo "a`"b"; Remove-Item -Recurse c', 'remove-item'],
+    ['echo \u2018"\u2018; Remove-Item -Recurse b; echo \u2018"\u2018', 'remove-item'],
+    ['echo @"\n"\n"@\nRemove-Item -Recurse b', 'remove-item'],
+    ['echo "$(echo "a"); rm -rf b"', 'rm'],
+    ['echo "${x:-"}"; rm -rf b; echo "', 'rm'],
+    ["cat <<'EOF'\n\"\nEOF\nrm -rf b", 'rm'],
+    ["cat <<EOF\nit's\nEOF\nrm -rf b", 'rm'],
+    ["# it's\nrm -rf b", 'rm'],
+    ["echo hi # don't\nrm -rf b", 'rm'],
+  ]) {
+    if (!findDeletes(command).some((found) => found.kind === kind)) missed.push(command);
+  }
+  assert.deepEqual(missed, [], '这些真删除被放行了');
+});
+
+/**
  * 已知边界：解释器内联的删除调用当前放行。
  * 这个守卫拦的是「手写 shell 删除、引导走回收站」，不是沙箱；把 python -c / node -e
  * 的字符串也静态解析会误报爆炸（代码和日志里到处是 os.unlink）。要堵得递归解析引号
