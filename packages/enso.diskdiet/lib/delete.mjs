@@ -22,7 +22,50 @@ const TRASH_COMMANDS = new Set(['trash-put', 'trash', 'trash-cli', 'recycle']);
 
 const RECURSIVE_FLAGS = new Set(['-r', '-rf', '-fr', '-recursive', '-recurse', '-R', '/s', '-Rf']);
 
-const SEPARATORS = /(\|\||&&|;|\||\n|\r\n)/;
+/**
+ * 先切段再分词，切段这一步必须自己认引号。
+ * 用正则按 `|` 裸切会把 `"cleanup|delete|unlink"` 里的分支当成命令边界，
+ * 切出来的孤立 `unlink` 段首就是命令名，于是只读的 grep 被判成删除。
+ * 这里只在引号外切分，引号片段原样保留，交给 tokenize 再解析。
+ */
+function splitSegments(text) {
+  const segments = [];
+  let current = '';
+  let quote = null;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (quote) {
+      current += char;
+      if (char === '\\' && quote === '"' && index + 1 < text.length) {
+        // 转义对整段照抄，还原交给 tokenize
+        current += text[index + 1];
+        index += 1;
+        continue;
+      }
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      current += char;
+      continue;
+    }
+    if ((char === '&' || char === '|') && text[index + 1] === char) {
+      segments.push(current);
+      current = '';
+      index += 1;
+      continue;
+    }
+    if (char === ';' || char === '|' || char === '\n' || char === '\r') {
+      segments.push(current);
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  segments.push(current);
+  return segments;
+}
 
 function tokenize(segment) {
   const tokens = [];
@@ -157,13 +200,9 @@ function analyzeSegment(tokens) {
 export function findDeletes(command) {
   const text = String(command ?? '');
   if (!text.trim()) return [];
-  const segments = text.split(SEPARATORS);
   const out = [];
-  for (const segment of segments) {
-    if (!segment || SEPARATORS.test(segment)) {
-      SEPARATORS.lastIndex = 0;
-      continue;
-    }
+  for (const segment of splitSegments(text)) {
+    if (!segment.trim()) continue;
     const tokens = tokenize(segment);
     const analyzed = analyzeSegment(tokens);
     if (!analyzed) continue;
