@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "enso.diskdiet",
   "name": "C盘瘦身",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "icon": "icon.svg",
   "description": "给 AI 定的 5 条硬盘规矩：依赖只装一份、开工建草稿夹、干完收尾、每月体检隐藏目录、删除一律进回收站。系统盘不再被过程垃圾塞满。",
   "main": "main.mjs",

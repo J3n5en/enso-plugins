@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { activate, deactivate } from '../packages/enso.diskdiet/main.mjs';
+import { findDeletes } from '../packages/enso.diskdiet/lib/delete.mjs';
 import { toTrash } from '../packages/enso.diskdiet/lib/trash.mjs';
 import { mountMain } from './enso-testing.mjs';
 
@@ -84,6 +85,99 @@ test('注册清单里的 5 个工具和 2 个拦截事件', async (t) => {
   }
   const appended = await mounted.fire('before_agent_start', { prompt: 'hi', kind: 'user' }, { projectRoot: null });
   assert.match(appended.append, /C盘瘦身/);
+});
+
+/** 用户实际被误拦的那条只读命令，整条照抄，当回归锚点 */
+const READ_ONLY_GREP =
+  'grep -nE "cleanup|delete|remove|unlink|completed|postprocess|upload|free|paid|grid|segment|source|recording" app/pipeline.py app/media.py';
+
+test('findDeletes：引号里的删除字样是搜索词，不是命令', () => {
+  for (const command of [
+    READ_ONLY_GREP,
+    'grep -nE "unlink" a.py',
+    "rg 'rm -rf' src/",
+    'echo "delete"',
+    'echo "a|rm -rf b"',
+    'grep -nE "grid|ri|model" a.py',
+    'git commit -m "add|rm helper"',
+    'ps aux | grep unlink',
+  ]) {
+    assert.deepEqual(findDeletes(command), [], `不该判成删除：${command}`);
+  }
+});
+
+test('findDeletes：真的直接删除照样认出来', () => {
+  for (const [command, kind] of [
+    ['rm -rf x', 'rm'],
+    ['find . -delete', 'find-delete'],
+    ['git clean -fd', 'git-clean'],
+    ['del /s /q build', 'del'],
+    ['Remove-Item -Recurse -Force build', 'remove-item'],
+    ['unlink /tmp/x', 'unlink'],
+    ['echo ok && rm -rf build', 'rm'],
+    ['echo ok; rm -rf build', 'rm'],
+  ]) {
+    const found = findDeletes(command);
+    assert.equal(found.length, 1, `该判成删除：${command}`);
+    assert.equal(found[0].kind, kind, command);
+  }
+});
+
+/**
+ * 引号认错的代价不对称：把引号外的分隔符当成在引号里，真删除就整段被吞。
+ * bash 和 PowerShell 认引号的规则不一样（转义字符、命令替换、注释、heredoc / here-string、弯引号），
+ * 这些写法里静态猜不准哪里是引号，就必须照旧按分隔符切开去查，宁可多拦。
+ */
+test('findDeletes：认不准引号时照旧按分隔符切开，不让真删除被引号吞掉', () => {
+  const missed = [];
+  for (const [command, kind] of [
+    ['echo "x; rm -rf /', 'rm'],
+    ["echo 'x; rm -rf /", 'rm'],
+    ['echo "x\nrm -rf b', 'rm'],
+    ["echo it\\'s; rm -rf b", 'rm'],
+    ['echo \\"; rm -rf b; echo \\"', 'rm'],
+    ["echo \\'; rm -rf b; echo \\'", 'rm'],
+    ['echo "a\\" ; rm -rf b ; echo \\"', 'rm'],
+    ['cd "C:\\Users\\me\\"; Remove-Item -Recurse -Force build', 'remove-item'],
+    ['Get-ChildItem "C:\\tmp\\" | Remove-Item -Recurse', 'remove-item'],
+    ['echo `"; Remove-Item -Recurse b; echo `"', 'remove-item'],
+    ['echo "a`"b"; Remove-Item -Recurse c', 'remove-item'],
+    ['echo \u2018"\u2018; Remove-Item -Recurse b; echo \u2018"\u2018', 'remove-item'],
+    ['echo @"\n"\n"@\nRemove-Item -Recurse b', 'remove-item'],
+    ['echo "$(echo "a"); rm -rf b"', 'rm'],
+    ['echo "${x:-"}"; rm -rf b; echo "', 'rm'],
+    ["cat <<'EOF'\n\"\nEOF\nrm -rf b", 'rm'],
+    ["cat <<EOF\nit's\nEOF\nrm -rf b", 'rm'],
+    ["# it's\nrm -rf b", 'rm'],
+    ["echo hi # don't\nrm -rf b", 'rm'],
+  ]) {
+    if (!findDeletes(command).some((found) => found.kind === kind)) missed.push(command);
+  }
+  assert.deepEqual(missed, [], '这些真删除被放行了');
+});
+
+/**
+ * 已知边界：解释器内联的删除调用当前放行。
+ * 这个守卫拦的是「手写 shell 删除、引导走回收站」，不是沙箱；把 python -c / node -e
+ * 的字符串也静态解析会误报爆炸（代码和日志里到处是 os.unlink）。要堵得递归解析引号
+ * 内容，属独立改动，这里只钉住现行为。
+ */
+test('findDeletes：解释器内联的删除调用当前放行（已知边界）', () => {
+  for (const command of ['python -c "os.unlink(\'x\')"', 'node -e "fs.unlinkSync(\'x\')"', 'sh -c "rm -rf build"']) {
+    assert.deepEqual(findDeletes(command), [], `目前放行：${command}`);
+  }
+});
+
+test('拦截文案：说清是删除被拦，搜索请改用引号，改设置得请用户来', async (t) => {
+  const { project, home } = sandbox(t);
+  const mounted = await mount();
+  const blocked = await mounted.fire('tool_call', { toolName: 'bash', input: { command: `rm -rf ${home}/Documents` } }, {
+    projectRoot: project,
+  });
+  assert.equal(blocked.block, true);
+  assert.match(blocked.reason, /单引号/);
+  assert.match(blocked.reason, /拆成多次 grep/);
+  assert.match(blocked.reason, /请让用户/);
 });
 
 test('拦截：项目外的 rm -rf 被拦，草稿夹里的放行', async (t) => {

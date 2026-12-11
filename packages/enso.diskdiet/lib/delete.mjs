@@ -22,7 +22,60 @@ const TRASH_COMMANDS = new Set(['trash-put', 'trash', 'trash-cli', 'recycle']);
 
 const RECURSIVE_FLAGS = new Set(['-r', '-rf', '-fr', '-recursive', '-recurse', '-R', '/s', '-Rf']);
 
-const SEPARATORS = /(\|\||&&|;|\||\n|\r\n)/;
+/** 命令之间的分隔：`&&`、`||`、`;`、`|`、换行 */
+const SEPARATORS = /&&|\|\||[;|\r\n]/;
+
+/**
+ * 这些写法里 bash 和 PowerShell 认引号的规则不一样，静态猜不准哪个引号算数：
+ * 引号前的转义（`\"`、`\'`）、反引号（PowerShell 转义 / bash 命令替换）、
+ * `$( … )` 和 `${ … "}` 里的嵌套引号、heredoc 与 here-string、PowerShell 认的弯引号。
+ */
+const AMBIGUOUS_QUOTING = /\\["']|`|\$\(|\$\{[^}]*["']|<<|@["']|[\u2018-\u201f]/;
+
+/**
+ * 先切段再分词，切段这一步必须自己认引号。
+ * 用正则按 `|` 裸切会把 `"cleanup|delete|unlink"` 里的分支当成命令边界，
+ * 切出来的孤立 `unlink` 段首就是命令名，于是只读的 grep 被判成删除。
+ *
+ * 认错引号的代价不对称：把引号外的分隔符当成在引号里，后面的真删除就整段被吞。
+ * 所以只在引号是成对的普通 `'…'` / `"…"` 时才按引号切；有歧义写法、`#` 注释
+ * 或未闭合的引号时，退回按分隔符全切，宁可多拦。
+ */
+function splitSegments(text) {
+  if (AMBIGUOUS_QUOTING.test(text)) return text.split(SEPARATORS);
+  const segments = [];
+  let current = '';
+  let quote = null;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (quote) {
+      current += char;
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '#') return text.split(SEPARATORS);
+    if (char === '"' || char === "'") {
+      quote = char;
+      current += char;
+      continue;
+    }
+    if ((char === '&' || char === '|') && text[index + 1] === char) {
+      segments.push(current);
+      current = '';
+      index += 1;
+      continue;
+    }
+    if (char === ';' || char === '|' || char === '\n' || char === '\r') {
+      segments.push(current);
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  if (quote) return text.split(SEPARATORS);
+  segments.push(current);
+  return segments;
+}
 
 function tokenize(segment) {
   const tokens = [];
@@ -157,13 +210,9 @@ function analyzeSegment(tokens) {
 export function findDeletes(command) {
   const text = String(command ?? '');
   if (!text.trim()) return [];
-  const segments = text.split(SEPARATORS);
   const out = [];
-  for (const segment of segments) {
-    if (!segment || SEPARATORS.test(segment)) {
-      SEPARATORS.lastIndex = 0;
-      continue;
-    }
+  for (const segment of splitSegments(text)) {
+    if (!segment.trim()) continue;
     const tokens = tokenize(segment);
     const analyzed = analyzeSegment(tokens);
     if (!analyzed) continue;

@@ -492,7 +492,8 @@ function deleteReason(projectRoot, deletion, verdict) {
     `C盘瘦身：拒绝直接删除（${deletion.kind}${deletion.recursive ? ' 递归' : ''} → ${where}）。`,
     '删除一律先进回收站。改用 ',
     `${TOOL_PREFIX}trash 工具（paths 传目标路径），误删可还原。`,
-    `只有草稿夹 ${draftPath} 里的过程文件可以直接清空；真要直接删，让用户把路径加进设置 deleteAllowRoots，或关掉 guardDelete。`,
+    `只有草稿夹 ${draftPath} 里的过程文件可以直接清空；真要直接删，请让用户把路径加进设置 deleteAllowRoots，或由用户关掉 guardDelete。`,
+    '如果这条命令其实只是在搜索 rm、unlink 这类字样，并不删除，把搜索模式用单引号包起来，或拆成多次 grep。',
   ].join('');
 }
 
