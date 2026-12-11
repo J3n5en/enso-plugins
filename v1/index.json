@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-10T00:33:53.576Z",
-  "sequence": 183,
+  "generatedAt": "2026-12-11T03:44:25.309Z",
+  "sequence": 184,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -884,11 +884,11 @@
       "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.diskdiet.svg",
       "category": "agent",
       "readme": {
-        "path": "packages/enso.diskdiet/1.0.0.readme.md",
-        "sha256": "45e2ad68a3e7f871d501c874f01e72590bb04b48b4860ec4975f82b865edc519",
-        "size": 6396
+        "path": "packages/enso.diskdiet/1.0.1.readme.md",
+        "sha256": "bff8f50363770daab28ddd0dc675caffaea070cb89b15983308e8bc10383c2e7",
+        "size": 6934
       },
-      "latest": "1.0.0",
+      "latest": "1.0.1",
       "versions": [
         {
           "version": "1.0.0",
@@ -905,6 +905,22 @@
           "sha256": "9163238634eab7b976716588d01fb1be91fb25e8593bc1b8da502e49d2542bf8",
           "size": 81071,
           "publishedAt": "2026-12-06T16:02:08.767Z"
+        },
+        {
+          "version": "1.0.1",
+          "engines": {
+            "enso": ">=0.3.0"
+          },
+          "permissions": [
+            "agent.tool",
+            "agent.intercept",
+            "ui.notify",
+            "process.background"
+          ],
+          "path": "packages/enso.diskdiet/1.0.1.zip",
+          "sha256": "17b370bb908985b00aec92dcba0fcf7e22b6ff8dece0a0829f6c5d859b45c069",
+          "size": 83626,
+          "publishedAt": "2026-12-11T03:44:25.309Z"
         }
       ]
     },
