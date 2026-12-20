@@ -968,3 +968,87 @@ test('会话模式下 shell 移动/复制/链接不能碰其他会话或搬走�
     }
   });
 });
+
+test('shellTargets 识别 GNU 长选项缩写、组合短选项与 PowerShell 缩写目标', () => {
+  // cp/mv/install 的目标选项缩写与紧贴短选项值：写入目标都要被提取出来。
+  assert.deepEqual(shellTargets('cp --target=/tmp/x src/a.txt'), ['/tmp/x']);
+  assert.deepEqual(shellTargets('cp --t=/tmp/x src/a.txt'), ['/tmp/x']);
+  assert.deepEqual(shellTargets('cp --target-dir /tmp/x src/a.txt'), ['/tmp/x']);
+  assert.deepEqual(shellTargets('cp --targ=/tmp/x src/a.txt'), ['/tmp/x']);
+  assert.deepEqual(shellTargets('cp -t=/tmp/x src/a.txt'), ['/tmp/x']);
+  assert.deepEqual(shellTargets('cp -t/tmp/x src/a.txt'), ['/tmp/x']);
+  assert.deepEqual(shellTargets('cp -rt/tmp/x src/a.txt'), ['/tmp/x']);
+  assert.deepEqual(shellTargets('install -m 0644 -t/tmp/x src/a.txt'), ['/tmp/x']);
+  assert.deepEqual(shellTargets('mv --target=/tmp/x src/a.txt'), ['/tmp/x']);
+  // PowerShell 冒号参数与可缩写目标参数。
+  assert.deepEqual(shellTargets('Move-Item src/a.txt -Dest:/tmp/x'), ['/tmp/x']);
+  assert.deepEqual(shellTargets('Move-Item -Path:src/a.txt -Dest:/tmp/x'), ['/tmp/x']);
+  assert.deepEqual(shellTargets('Move-Item -Dest:/tmp/x -Path:src/a.txt'), ['/tmp/x']);
+  assert.deepEqual(shellTargets('Move-Item -Dest /tmp/x -Path src/a.txt'), ['/tmp/x']);
+  assert.deepEqual(shellTargets('Move-Item src/a.txt -Destination /tmp/x'), ['/tmp/x']);
+  assert.deepEqual(shellTargets('Copy-Item -Path:src/a.txt -Destination:/tmp/x'), ['/tmp/x']);
+});
+
+test('shellTargets 缩写目标确实参与垃圾目录拦截', async () => {
+  await withTempWorkspace(async (base) => {
+    const project = path.join(base, 'proj');
+    await fs.mkdir(path.join(project, 'src'), { recursive: true });
+    await fs.writeFile(path.join(project, 'src', 'a.txt'), 'a');
+    await mountFileguard(() => ({ enforce: true, guardShell: true }));
+    try {
+      const ctx = { projectRoot: project, sessionId: 'S1' };
+      const junk = path.join(os.tmpdir(), 'fileguard-abbrev-target');
+      const commands = [
+        `cp --target=${junk} src/a.txt`,
+        `cp --t=${junk} src/a.txt`,
+        `cp -rt${junk} src/a.txt`,
+        `Move-Item src/a.txt -Dest:${junk}`,
+      ];
+      for (const command of commands) {
+        const hit = await onToolCall({ toolName: 'bash', input: { command } }, ctx);
+        assert.equal(hit?.block, true, `应拦截: ${command}`);
+        assert.match(hit.reason, /system\/user junk path/, `${command} → ${hit.reason}`);
+      }
+    } finally {
+      deactivate();
+    }
+  });
+});
+
+test(
+  '会话模式下 Rename-Item 不能把本会话临时目录改名成别的会话段名占位',
+  { skip: process.platform === 'win32' },
+  async () => {
+    await withTempWorkspace(async (base) => {
+      const project = path.join(base, 'proj');
+      const sessionA = path.join(project, 'Temp', 'sessions', 'A');
+      await fs.mkdir(path.join(sessionA, 'sub'), { recursive: true });
+      await fs.writeFile(path.join(sessionA, 'file.txt'), 'a');
+      await mountFileguard(() => ({ enforce: true, guardShell: true }));
+      try {
+        const ctxA = { projectRoot: project, sessionId: 'A' };
+        // B 尚未存在：把 A 改名成 B 会让之后的会话 B 继承 A 的目录（身份占位）。
+        for (const command of [
+          'Rename-Item -Path Temp/sessions/A -NewName B',
+          'Rename-Item -Path:Temp/sessions/A -NewName:B',
+          'Rename-Item Temp/sessions/A B',
+        ]) {
+          const hit = await onToolCall({ toolName: 'bash', input: { command } }, ctxA);
+          assert.equal(hit?.block, true, `应拦截: ${command} → ${hit?.reason}`);
+          assert.match(hit.reason, /another session's temp dir/, `${command} → ${hit.reason}`);
+        }
+        // 本会话目录内部改名仍应放行。
+        for (const command of [
+          'Rename-Item -Path Temp/sessions/A/file.txt -NewName renamed.txt',
+          'Rename-Item -Path Temp/sessions/A/sub -NewName sub2',
+          'Rename-Item -Path:Temp/sessions/A/file.txt -NewName:renamed2.txt',
+        ]) {
+          const hit = await onToolCall({ toolName: 'bash', input: { command } }, ctxA);
+          assert.equal(hit, undefined, `不应拦截: ${command} → ${hit?.reason}`);
+        }
+      } finally {
+        deactivate();
+      }
+    });
+  }
+);
