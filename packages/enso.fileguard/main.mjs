@@ -589,6 +589,8 @@ const SESSION_MOVE_COMMANDS = new Set([
   'rename-item',
 ]);
 const COPY_MOVE_VALUE_FLAGS = new Set(['--suffix', '--mode', '--owner', '--group', '-m', '-o', '-g']);
+const TARGET_DIRECTORY_LONG = '--target-directory';
+const UNIX_SHORT_CLUSTER_COMMANDS = new Set(['mv', 'cp', 'ln', 'install']);
 
 function isCopyMoveValueFlag(cmd, value) {
   // `-S`（大写的后缀参数）才有值；`ln -s` 的 `-s` 是软链标志，不能吞掉下一个操作数。
@@ -597,6 +599,17 @@ function isCopyMoveValueFlag(cmd, value) {
   if (COPY_MOVE_VALUE_FLAGS.has(lower)) return true;
   if (cmd === 'rename-item' && lower === '-newname') return true;
   return false;
+}
+
+/** GNU 长选项按无歧义前缀匹配：--t / --target / --target-dir / --target-directory 都是目标目录。 */
+function isTargetDirectoryLongOption(name) {
+  return name.startsWith('--') && name.length >= 3 && TARGET_DIRECTORY_LONG.startsWith(name);
+}
+
+/** 组合短选项里带值的选项（如 -rtDIR、-vt=DIR）；规则同 getopt：值取剩余部分或下一个操作数。 */
+function shortOptionTakesValue(cmd, ch) {
+  if (ch === 't' || ch === 'S') return true;
+  return cmd === 'install' && (ch === 'm' || ch === 'o' || ch === 'g');
 }
 
 /** 收集移动/复制/链接/改名命令的所有路径操作数（源与目标都算；与 shellTargets 只看目标不同） */
@@ -611,18 +624,14 @@ function shellMoveOperands(cmd, args) {
       continue;
     }
     if (!afterDoubleDash && val.startsWith('-') && val.length > 1) {
-      // PowerShell 冒号参数：-Destination:VALUE / -Path:VALUE / -LiteralPath:VALUE 的值就是操作数；
-      // -NewName:VALUE 只改basename，不是新目录，跳过不当作路径。
+      // PowerShell 冒号参数：-Destination:VALUE / -Dest:VALUE / -Path:VALUE 等，值就是操作数。
+      // PowerShell 接受无歧义参数前缀，所以不按参数全名白名单过滤。
       if (val[1] !== '-') {
         const colon = val.indexOf(':');
         if (colon > 1) {
-          const name = val.slice(0, colon).toLowerCase();
           const value = val.slice(colon + 1);
-          if (name === '-destination' || name === '-path' || name === '-literalpath' || name === '-filepath') {
-            if (value) out.push(value);
-            continue;
-          }
-          if (name === '-newname') continue;
+          if (value) out.push(value);
+          continue;
         }
       }
       // `=VALUE` 形式：--target-directory=...、GNU 无歧义缩写 --target-dir=...、--destination=...
@@ -630,8 +639,7 @@ function shellMoveOperands(cmd, args) {
       if (eqIndex > 0) {
         const eqName = val.slice(0, eqIndex).toLowerCase();
         if (
-          eqName === '--target-directory' ||
-          eqName.startsWith('--target-d') ||
+          isTargetDirectoryLongOption(eqName) ||
           eqName === '--destination' ||
           eqName === '-destination'
         ) {
@@ -640,21 +648,33 @@ function shellMoveOperands(cmd, args) {
           continue;
         }
       }
-      if (lower === '-t' || lower === '--target-directory' || lower === '-destination' || lower === '--destination') {
+      if (
+        lower === '-t' ||
+        isTargetDirectoryLongOption(lower) ||
+        lower === '-destination' ||
+        lower === '--destination'
+      ) {
         if (args[i + 1]) out.push(args[++i].value);
         continue;
       }
-      // GNU 长选项缩写（如 --target-dir DIR）：吃下一个词当目标值。
-      if (lower.startsWith('--target-d')) {
-        if (args[i + 1]) out.push(args[++i].value);
-        continue;
-      }
-      // 紧贴短选项值：-tDIR / -t=DIR。
-      if (val[1] === 't' && val.length > 2) {
-        let value = val.slice(2);
-        if (value.startsWith('=') || value.startsWith(':')) value = value.slice(1);
-        if (value) out.push(value);
-        continue;
+      // 紧贴短选项值：-tDIR / -t=DIR / -rtDIR（组合短选项末尾的 t 吃掉剩余部分或下一个词）。
+      if (val[1] !== '-' && UNIX_SHORT_CLUSTER_COMMANDS.has(cmd)) {
+        let consumed = false;
+        for (let j = 1; j < val.length; j++) {
+          const ch = val[j];
+          if (!shortOptionTakesValue(cmd, ch)) continue;
+          if (ch === 't') {
+            let value = val.slice(j + 1);
+            if (value.startsWith('=') || value.startsWith(':')) value = value.slice(1);
+            if (value) out.push(value);
+            else if (args[i + 1]) out.push(args[++i].value);
+          } else if (j + 1 >= val.length && args[i + 1]) {
+            i++;
+          }
+          consumed = true;
+          break;
+        }
+        if (consumed) continue;
       }
       if (isCopyMoveValueFlag(cmd, val)) {
         if (args[i + 1]) i++;
