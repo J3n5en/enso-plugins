@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-11T03:44:25.309Z",
-  "sequence": 184,
+  "generatedAt": "2026-12-20T14:35:05.921Z",
+  "sequence": 185,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -884,11 +884,11 @@
       "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.diskdiet.svg",
       "category": "agent",
       "readme": {
-        "path": "packages/enso.diskdiet/1.0.1.readme.md",
-        "sha256": "bff8f50363770daab28ddd0dc675caffaea070cb89b15983308e8bc10383c2e7",
-        "size": 6934
+        "path": "packages/enso.diskdiet/1.1.0.readme.md",
+        "sha256": "7259eda13bc4b86d4fd2f73d071649d2bf88b8aa7358facfc3a5346871d9444d",
+        "size": 8798
       },
-      "latest": "1.0.1",
+      "latest": "1.1.0",
       "versions": [
         {
           "version": "1.0.0",
@@ -921,6 +921,22 @@
           "sha256": "17b370bb908985b00aec92dcba0fcf7e22b6ff8dece0a0829f6c5d859b45c069",
           "size": 83626,
           "publishedAt": "2026-12-11T03:44:25.309Z"
+        },
+        {
+          "version": "1.1.0",
+          "engines": {
+            "enso": ">=0.3.0"
+          },
+          "permissions": [
+            "agent.tool",
+            "agent.intercept",
+            "ui.notify",
+            "process.background"
+          ],
+          "path": "packages/enso.diskdiet/1.1.0.zip",
+          "sha256": "182232b007a43590775818356233d1c65c00568a30901e16196d1125886e66be",
+          "size": 97193,
+          "publishedAt": "2026-12-20T14:35:05.921Z"
         }
       ]
     },
@@ -1228,11 +1244,11 @@
       "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.fileguard.svg",
       "category": "agent",
       "readme": {
-        "path": "packages/enso.fileguard/1.1.2.readme.md",
-        "sha256": "693243e8d7eb92182654d62827ad31bf85882a9e8ad4d421be7a11f6ae3338fa",
-        "size": 5417
+        "path": "packages/enso.fileguard/1.2.0.readme.md",
+        "sha256": "25ff6d6a2c30e94cd234151b62892e16298339d533a0f46f526d1f4b92917266",
+        "size": 7393
       },
-      "latest": "1.1.2",
+      "latest": "1.2.0",
       "versions": [
         {
           "version": "1.0.0",
@@ -1289,6 +1305,20 @@
           "sha256": "e926fd979d85e4be7c3ba7a7cb25d99fee8105afe35fc4faa716d6b6e180fdad",
           "size": 74169,
           "publishedAt": "2026-12-09T13:24:17.600Z"
+        },
+        {
+          "version": "1.2.0",
+          "engines": {
+            "enso": ">=0.3.0"
+          },
+          "permissions": [
+            "agent.tool",
+            "agent.intercept"
+          ],
+          "path": "packages/enso.fileguard/1.2.0.zip",
+          "sha256": "e3fea66e7cc007b2c63f6f98f6a5c12e50c3ae56b9055b2b642d8ee0b607531c",
+          "size": 96357,
+          "publishedAt": "2026-12-20T14:35:05.921Z"
         }
       ]
     },
