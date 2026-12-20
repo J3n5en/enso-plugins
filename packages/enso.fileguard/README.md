@@ -35,8 +35,8 @@
 ## 拦截范围与边界
 
 - 只看写入目标：`write` 的 `path`、`edit` 的 `path` / `edits[].path`、`apply_patch` 里的 `*** Add|Update|Delete File:` 与 `*** Move to:`。
-- shell 只认明显的写入点：`>` / `>>`、`tee`、`-o` / `--output`、`touch` / `mkdir` / `Out-File` / `Set-Content` / `Add-Content`、`cp` / `mv` / `install` 的目标参数。`ls /tmp`、`2>/dev/null`、`grep "copy" /tmp/a.log`、`pip install /path/pkg.whl` 这类不会被拦。
-- 会话模式下，shell 的移动/复制/链接/改名命令（`mv` / `cp` / `copy` / `move` / `copy-item` / `move-item` / `ln` / `install` / `rename-item`）会额外检查**源和目标**：不能读取或替换其他会话的临时目录，也不能移动/替换 `<project>/Temp` 或 `<project>/Temp/sessions` 容器；普通项目内移动（含移动本会话自己的文件）照常放行。`node -e` / `python -c` 这类内联解释器调用不在拦截范围内。
+- shell 只认明显的写入点：`>` / `>>`、`tee`、`-o` / `--output`、`touch` / `mkdir` / `Out-File` / `Set-Content` / `Add-Content`、`cp` / `mv` / `install` 的目标参数。目标参数按命令真实语法解析：GNU 长选项缩写（`--target=` / `--t=` / `--target-dir`）、紧贴短选项与组合短选项（`-tDIR` / `-t=DIR` / `-rtDIR`）、PowerShell 冒号参数与缩写（`-Destination:` / `-Dest:`）。`ls /tmp`、`2>/dev/null`、`grep "copy" /tmp/a.log`、`pip install /path/pkg.whl` 这类不会被拦。
+- 会话模式下，shell 的移动/复制/链接/改名命令（`mv` / `cp` / `copy` / `move` / `copy-item` / `move-item` / `ln` / `install` / `rename-item`）会额外检查**源和目标**：不能读取或替换其他会话的临时目录，也不能移动/替换 `<project>/Temp` 或 `<project>/Temp/sessions` 容器；`Rename-Item` 不能把本会话临时目录改名成其他会话段名（`-NewName` 落点同样在检查范围内）；普通项目内移动（含移动本会话自己的文件）照常放行。`node -e` / `python -c` 这类内联解释器调用不在拦截范围内。
 - 盘符写法按入口的真实语义归一成 Windows 路径（不再被算到当前盘 C 盘）：`write` / `edit` 跟宿主一致，`/j/...`、`/mnt/j/...`、`/cygdrive/j/...` 都按 `J:\...` 判定；bash（Git Bash）只认 `/j/...`，`..` 先按 Git Bash 收拢（`/j/../c/x` 判成 `C:\x`），`/mnt/j`、`/cygdrive/j` 在 Git Bash 里不是盘符，不映射；powershell 不映射。`/usr`、`/tmp`、`/etc` 这类不是盘符方言的 posix 路径不受影响。
 - 用户本轮明确点名的绝对路径放行；桌面、下载、文档、系统临时目录始终不放行。
 - 项目 `Temp/sessions/<会话>` 命名空间里只放行本会话自己的那一支：`Temp/sessions/<其他会话>/...`、`Temp/sessions` 本身、以及经 `..` 或软链绕进其他会话目录的落点都直接拒绝，且不受 `explicit` / `extraAllowed` / `allowSessionTemp` 影响。落点按操作系统的物理顺序解析（先展开软链再处理 `..`，含「软链后接 `..`」、链式软链与悬空软链）；会话目录那一段本身不跟随软链，所以把 `Temp/sessions/S1` 做成指向 `Temp/sessions/S2` 的软链也拿不到 S2。

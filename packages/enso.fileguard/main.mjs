@@ -17,6 +17,7 @@ import {
   envAssignments,
   expandUser,
   formatEnv,
+  isAbsolutePath,
   isRelativeTo,
   PROJECT_SESSIONS_DIR,
   rawAbsoluteTarget,
@@ -544,22 +545,11 @@ function shellTargets(command) {
     }
 
     if (COPY_MOVE_COMMANDS.has(cmd)) {
-      let explicitDest = false;
-      const valueFlags = new Set(['-S', '--suffix', '-m', '--mode', '-o', '--owner', '-g', '--group', '-t', '--target-directory', '-destination']);
-      for (let i = 0; i < args.length; i++) {
-        const val = args[i].value;
-        const lower = val.toLowerCase();
-        if ((val === '-t' || val === '--target-directory' || lower === '-destination') && args[i + 1]) {
-          push(args[++i].value);
-          explicitDest = true;
-        } else if (val.startsWith('--target-directory=')) {
-          push(val.slice('--target-directory='.length));
-          explicitDest = true;
-        }
-      }
-      if (!explicitDest) {
-        const positional = collectPositional(args, valueFlags);
-        if (positional.length >= 2) push(positional[positional.length - 1]);
+      const parsed = parseCopyMoveArgs(cmd, args);
+      if (parsed.targetDirs.length > 0) {
+        for (const target of parsed.targetDirs) push(target);
+      } else if (parsed.positionals.length >= 2) {
+        push(parsed.positionals[parsed.positionals.length - 1]);
       }
     }
   }
@@ -590,6 +580,7 @@ const SESSION_MOVE_COMMANDS = new Set([
 ]);
 const COPY_MOVE_VALUE_FLAGS = new Set(['--suffix', '--mode', '--owner', '--group', '-m', '-o', '-g']);
 const TARGET_DIRECTORY_LONG = '--target-directory';
+const PS_DESTINATION = '-destination';
 const UNIX_SHORT_CLUSTER_COMMANDS = new Set(['mv', 'cp', 'ln', 'install']);
 
 function isCopyMoveValueFlag(cmd, value) {
@@ -606,16 +597,43 @@ function isTargetDirectoryLongOption(name) {
   return name.startsWith('--') && name.length >= 3 && TARGET_DIRECTORY_LONG.startsWith(name);
 }
 
+/** PowerShell 目标参数同样接受无歧义前缀：-Destination / -Dest / -Dest:…（-de 会和 -Debug 撞，不认）。 */
+function isPowerShellDestinationParam(name) {
+  const single = name.startsWith('--') ? name.slice(1) : name;
+  return single.length >= 4 && PS_DESTINATION.startsWith(single);
+}
+
 /** 组合短选项里带值的选项（如 -rtDIR、-vt=DIR）；规则同 getopt：值取剩余部分或下一个操作数。 */
 function shortOptionTakesValue(cmd, ch) {
   if (ch === 't' || ch === 'S') return true;
   return cmd === 'install' && (ch === 'm' || ch === 'o' || ch === 'g');
 }
 
-/** 收集移动/复制/链接/改名命令的所有路径操作数（源与目标都算；与 shellTargets 只看目标不同） */
-function shellMoveOperands(cmd, args) {
-  const out = [];
+/**
+ * 移动/复制/链接/改名命令的统一选项解析：
+ * - operands 是源与目标的所有路径操作数（会话移动检查用）；
+ * - targetDirs 是显式目标目录选项的值（shellTargets 只用目标）；
+ * - positionals 是位置参数（源与位置目标），newNames 是 Rename-Item 的新名字。
+ */
+function parseCopyMoveArgs(cmd, args) {
+  const positionals = [];
+  const targetDirs = [];
+  const operands = [];
+  const newNames = [];
   let afterDoubleDash = false;
+  const addOperand = (value) => {
+    if (value) operands.push(value);
+  };
+  const addTarget = (value) => {
+    if (!value) return;
+    targetDirs.push(value);
+    operands.push(value);
+  };
+  const addNewName = (value) => {
+    if (!value) return;
+    newNames.push(value);
+    operands.push(value);
+  };
   for (let i = 0; i < args.length; i++) {
     const val = args[i].value;
     const lower = val.toLowerCase();
@@ -629,8 +647,14 @@ function shellMoveOperands(cmd, args) {
       if (val[1] !== '-') {
         const colon = val.indexOf(':');
         if (colon > 1) {
+          const param = val.slice(0, colon).toLowerCase();
           const value = val.slice(colon + 1);
-          if (value) out.push(value);
+          if (param === '-newname') addNewName(value);
+          else if (isPowerShellDestinationParam(param)) addTarget(value);
+          else if (value) {
+            positionals.push(value);
+            operands.push(value);
+          }
           continue;
         }
       }
@@ -638,23 +662,22 @@ function shellMoveOperands(cmd, args) {
       const eqIndex = val.indexOf('=');
       if (eqIndex > 0) {
         const eqName = val.slice(0, eqIndex).toLowerCase();
-        if (
-          isTargetDirectoryLongOption(eqName) ||
-          eqName === '--destination' ||
-          eqName === '-destination'
-        ) {
-          const value = val.slice(eqIndex + 1);
-          if (value) out.push(value);
+        const value = val.slice(eqIndex + 1);
+        if (isTargetDirectoryLongOption(eqName) || isPowerShellDestinationParam(eqName)) {
+          addTarget(value);
+          continue;
+        }
+        if (cmd === 'rename-item' && eqName === '-newname') {
+          addNewName(value);
           continue;
         }
       }
-      if (
-        lower === '-t' ||
-        isTargetDirectoryLongOption(lower) ||
-        lower === '-destination' ||
-        lower === '--destination'
-      ) {
-        if (args[i + 1]) out.push(args[++i].value);
+      if (lower === '-t' || isTargetDirectoryLongOption(lower) || isPowerShellDestinationParam(lower)) {
+        if (args[i + 1]) addTarget(args[++i].value);
+        continue;
+      }
+      if (cmd === 'rename-item' && lower === '-newname') {
+        if (args[i + 1]) addNewName(args[++i].value);
         continue;
       }
       // 紧贴短选项值：-tDIR / -t=DIR / -rtDIR（组合短选项末尾的 t 吃掉剩余部分或下一个词）。
@@ -666,8 +689,8 @@ function shellMoveOperands(cmd, args) {
           if (ch === 't') {
             let value = val.slice(j + 1);
             if (value.startsWith('=') || value.startsWith(':')) value = value.slice(1);
-            if (value) out.push(value);
-            else if (args[i + 1]) out.push(args[++i].value);
+            if (value) addTarget(value);
+            else if (args[i + 1]) addTarget(args[++i].value);
           } else if (j + 1 >= val.length && args[i + 1]) {
             i++;
           }
@@ -682,9 +705,19 @@ function shellMoveOperands(cmd, args) {
       }
       continue;
     }
-    out.push(val);
+    positionals.push(val);
+    addOperand(val);
   }
-  return out;
+  return { positionals, targetDirs, operands, newNames };
+}
+
+/** Rename-Item 的落点：新名字落在源路径的同级目录下（PowerShell 的 NewName 只换名字）。 */
+function renameItemDestination(parsed, base, shell) {
+  const source = parsed.positionals[0];
+  const newName = parsed.newNames[0] ?? (parsed.positionals.length >= 2 ? parsed.positionals[1] : null);
+  if (!source || !newName) return null;
+  if (isAbsolutePath(newName)) return newName;
+  return path.join(path.dirname(resolvePath(source, base, shell)), newName);
 }
 
 function sameResolvedPath(a, b) {
@@ -784,11 +817,20 @@ function sessionMoveViolation(command, ctx, shell) {
     if (cmdWords.length === 0) continue;
     const cmd = commandBaseName(cmdWords[0].value);
     if (!SESSION_MOVE_COMMANDS.has(cmd)) continue;
-    for (const operand of shellMoveOperands(cmd, cmdWords.slice(1))) {
+    const parsed = parseCopyMoveArgs(cmd, cmdWords.slice(1));
+    for (const operand of parsed.operands) {
       const token = cleanToken(operand);
       if (!token) continue;
       const violation = checkOperand(token);
       if (violation) return violation;
+    }
+    if (cmd === 'rename-item') {
+      const destination = renameItemDestination(parsed, base, shell);
+      const token = destination ? cleanToken(destination) : '';
+      if (token) {
+        const violation = checkOperand(token);
+        if (violation) return violation;
+      }
     }
   }
   return null;

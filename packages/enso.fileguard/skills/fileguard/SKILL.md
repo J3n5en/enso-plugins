@@ -26,7 +26,7 @@ description: 把测试文件、临时文件、草稿脚本、日志、转储、�
 6. 优先用相对项目根的路径。工具需要绝对路径时，从项目根生成。
 7. 用户要求保留的正式源码放进项目树，不要放进 `Temp`。一次性文件放 `Temp`，用完可删。
 
-会话模式下，`mv` / `cp` / `ln` / `install` / `rename-item` 等移动、复制、链接命令的**源和目标**都受限：不能读取、移动、复制、替换或建软链到其他会话的临时目录，也不能移动或替换 `<project>/Temp` 或 `<project>/Temp/sessions` 容器；只在本会话的 `<project>/Temp/sessions/<会话>` 内操作。`node -e` / `python -c` 这类内联解释器调用不在拦截范围内。
+会话模式下，`mv` / `cp` / `ln` / `install` / `rename-item` 等移动、复制、链接命令的**源和目标**都受限：不能读取、移动、复制、替换或建软链到其他会话的临时目录，也不能移动或替换 `<project>/Temp` 或 `<project>/Temp/sessions` 容器；`Rename-Item` 不能把本会话临时目录改名成其他会话段名。只在本会话的 `<project>/Temp/sessions/<会话>` 内操作。新目标写法（GNU 长选项缩写 `--target=` / `--t=`、组合短选项 `-rtDIR`、PowerShell `-Dest:`）同样受检。`node -e` / `python -c` 这类内联解释器调用不在拦截范围内。
 
 插件开着时，`write` / `edit` / `apply_patch` 的目标路径越界会被宿主直接拒绝，`bash` / `powershell` 里明显往垃圾目录重定向也会被拒。被拒后不要原样重试，换到本会话的 `<project>/Temp/sessions/<会话>`。
 
