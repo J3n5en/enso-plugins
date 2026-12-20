@@ -11,12 +11,20 @@
 import os from 'node:os';
 import path from 'node:path';
 import {
+  canonicalPath,
   classify,
   defaultShell,
   envAssignments,
   expandUser,
   formatEnv,
+  isRelativeTo,
+  PROJECT_SESSIONS_DIR,
+  rawAbsoluteTarget,
+  resolvePath,
   resolveToolRoot,
+  sessionSegments,
+  sessionTempRoot,
+  TMP_DIRNAME,
   tmpLayout,
 } from './lib/guard.mjs';
 
@@ -95,8 +103,8 @@ function resolveRoot(ctx, override) {
   return resolveToolRoot({ explicit, workspace: ctx?.projectRoot ?? null });
 }
 
-function layoutText(root) {
-  const layout = tmpLayout(root);
+function layoutText(root, sessionId) {
+  const layout = tmpLayout(root, { sessionId });
   return [
     `projectRoot: ${root}`,
     `tmp: ${layout.tmp}`,
@@ -117,8 +125,8 @@ async function toolProjectRoot(args, ctx) {
   }
   const projectRoot = resolved.projectRoot;
   return {
-    content: `ok=true\n${layoutText(projectRoot)}`,
-    details: { ok: true, projectRoot, tmp: tmpLayout(projectRoot) },
+    content: `ok=true\n${layoutText(projectRoot, ctx?.sessionId)}`,
+    details: { ok: true, projectRoot, tmp: tmpLayout(projectRoot, { sessionId: ctx?.sessionId }) },
   };
 }
 
@@ -140,6 +148,7 @@ async function toolCheckPath(args, ctx) {
     explicit: args?.explicit === true,
     extraRoots: extraRoots(),
     allowSessionTemp: flag('allowSessionTemp', false),
+    sessionId: ctx?.sessionId,
   });
   const lines = [
     `ok=true`,
@@ -150,7 +159,7 @@ async function toolCheckPath(args, ctx) {
   ];
   if (!result.allowed) {
     lines.push(
-      `改写到 ${tmpLayout(resolved.projectRoot).tmp}/{tests,scripts,cache,out}；不要重试同一路径。`
+      `改写到 ${tmpLayout(resolved.projectRoot, { sessionId: ctx?.sessionId }).tmp}/{tests,scripts,cache,out}；不要重试同一路径。`
     );
   }
   return {
@@ -174,7 +183,7 @@ async function toolTempEnv(args, ctx) {
     };
   }
   const projectRoot = resolved.projectRoot;
-  const mapping = envAssignments({ projectRoot });
+  const mapping = envAssignments({ projectRoot, sessionId: ctx?.sessionId });
   const shell = ['powershell', 'cmd', 'bash', 'json'].includes(args?.shell) ? args.shell : defaultShell();
   const script = formatEnv(mapping, shell);
   return {
@@ -193,8 +202,8 @@ async function toolTmpLayout(args, ctx) {
   }
   const projectRoot = resolved.projectRoot;
   return {
-    content: `ok=true\n${layoutText(projectRoot)}\n\n按需创建这些目录；一次性文件放 Temp，正式源码留在项目树里。`,
-    details: { ok: true, projectRoot, layout: tmpLayout(projectRoot) },
+    content: `ok=true\n${layoutText(projectRoot, ctx?.sessionId)}\n\n按需创建这些目录；一次性文件放 Temp，正式源码留在项目树里。`,
+    details: { ok: true, projectRoot, layout: tmpLayout(projectRoot, { sessionId: ctx?.sessionId }) },
   };
 }
 
@@ -566,6 +575,232 @@ function shellCommand(input) {
   return '';
 }
 
+/* ------------------------------------------------- 会话模式：移动/复制/链接 */
+
+const SESSION_MOVE_COMMANDS = new Set([
+  'mv',
+  'move',
+  'move-item',
+  'copy-item',
+  'cp',
+  'copy',
+  'ln',
+  'install',
+  'rename-item',
+]);
+const COPY_MOVE_VALUE_FLAGS = new Set(['--suffix', '--mode', '--owner', '--group', '-m', '-o', '-g']);
+const TARGET_DIRECTORY_LONG = '--target-directory';
+const UNIX_SHORT_CLUSTER_COMMANDS = new Set(['mv', 'cp', 'ln', 'install']);
+
+function isCopyMoveValueFlag(cmd, value) {
+  // `-S`（大写的后缀参数）才有值；`ln -s` 的 `-s` 是软链标志，不能吞掉下一个操作数。
+  if (value === '-S') return true;
+  const lower = value.toLowerCase();
+  if (COPY_MOVE_VALUE_FLAGS.has(lower)) return true;
+  if (cmd === 'rename-item' && lower === '-newname') return true;
+  return false;
+}
+
+/** GNU 长选项按无歧义前缀匹配：--t / --target / --target-dir / --target-directory 都是目标目录。 */
+function isTargetDirectoryLongOption(name) {
+  return name.startsWith('--') && name.length >= 3 && TARGET_DIRECTORY_LONG.startsWith(name);
+}
+
+/** 组合短选项里带值的选项（如 -rtDIR、-vt=DIR）；规则同 getopt：值取剩余部分或下一个操作数。 */
+function shortOptionTakesValue(cmd, ch) {
+  if (ch === 't' || ch === 'S') return true;
+  return cmd === 'install' && (ch === 'm' || ch === 'o' || ch === 'g');
+}
+
+/** 收集移动/复制/链接/改名命令的所有路径操作数（源与目标都算；与 shellTargets 只看目标不同） */
+function shellMoveOperands(cmd, args) {
+  const out = [];
+  let afterDoubleDash = false;
+  for (let i = 0; i < args.length; i++) {
+    const val = args[i].value;
+    const lower = val.toLowerCase();
+    if (!afterDoubleDash && val === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && val.startsWith('-') && val.length > 1) {
+      // PowerShell 冒号参数：-Destination:VALUE / -Dest:VALUE / -Path:VALUE 等，值就是操作数。
+      // PowerShell 接受无歧义参数前缀，所以不按参数全名白名单过滤。
+      if (val[1] !== '-') {
+        const colon = val.indexOf(':');
+        if (colon > 1) {
+          const value = val.slice(colon + 1);
+          if (value) out.push(value);
+          continue;
+        }
+      }
+      // `=VALUE` 形式：--target-directory=...、GNU 无歧义缩写 --target-dir=...、--destination=...
+      const eqIndex = val.indexOf('=');
+      if (eqIndex > 0) {
+        const eqName = val.slice(0, eqIndex).toLowerCase();
+        if (
+          isTargetDirectoryLongOption(eqName) ||
+          eqName === '--destination' ||
+          eqName === '-destination'
+        ) {
+          const value = val.slice(eqIndex + 1);
+          if (value) out.push(value);
+          continue;
+        }
+      }
+      if (
+        lower === '-t' ||
+        isTargetDirectoryLongOption(lower) ||
+        lower === '-destination' ||
+        lower === '--destination'
+      ) {
+        if (args[i + 1]) out.push(args[++i].value);
+        continue;
+      }
+      // 紧贴短选项值：-tDIR / -t=DIR / -rtDIR（组合短选项末尾的 t 吃掉剩余部分或下一个词）。
+      if (val[1] !== '-' && UNIX_SHORT_CLUSTER_COMMANDS.has(cmd)) {
+        let consumed = false;
+        for (let j = 1; j < val.length; j++) {
+          const ch = val[j];
+          if (!shortOptionTakesValue(cmd, ch)) continue;
+          if (ch === 't') {
+            let value = val.slice(j + 1);
+            if (value.startsWith('=') || value.startsWith(':')) value = value.slice(1);
+            if (value) out.push(value);
+            else if (args[i + 1]) out.push(args[++i].value);
+          } else if (j + 1 >= val.length && args[i + 1]) {
+            i++;
+          }
+          consumed = true;
+          break;
+        }
+        if (consumed) continue;
+      }
+      if (isCopyMoveValueFlag(cmd, val)) {
+        if (args[i + 1]) i++;
+        continue;
+      }
+      continue;
+    }
+    out.push(val);
+  }
+  return out;
+}
+
+function sameResolvedPath(a, b) {
+  if (!a || !b) return false;
+  return isRelativeTo(a, b) && isRelativeTo(b, a);
+}
+
+/**
+ * 会话模式下 shell 的移动/复制/链接/改名越界检查。
+ * 只拦「跨会话临时目录」以及「移动/替换共享 Temp 或 Temp/sessions 容器」，
+ * 不套用垃圾目录规则（从桌面拷文件进项目仍然按原来的判定走）。
+ */
+function sessionMoveViolation(command, ctx, shell) {
+  const sessionId = typeof ctx?.sessionId === 'string' && ctx.sessionId ? ctx.sessionId : null;
+  if (!sessionId) return null;
+  const text = String(command ?? '');
+  if (!text.trim()) return null;
+  const segments = sessionSegments(sessionId);
+
+  const rootResult = resolveToolRoot({ workspace: ctx?.projectRoot ?? null });
+  const projectRoot = rootResult.ok ? rootResult.projectRoot : null;
+  const base = projectRoot || process.cwd();
+
+  let scope = null;
+  const getScope = () => {
+    if (scope) return scope;
+    const canonicalRoot = projectRoot ? canonicalPath(projectRoot) : { ok: false };
+    const namespaceInfo = canonicalRoot.ok
+      ? canonicalPath(path.join(canonicalRoot.path, TMP_DIRNAME, PROJECT_SESSIONS_DIR))
+      : { ok: false };
+    const tempInfo = canonicalRoot.ok
+      ? canonicalPath(path.join(canonicalRoot.path, TMP_DIRNAME))
+      : { ok: false };
+    const hostInfo = canonicalPath(sessionTempRoot());
+    scope = {
+      namespace: namespaceInfo.ok ? namespaceInfo.path : null,
+      temp: tempInfo.ok ? tempInfo.path : null,
+      ownProject: namespaceInfo.ok ? path.join(namespaceInfo.path, ...segments) : null,
+      projectTempLexical: projectRoot ? path.join(resolvePath(projectRoot), TMP_DIRNAME) : null,
+      projectSessionsLexical: projectRoot
+        ? path.join(resolvePath(projectRoot), TMP_DIRNAME, PROJECT_SESSIONS_DIR)
+        : null,
+      hostRoot: hostInfo.ok ? hostInfo.path : null,
+      ownHost: hostInfo.ok ? path.join(hostInfo.path, ...segments) : null,
+    };
+    return scope;
+  };
+
+  const checkOperand = (token) => {
+    const info = getScope();
+    const physicalInfo = canonicalPath(rawAbsoluteTarget(token, base, shell));
+    const physical = physicalInfo.ok ? physicalInfo.path : null;
+    const lexical = resolvePath(token, base, shell);
+
+    // 项目会话命名空间：只允许本会话自己的那一支（会话段本身不跟随软链，与 classify 一致）。
+    if (info.namespace && physical && isRelativeTo(physical, info.namespace)) {
+      if (!info.ownProject || !isRelativeTo(physical, info.ownProject)) {
+        return { token, own: info.ownProject };
+      }
+    }
+    // Temp 容器本身 / sessions 命名空间本身：读、搬、改名、建软链都会碰到别的会话。
+    for (const candidate of [physical, lexical]) {
+      if (!candidate) continue;
+      if (
+        (info.temp && sameResolvedPath(candidate, info.temp)) ||
+        (info.namespace && sameResolvedPath(candidate, info.namespace)) ||
+        (info.projectTempLexical && sameResolvedPath(candidate, info.projectTempLexical)) ||
+        (info.projectSessionsLexical && sameResolvedPath(candidate, info.projectSessionsLexical))
+      ) {
+        return { token, own: info.ownProject };
+      }
+    }
+    // 宿主会话临时目录命名空间：无项目根 / SSH 会话也要拦其他会话的目录。
+    if (info.hostRoot && physical && isRelativeTo(physical, info.hostRoot)) {
+      if (!info.ownHost || !isRelativeTo(physical, info.ownHost)) {
+        return { token, own: info.ownHost || info.ownProject };
+      }
+    }
+    return null;
+  };
+
+  for (const segment of parseShellSegments(text)) {
+    const words = [];
+    for (let i = 0; i < segment.length; i++) {
+      const tok = segment[i];
+      if (tok.type === 'redir') {
+        if (segment[i + 1]?.type === 'word') i++;
+        continue;
+      }
+      if (tok.type === 'fdredir') {
+        if (segment[i + 1]?.type === 'word') i++;
+        continue;
+      }
+      words.push(tok);
+    }
+    const cmdWords = stripCommandLead(words);
+    if (cmdWords.length === 0) continue;
+    const cmd = commandBaseName(cmdWords[0].value);
+    if (!SESSION_MOVE_COMMANDS.has(cmd)) continue;
+    for (const operand of shellMoveOperands(cmd, cmdWords.slice(1))) {
+      const token = cleanToken(operand);
+      if (!token) continue;
+      const violation = checkOperand(token);
+      if (violation) return violation;
+    }
+  }
+  return null;
+}
+
+function sessionMoveBlockReason(toolName, violation) {
+  const own = violation.own
+    ? `只能操作本会话自己的临时目录 ${violation.own}`
+    : '只能操作本会话自己的临时目录';
+  return `C盘防垃圾：拒绝 ${toolName} 命令触碰 ${violation.token}。原因：another session's temp dir 或共享 Temp/sessions 命名空间在会话模式下不可读取、移动、复制、替换或建软链（moving or replacing the shared Temp/sessions namespace is refused in session mode）；${own}。`;
+}
+
 /* -------------------------------------------------------------- 用户原话 */
 
 function rememberPrompt(ctx, text) {
@@ -640,13 +875,19 @@ function mentionedByUser(ctx, target) {
 function rulesText(ctx) {
   const resolved = resolveToolRoot({ workspace: ctx?.projectRoot ?? null });
   const root = resolved.ok ? resolved.projectRoot : '(未打开项目)';
-  const tmp = resolved.ok ? tmpLayout(resolved.projectRoot).tmp : '<project>/Temp';
+  const sessionId = ctx?.sessionId;
+  const tmp = resolved.ok
+    ? tmpLayout(resolved.projectRoot, { sessionId }).tmp
+    : sessionId
+      ? '<project>/Temp/sessions/<会话>'
+      : '<project>/Temp';
   const sessionTempNote = flag('allowSessionTemp', false)
-    ? '例外：已开启设置，shell 工具说明里点名给你的 `enso-session-temp` 会话临时目录可以用。'
-    : '包括 `enso-session-temp` 会话临时目录也禁止（除非用户在插件设置里开启「放行宿主会话临时目录」）。';
+    ? '例外：已开启设置，shell 工具说明里点名给你的 `enso-session-temp` 会话临时目录可以用（仅限本会话自己的目录，其他会话的仍禁止）。'
+    : '包括 `enso-session-temp` 会话临时目录也禁止（除非用户在插件设置里开启「放行宿主会话临时目录」；其他会话的会话临时目录始终禁止）。';
   return [
     '[C盘防垃圾] 项目垃圾文件纪律（插件 enso.fileguard 每轮注入，优先于默认习惯）',
     `- 垃圾只待在当前项目的 Temp：测试、临时、草稿、日志、缓存、转储、截图产物只写 ${tmp}/{tests,scripts,cache,out}。当前项目根 ${root}。`,
+    `- 只写本会话自己的临时目录，不要读写其他会话的临时目录。本会话临时目录：${tmp}。`,
     `- 禁止写：桌面、下载、文档、图片、音乐、视频、系统临时目录（%TEMP%、/tmp、/var/tmp、%LOCALAPPDATA%\\Temp）、Windows、Program Files、ProgramData、/usr、/etc、/opt、/Applications、Enso 的 logs / cache / scratch。${sessionTempNote}`,
     '- 项目不在系统盘时，不要往系统盘写任何项目产物；正式源码留在项目树里，不要塞进 Temp。',
     `- 写盘前用 ${TOOL_PREFIX}check_path 判断路径；allowed=false 必须换到 ${tmp}/{tests,scripts,cache,out}，不要原样重试。`,
@@ -657,8 +898,8 @@ function rulesText(ctx) {
 
 /* ------------------------------------------------------------ tool_call */
 
-function blockReason(result, label, remote) {
-  const layout = result.projectRoot ? tmpLayout(result.projectRoot) : null;
+function blockReason(result, label, remote, sessionId) {
+  const layout = result.projectRoot ? tmpLayout(result.projectRoot, { sessionId }) : null;
   const where = layout ? `${layout.tmp}/{tests,scripts,cache,out}` : '<project>/Temp/';
   const reasons = result.reasons.length ? result.reasons.join('；') : 'outside project root';
   const advice = layout
@@ -686,6 +927,7 @@ function evaluate(ctx, targets, shell) {
       allowSessionTemp,
       shell,
       remote,
+      sessionId: ctx?.sessionId,
     });
     if (!result.allowed) return { result, target, remote };
   }
@@ -710,16 +952,26 @@ async function onToolCall(data, ctx) {
     if (targets.length === 0) return undefined;
     const hit = evaluate(ctx, targets);
     if (!hit) return undefined;
-    return { block: true, reason: blockReason(hit.result, `工具 ${toolName} 的目标`, hit.remote) };
+    return { block: true, reason: blockReason(hit.result, `工具 ${toolName} 的目标`, hit.remote, ctx?.sessionId) };
   }
 
   if (SHELL_TOOLS.has(toolName)) {
+    const command = shellCommand(input);
+    if (ctx?.sessionId) {
+      const violation = sessionMoveViolation(command, ctx, toolName);
+      if (violation) {
+        return { block: true, reason: sessionMoveBlockReason(toolName, violation) };
+      }
+    }
     if (!flag('guardShell', true)) return undefined;
-    const targets = shellTargets(shellCommand(input));
+    const targets = shellTargets(command);
     if (targets.length === 0) return undefined;
     const hit = evaluate(ctx, targets, toolName);
     if (!hit) return undefined;
-    return { block: true, reason: blockReason(hit.result, `${toolName} 命令的写入目标`, hit.remote) };
+    return {
+      block: true,
+      reason: blockReason(hit.result, `${toolName} 命令的写入目标`, hit.remote, ctx?.sessionId),
+    };
   }
 
   return undefined;
@@ -757,7 +1009,7 @@ export async function activate(enso) {
     disposables.push(
       await enso.tools.register('check_path', toolCheckPath, {
         description:
-          '判断一次写入的路径是否允许。看 allowed，不要看 ok：ok=true 只表示分类成功。相对路径相对项目根解析，不是插件进程 cwd。allowed=false 时必须改到项目的 Temp。',
+          '判断一次写入的路径是否允许。看 allowed，不要看 ok：ok=true 只表示分类成功。相对路径相对项目根解析，不是插件进程 cwd。allowed=false 时必须改到本会话的项目 Temp（<project>/Temp/sessions/<会话>/{tests,scripts,cache,out}）。',
         parameters: {
           type: 'object',
           properties: {
@@ -780,7 +1032,7 @@ export async function activate(enso) {
     disposables.push(
       await enso.tools.register('temp_env', toolTempEnv, {
         description:
-          '返回把 TMP/TEMP 与各类工具缓存关进项目 Temp 的环境变量赋值脚本（powershell / cmd / bash / json）。',
+          '返回把 TMP/TEMP 与各类工具缓存关进本会话项目 Temp（<project>/Temp/sessions/<会话>）的环境变量赋值脚本（powershell / cmd / bash / json）。',
         parameters: {
           type: 'object',
           properties: {
@@ -799,7 +1051,7 @@ export async function activate(enso) {
     disposables.push(
       await enso.tools.register('tmp_layout', toolTmpLayout, {
         description:
-          '返回推荐的 <project>/Temp/{tests,scripts,cache,out} 布局，不创建任何文件。',
+          '返回推荐的 <project>/Temp/sessions/<会话>/{tests,scripts,cache,out} 布局（无会话时 <project>/Temp/{tests,scripts,cache,out}），不创建任何文件。',
         parameters: {
           type: 'object',
           properties: {

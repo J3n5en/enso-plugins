@@ -4,10 +4,13 @@
  */
 
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
 export const TMP_DIRNAME = 'Temp';
+export const PROJECT_SESSIONS_DIR = 'sessions';
+const SESSION_SEGMENT_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const WIN = process.platform === 'win32';
 const DARWIN = process.platform === 'darwin';
 const CASE_INSENSITIVE = WIN || DARWIN;
@@ -108,51 +111,135 @@ function compareKey(target) {
   return CASE_INSENSITIVE ? normalized.toLowerCase() : normalized;
 }
 
-export function isRelativeTo(target, root) {
+function foldKey(target) {
+  return path.normalize(String(target || '')).toLowerCase();
+}
+
+/** 相对路径本身是否落在 root 内（不含 `..` 逃逸、不是绝对路径） */
+function relativeInside(root, target) {
+  const rel = path.relative(root, target);
+  if (rel === '') return true;
+  if (path.isAbsolute(rel)) return false;
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`);
+}
+
+export function isRelativeTo(target, root, { caseInsensitive = CASE_INSENSITIVE } = {}) {
   if (!target || !root) return false;
   const resolvedTarget = resolvePath(target);
   const resolvedRoot = resolvePath(root);
-  const rel = path.relative(resolvedRoot, resolvedTarget);
-  if (rel === '') return true;
-  if (path.isAbsolute(rel)) return false;
-  const prefix = `..${path.sep}`;
-  if (rel === '..' || rel.startsWith(prefix)) return false;
-  if (CASE_INSENSITIVE) {
-    const relCi = path.relative(compareKey(resolvedRoot), compareKey(resolvedTarget));
-    if (relCi === '') return true;
-    if (path.isAbsolute(relCi) || relCi === '..' || relCi.startsWith(prefix)) return false;
+  if (relativeInside(resolvedRoot, resolvedTarget)) return true;
+  if (caseInsensitive) {
+    // 大小写不敏感平台（或显式测试）：区分大小写的相对判定失败了也要再试折叠大小写的一次。
+    if (relativeInside(foldKey(resolvedRoot), foldKey(resolvedTarget))) return true;
   }
-  return true;
+  return false;
 }
 
-/** 解析到真实路径（跟随符号链接）；路径不存在时逐级向上找已存在的祖先 */
-export function canonicalPath(target) {
-  const resolved = resolvePath(target);
-  let current = resolved;
-  const tail = [];
-  while (true) {
-    let stat;
-    try {
-      stat = fs.lstatSync(current);
-    } catch (error) {
-      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') return { ok: false };
-      const parent = path.dirname(current);
-      if (parent === current) return { ok: false };
-      tail.unshift(path.basename(current));
-      current = parent;
+/**
+ * 不折叠 `..` 的原始拼接：`path.resolve` 会按字面收拢 `..`，但 OS 是先把软链展开再处理 `..`，
+ * 所以判定前必须保留原始字面路径，让 canonicalPath 按物理顺序走一遍。
+ */
+function rawJoin(base, ...parts) {
+  let out = String(base ?? '');
+  for (const part of parts) {
+    const text = String(part ?? '');
+    if (!text) continue;
+    if (!out) {
+      out = text;
       continue;
     }
-    let real;
-    try {
-      real = fs.realpathSync(current);
-    } catch {
-      return { ok: false };
+    const hasSeparator = out.endsWith('/') || out.endsWith('\\');
+    out = `${out}${hasSeparator ? '' : path.sep}${text}`;
+  }
+  return out;
+}
+
+/** 展开 ~ / 环境变量和 win32 盘符方言后，相对 base 拼出未规范化的原始绝对路径 */
+export function rawAbsoluteTarget(input, base, shell) {
+  const expanded = win32DrivePath(expandUser(input), shell);
+  if (!expanded) return base ? String(base) : '';
+  if (base && !isAbsolutePath(expanded)) return rawJoin(base, expanded);
+  return expanded;
+}
+
+const SYMLINK_EXPANSION_LIMIT = 40;
+const PATH_SEGMENT_SEPARATOR = WIN || path.sep === '\\' ? /[\\/]+/ : /\/+/;
+
+/**
+ * 解析到真实路径，按操作系统的方式逐段物理解析（不提前折叠 `..`）：
+ * - 逐段 lstat，遇到软链就 readlink 并把剩余段接在软链目标后面从头再走一遍
+ *   （于是「软链 + ..」、链式软链、悬空软链都和真实落盘一致）；
+ * - `..` 作用在已经物理解析过的当前目录上；
+ * - 不存在的尾段直接保留（路径不存在也能判定落点）；
+ * - 根目录 lstat 失败（如 Linux 上的 `J:\` 模拟）返回 ok:false。
+ */
+export function canonicalPath(target) {
+  const absolute = rawAbsoluteTarget(target, process.cwd());
+  if (!absolute) return { ok: false };
+  const initialRoot = path.parse(absolute).root;
+  if (!initialRoot) return { ok: false };
+  try {
+    fs.lstatSync(initialRoot);
+  } catch {
+    return { ok: false };
+  }
+
+  let hadSymlink = false;
+  let expansions = 0;
+  let raw = absolute;
+
+  while (true) {
+    const rawRoot = path.parse(raw).root || initialRoot;
+    let current = rawRoot;
+    const segments = raw.slice(rawRoot.length).split(PATH_SEGMENT_SEPARATOR);
+    let restarted = null;
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (!seg || seg === '.') continue;
+      if (seg === '..') {
+        const parent = path.dirname(current);
+        current = parent && parent !== current ? parent : current;
+        continue;
+      }
+      const candidate = path.join(current, seg);
+      let stat;
+      try {
+        stat = fs.lstatSync(candidate);
+      } catch (error) {
+        if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+          current = candidate;
+          continue;
+        }
+        return { ok: false };
+      }
+      if (stat.isSymbolicLink()) {
+        hadSymlink = true;
+        expansions += 1;
+        if (expansions > SYMLINK_EXPANSION_LIMIT) return { ok: false };
+        let linkTarget;
+        try {
+          linkTarget = fs.readlinkSync(candidate);
+        } catch {
+          return { ok: false };
+        }
+        const targetRaw = isAbsolutePath(linkTarget) ? linkTarget : rawJoin(path.dirname(candidate), linkTarget);
+        const remaining = segments.slice(i + 1);
+        restarted = remaining.length ? rawJoin(targetRaw, ...remaining) : targetRaw;
+        break;
+      }
+      let real = candidate;
+      try {
+        real = fs.realpathSync(candidate);
+      } catch {
+        real = candidate;
+      }
+      if (compareKey(real) !== compareKey(candidate)) hadSymlink = true;
+      current = real;
     }
-    return {
-      ok: true,
-      path: path.resolve(real, ...tail),
-      hadSymlink: stat.isSymbolicLink() || compareKey(real) !== compareKey(current),
-    };
+    if (restarted == null) {
+      return { ok: true, path: path.resolve(current), hadSymlink };
+    }
+    raw = restarted;
   }
 }
 
@@ -229,6 +316,42 @@ export function ensoDataRoot() {
 export function sessionTempRoot() {
   const uid = typeof process.getuid === 'function' ? process.getuid() : -1;
   return resolvePath(path.join(os.tmpdir(), uid >= 0 ? `enso-session-temp-${uid}` : 'enso-session-temp'));
+}
+
+/**
+ * 会话 id 的单段目录名，必须和宿主 EnsoCode（src/agent/sessionTempDir.ts）一致：
+ * 安全字符原样使用，其余（含超长、路径分隔符、`..`）取 sha256 前 16 位十六进制。
+ */
+function sessionSegment(id) {
+  const text = String(id ?? '');
+  if (SESSION_SEGMENT_RE.test(text)) return text;
+  return createHash('sha256').update(text).digest('hex').slice(0, 16);
+}
+
+/**
+ * 会话 id 拆成目录段：`parent::child` 拆成两段（`parent` 下一层 `child`），
+ * 多于两级子会话时把剩余部分（含 `::`）合成第二段，与宿主一致。
+ * 没有会话 id 时返回空数组（老调用保持原布局）。
+ */
+export function sessionSegments(sessionId) {
+  const text = sessionId == null ? '' : String(sessionId);
+  if (!text) return [];
+  const [conversation, ...rest] = text.split('::');
+  return [sessionSegment(conversation), ...(rest.length ? [sessionSegment(rest.join('::'))] : [])];
+}
+
+/** 项目里当前会话的临时目录根：`<project>/Temp/sessions/<seg...>`；没有会话 id 时返回 null */
+export function projectSessionTempRoot(projectRoot, sessionId) {
+  const segments = sessionSegments(sessionId);
+  if (!segments.length || !projectRoot) return null;
+  return path.join(resolvePath(projectRoot), TMP_DIRNAME, PROJECT_SESSIONS_DIR, ...segments);
+}
+
+/** 宿主给该会话的临时目录：`<sessionTempRoot>/<seg...>`；没有会话 id 时返回 null */
+export function hostSessionTempDir(sessionId) {
+  const segments = sessionSegments(sessionId);
+  if (!segments.length) return null;
+  return path.join(sessionTempRoot(), ...segments);
 }
 
 function readXdgUserDirs(h) {
@@ -508,8 +631,8 @@ export function resolveToolRoot({ explicit, workspace } = {}) {
   return { ok: false, error: 'workspace unavailable; pass root or open a workspace' };
 }
 
-export function tmpLayout(projectRoot) {
-  const tmp = path.join(resolvePath(projectRoot), TMP_DIRNAME);
+export function tmpLayout(projectRoot, { sessionId } = {}) {
+  const tmp = projectSessionTempRoot(projectRoot, sessionId) || path.join(resolvePath(projectRoot), TMP_DIRNAME);
   return {
     tmp,
     tests: path.join(tmp, 'tests'),
@@ -519,8 +642,8 @@ export function tmpLayout(projectRoot) {
   };
 }
 
-export function envAssignments({ projectRoot } = {}) {
-  const layout = tmpLayout(projectRoot);
+export function envAssignments({ projectRoot, sessionId } = {}) {
+  const layout = tmpLayout(projectRoot, { sessionId });
   const ephemeral = layout.tmp;
   const cache = layout.cache;
   return {
@@ -591,6 +714,7 @@ export function classify(inputPath, projectRoot, options = {}) {
   const allowSessionTemp = options.allowSessionTemp === true;
   const shell = options.shell;
   const remote = options.remote === true;
+  const sessionId = typeof options.sessionId === 'string' && options.sessionId ? options.sessionId : null;
   const raw = String(inputPath ?? '');
 
   if (!projectRoot) {
@@ -609,7 +733,18 @@ export function classify(inputPath, projectRoot, options = {}) {
         reasons: [NO_PROJECT_ROOT_RELATIVE],
       };
     }
-    const verdict = judgeAbsolute(target, null, extras, options.explicit, evalCtx, allowSessionTemp, remote);
+    const rawTarget = rawAbsoluteTarget(raw, process.cwd(), shell);
+    const verdict = judgeAbsolute(
+      rawTarget,
+      null,
+      extras,
+      options.explicit,
+      evalCtx,
+      allowSessionTemp,
+      remote,
+      sessionId,
+      target
+    );
     if (remote && !verdict.allowed) verdict.reasons.unshift(REMOTE_BLOCKED);
     return verdict;
   }
@@ -623,14 +758,49 @@ export function classify(inputPath, projectRoot, options = {}) {
 
   const effectiveRoot = rootPolicy.projectRoot;
   const target = resolvePath(raw, effectiveRoot, shell);
-  return judgeAbsolute(target, effectiveRoot, extras, options.explicit, evalCtx, allowSessionTemp);
+  const rawTarget = rawAbsoluteTarget(raw, effectiveRoot, shell);
+  return judgeAbsolute(
+    rawTarget,
+    effectiveRoot,
+    extras,
+    options.explicit,
+    evalCtx,
+    allowSessionTemp,
+    false,
+    sessionId,
+    target
+  );
 }
 
-function judgeAbsolute(target, root, extras, explicit, evalCtx, allowSessionTemp = false, remote = false) {
+function anotherSessionTempDenied(target, root, canonicalTarget, canonicalTempDir) {
+  return {
+    path: target,
+    projectRoot: root,
+    allowed: false,
+    reasons: [
+      `another session's temp dir (not this session's temp dir ${canonicalTempDir || 'unknown'})`,
+      `outside this session's temp dir ${canonicalTempDir || 'unknown'}`,
+      `target is ${canonicalTarget}`,
+    ],
+  };
+}
+
+function judgeAbsolute(
+  target,
+  root,
+  extras,
+  explicit,
+  evalCtx,
+  allowSessionTemp = false,
+  remote = false,
+  sessionId = null,
+  lexicalTarget = target
+) {
+  const lexical = lexicalTarget;
   const targetInfo = canonicalPath(target);
   if (!targetInfo.ok) {
     return {
-      path: target,
+      path: lexical,
       projectRoot: root,
       allowed: false,
       reasons: ['path could not be safely canonicalized'],
@@ -644,16 +814,44 @@ function judgeAbsolute(target, root, extras, explicit, evalCtx, allowSessionTemp
     const rootInfo = canonicalPath(root);
     if (!rootInfo.ok) {
       return {
-        path: target,
+        path: lexical,
         projectRoot: root,
         allowed: false,
         reasons: ['project root could not be canonicalized'],
       };
     }
     canonicalRoot = rootInfo.path;
+  }
+
+  if (sessionId) {
+    const segments = sessionSegments(sessionId);
+    // 项目里的会话临时目录命名空间：只允许本会话自己的那一支，其他会话（含同会话其他子会话）一律拒绝。
+    if (canonicalRoot) {
+      const namespaceInfo = canonicalPath(path.join(canonicalRoot, TMP_DIRNAME, PROJECT_SESSIONS_DIR));
+      if (namespaceInfo.ok && isRelativeTo(canonicalTarget, namespaceInfo.path)) {
+        // 绝不规范化会话段本身：`Temp/sessions/S1 -> Temp/sessions/S2` 这种软链不能把 S2 变成 S1 自己的目录。
+        const ownProject = path.join(namespaceInfo.path, ...segments);
+        if (!isRelativeTo(canonicalTarget, ownProject)) {
+          // 这些拒绝是硬拒绝：explicit / extraAllowed / allowSessionTemp 都不能覆盖。
+          return anotherSessionTempDenied(lexical, root, canonicalTarget, ownProject);
+        }
+      }
+    }
+
+    // 宿主会话临时目录命名空间：只看命名空间内的落点；本会话自己的目录仍走原来的 allowSessionTemp / 垃圾目录判定。
+    const hostRootInfo = canonicalPath(sessionTempRoot());
+    if (hostRootInfo.ok && isRelativeTo(canonicalTarget, hostRootInfo.path)) {
+      const ownHost = path.join(hostRootInfo.path, ...segments);
+      if (!isRelativeTo(canonicalTarget, ownHost)) {
+        return anotherSessionTempDenied(lexical, root, canonicalTarget, ownHost);
+      }
+    }
+  }
+
+  if (root) {
     if (isRelativeTo(canonicalTarget, canonicalRoot)) {
       return {
-        path: target,
+        path: lexical,
         projectRoot: root,
         allowed: true,
         reasons: ['inside project root'],
@@ -665,7 +863,7 @@ function judgeAbsolute(target, root, extras, explicit, evalCtx, allowSessionTemp
     const sessionTemp = canonicalPath(sessionTempRoot());
     if (sessionTemp.ok && isRelativeTo(canonicalTarget, sessionTemp.path)) {
       return {
-        path: target,
+        path: lexical,
         projectRoot: root,
         allowed: true,
         reasons: ['inside EnsoCode session temp dir'],
@@ -676,7 +874,7 @@ function judgeAbsolute(target, root, extras, explicit, evalCtx, allowSessionTemp
   for (const extra of extras) {
     if (safeRelativeTo(canonicalTarget, extra)) {
       return {
-        path: target,
+        path: lexical,
         projectRoot: root,
         allowed: true,
         reasons: [`inside allowed root ${extra}`],
@@ -686,7 +884,7 @@ function judgeAbsolute(target, root, extras, explicit, evalCtx, allowSessionTemp
 
   if (allowedExceptions().some((exception) => safeRelativeTo(canonicalTarget, exception))) {
     return {
-      path: target,
+      path: lexical,
       projectRoot: root,
       allowed: Boolean(explicit),
       reasons: explicit
@@ -721,10 +919,10 @@ function judgeAbsolute(target, root, extras, explicit, evalCtx, allowSessionTemp
 
   if (!root && !blockedByPolicy) {
     if (remote) {
-      return { path: target, projectRoot: null, allowed: true, reasons: [REMOTE_ABSOLUTE, ...reasons] };
+      return { path: lexical, projectRoot: null, allowed: true, reasons: [REMOTE_ABSOLUTE, ...reasons] };
     }
     return {
-      path: target,
+      path: lexical,
       projectRoot: null,
       allowed: Boolean(explicit),
       reasons: explicit
@@ -735,12 +933,12 @@ function judgeAbsolute(target, root, extras, explicit, evalCtx, allowSessionTemp
 
   if (explicit && !blockedByPolicy) {
     return {
-      path: target,
+      path: lexical,
       projectRoot: root,
       allowed: true,
       reasons: ['explicit destination named by the user', ...reasons],
     };
   }
 
-  return { path: target, projectRoot: root, allowed: false, reasons };
+  return { path: lexical, projectRoot: root, allowed: false, reasons };
 }

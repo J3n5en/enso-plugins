@@ -8,7 +8,8 @@
 
 - 与项目根不同的卷，尤其是项目不在系统盘时的操作系统盘
 - 系统临时目录：`os.tmpdir()`、`%TEMP%`、`%TMP%`、`%TMPDIR%`、`/tmp`、`/var/tmp`、`/private/tmp`
-  - 可选开关：宿主的会话临时目录 `<系统 Temp>/enso-session-temp[-<uid>]/<会话 id>` 默认同样拦截（避免在 Windows 下写入系统盘）；仅在插件设置中开启 `allowSessionTemp` 后放行
+  - 可选开关：宿主的会话临时目录 `<系统 Temp>/enso-session-temp[-<uid>]/<会话段>` 默认同样拦截（避免在 Windows 下写入系统盘）；仅在插件设置中开启 `allowSessionTemp` 后放行**当前会话自己的目录**，其他会话的目录始终禁止
+- 其他会话的项目临时目录：`<project>/Temp/sessions/<其他会话>/...`（含 `Temp/sessions` 本身，以及经 `..` / 软链绕进去的路径）一律拒绝，`explicit`、`extraAllowed`、`allowSessionTemp` 都无法覆盖。路径按物理落点判定：软链先展开再处理 `..`，会话目录本身不跟随软链，所以软链绕圈也进不去
 - 用户媒体目录：桌面、下载、文档、图片、音乐、视频、电影（`~/…` 以及 XDG user-dirs）
 - Windows：`%LOCALAPPDATA%\Temp`、`%SystemRoot%`、`%ProgramFiles%`、`%ProgramFiles(x86)%`、`%ProgramData%`、`%SystemDrive%\Temp`
 - macOS：`/System`、`/Library`、`/Applications`、`~/Library/Caches`、`~/Library/Logs`
@@ -17,7 +18,7 @@
 
 ## 不要用系统临时目录，改写到这里
 
-一次性文件、项目本地缓存和一次性测试都写 `<project>/Temp`（`tests`、`scripts`、`cache`、`out`）：
+一次性文件、项目本地缓存和一次性测试都写本会话自己的临时目录 `<project>/Temp/sessions/<会话>`（`tests`、`scripts`、`cache`、`out`）；子会话再嵌一层（`parent::child` → `<project>/Temp/sessions/parent/child`）。没有会话 id 的老调用仍是 `<project>/Temp/{tests,scripts,cache,out}`：
 
 | 工具 | 环境变量 / 参数 |
 | --- | --- |
@@ -41,7 +42,7 @@
 - `~/.claude/skills/`
 - `~/.agents/skills/`
 
-一次性文件始终允许：`<project>/Temp/`（项目里的那个 `Temp`，不是系统临时目录）。
+一次性文件始终允许：`<project>/Temp/sessions/<本会话>/`（项目里的那个 `Temp`，不是系统临时目录；老的无会话调用是 `<project>/Temp/`）。只写本会话自己的临时目录，不要读写其他会话的临时目录。
 
 不能当垃圾倾倒场：EnsoCode userData 的 `logs`、`cache`、`Crashpad`，`~/.cache`。
 

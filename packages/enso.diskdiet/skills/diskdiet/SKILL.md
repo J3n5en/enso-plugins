@@ -9,8 +9,8 @@ description: 给 AI 定 5 条硬盘规矩，防止系统盘被过程垃圾塞满
 
 工具（宿主前缀 `plugin_enso-diskdiet__`）：
 
-- `draft_dir` — 取/建当前项目的草稿夹（缺省 `<project>/Temp/draft`）。
-- `sweep` — 收尾清理：列过程文件；用户看过清单后 `apply=true` 加 `paths` 点名，才移入回收站。
+- `draft_dir` — 取/建本会话的草稿夹（缺省 `<project>/Temp/sessions/<会话>/draft`；没有会话的旧版仍是 `<project>/Temp/draft`）。
+- `sweep` — 收尾清理：列过程文件（有会话时只列本会话临时目录、其它地方的缓存和日志）；用户看过清单后 `apply=true` 加 `paths` 点名，才移入回收站。
 - `trash` — 移入系统回收站（可还原），代替 `rm` / `del` / `Remove-Item` / `git clean`。
 - `health` — 隐藏目录体检，只出清单，交用户人工确认。
 - `deps` — 共享缓存与重复依赖体检，给「只装一份」的方案。
@@ -40,6 +40,7 @@ AI 干活会冒出一堆中间件、试跑的半成品、一沓测试截图。�
 - 开工前先调 `draft_dir`，把路径记下来。
 - 所有过程性文件（一次性脚本、转储、日志、截图、半成品）统统丢进去。
 - 清理时整目录清空就行，不用一个个判断。正式源码留在项目树里，不要塞进草稿夹。
+- 会话隔离：每个会话的临时目录是 `<project>/Temp/sessions/<会话>`（子会话形如 `parent::child` 会嵌套为 `<project>/Temp/sessions/parent/child`）。只在本会话自己的临时目录里读写和清理，不要碰其他会话的临时目录，也不要碰旧版共享的 `<project>/Temp` 里的文件。
 
 ## 4. 每月给隐藏文件夹体检
 
@@ -56,7 +57,7 @@ AI 软件爱往隐藏目录里藏东西：聊天记录、项目副本、生成�
 
 - 所有删除走 `trash`，不要 `rm` / `rm -rf` / `del` / `Remove-Item` / `git clean -fdx` / `find -delete` / `shred`。
 - 插件会拦住这些命令，让你改用 `trash`。
-- 唯一例外：草稿夹（`<project>/Temp`）里的过程文件可以直接清，因为那里本来就是可牺牲的。
+- 唯一例外：本会话临时目录（`<project>/Temp/sessions/<会话>`，草稿夹在其中）里的过程文件可以直接清，因为那里本来就是可牺牲的；没有会话的旧版环境是 `<project>/Temp`。其它会话的临时目录、旧版共享 `<project>/Temp` 不在放行范围。
 - 回收站会自然过期清空（Windows 30 天、macOS 30 天），过了一个月还没人还原，就说明确实不要了。
 - 需要还原时告诉用户去系统回收站；插件兜底目录在设置里的「兜底回收站目录」。
 

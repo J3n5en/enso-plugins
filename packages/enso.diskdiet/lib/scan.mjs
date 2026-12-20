@@ -11,11 +11,13 @@ import {
   draftDir,
   ensoDataRoot,
   exists,
+  expectedProjectSessionTempRoot,
   homeDir,
   humanSize,
   isDirectory,
   isInside,
   measure,
+  projectSessionTempRoot,
   realLocation,
   resolvePath,
 } from './paths.mjs';
@@ -59,7 +61,7 @@ function withinDeadline(deadline) {
   return Date.now() < deadline;
 }
 
-async function walkDirs(root, { depth = MAX_SWEEP_DEPTH, deadline, visit } = {}) {
+async function walkDirs(root, { depth = MAX_SWEEP_DEPTH, deadline, visit, skipPaths = [] } = {}) {
   const skip = new Set(['.git', 'node_modules', '.hg', '.svn']);
   const stack = [{ dir: resolvePath(root), level: 0 }];
   while (stack.length && withinDeadline(deadline ?? Infinity)) {
@@ -73,6 +75,7 @@ async function walkDirs(root, { depth = MAX_SWEEP_DEPTH, deadline, visit } = {})
     for (const entry of names) {
       const target = path.join(dir, entry.name);
       if (entry.isSymbolicLink()) continue;
+      if (skipPaths.some((skipPath) => isInside(target, skipPath))) continue;
       if (entry.isDirectory()) {
         await visit?.({ path: target, name: entry.name, level, kind: 'dir' });
         if (level + 1 < depth && !skip.has(entry.name)) stack.push({ dir: target, level: level + 1 });
@@ -94,20 +97,61 @@ export async function scanSweep(projectRoot, options = {}) {
   const root = resolvePath(projectRoot);
   const realRoot = realLocation(root);
   const inProject = (target) => isInside(realLocation(target, { follow: false }), realRoot);
-  const draft = draftDir(root, options.draftName);
+  const sessionRoot = projectSessionTempRoot(root, options.sessionId);
+  const expectedOwn = expectedProjectSessionTempRoot(root, options.sessionId);
+  const sessionRootMatches = (() => {
+    if (!sessionRoot || !expectedOwn || !exists(sessionRoot)) return false;
+    const physical = realLocation(sessionRoot);
+    if (!physical) return false;
+    return (
+      isInside(physical, expectedOwn) &&
+      isInside(expectedOwn, physical) &&
+      isInside(expectedOwn, realRoot)
+    );
+  })();
+  const draft = draftDir(root, options.draftName, { sessionId: options.sessionId });
+  const tempBase = path.join(root, 'Temp');
   const items = [];
 
-  if (include.has('draft') && draft.ok && exists(draft.dir) && inProject(draft.dir)) {
-    const measured = await measure(draft.dir, { deadline });
-    items.push({
-      path: draft.dir,
-      label: '草稿夹（整个目录可清空）',
-      kind: 'draft',
-      safe: true,
-      bytes: measured.bytes,
-      files: measured.files,
-    });
+  if (include.has('draft')) {
+    if (sessionRoot) {
+      if (sessionRootMatches) {
+        const measured = await measure(sessionRoot, { deadline });
+        items.push({
+          path: sessionRoot,
+          label: '本会话临时目录（草稿夹所在，整个目录可清空）',
+          kind: 'draft',
+          safe: true,
+          bytes: measured.bytes,
+          files: measured.files,
+        });
+      }
+      if (draft.ok && !isInside(draft.dir, tempBase) && exists(draft.dir) && inProject(draft.dir)) {
+        const measured = await measure(draft.dir, { deadline });
+        items.push({
+          path: draft.dir,
+          label: '草稿夹（整个目录可清空）',
+          kind: 'draft',
+          safe: true,
+          bytes: measured.bytes,
+          files: measured.files,
+        });
+      }
+    } else if (draft.ok && exists(draft.dir) && inProject(draft.dir)) {
+      const measured = await measure(draft.dir, { deadline });
+      items.push({
+        path: draft.dir,
+        label: '草稿夹（整个目录可清空）',
+        kind: 'draft',
+        safe: true,
+        bytes: measured.bytes,
+        files: measured.files,
+      });
+    }
   }
+
+  // 会话模式下其它会话和旧版共享 Temp 里的东西一律不列、不清
+  const skipPaths = sessionRoot ? [tempBase] : [];
 
   if (include.has('caches')) {
     for (const rel of PROJECT_CACHE_DIRS) {
@@ -127,6 +171,7 @@ export async function scanSweep(projectRoot, options = {}) {
     await walkDirs(root, {
       depth: MAX_SWEEP_DEPTH,
       deadline,
+      skipPaths,
       visit: async ({ path: target, name, kind }) => {
         if (items.length >= MAX_SWEEP_ITEMS) return;
         if (kind !== 'dir') return;
@@ -150,6 +195,7 @@ export async function scanSweep(projectRoot, options = {}) {
     await walkDirs(root, {
       depth: MAX_SWEEP_DEPTH,
       deadline,
+      skipPaths,
       visit: async ({ path: target, name, kind }) => {
         if (items.length >= MAX_SWEEP_ITEMS) return;
         if (kind !== 'file' || !PROJECT_JUNK_FILE.test(name)) return;
