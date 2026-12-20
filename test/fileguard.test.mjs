@@ -908,8 +908,14 @@ test('会话模式下 shell 移动/复制/链接不能碰其他会话或搬走�
         'install -m 0644 -tTemp/sessions/B src/a.txt',
         'cp --target-dir=Temp/sessions/B src/a.txt',
         'cp --target-dir Temp/sessions/B src/a.txt',
+        'cp --target=Temp/sessions/B src/a.txt',
+        'cp --targ=Temp/sessions/B src/a.txt',
+        'cp --t=Temp/sessions/B src/a.txt',
+        'cp -rtTemp/sessions/B src/a.txt',
         'Move-Item src/a.txt -Destination:Temp/sessions/B/x',
         'Move-Item -Path:Temp/sessions/B/pwn.txt -Destination out.txt',
+        'Move-Item src/a.txt -Dest:Temp/sessions/B/x',
+        'Move-Item -Lit:Temp/sessions/B/pwn.txt -Destination out.txt',
       ];
       if (hasSymlink) {
         blockedCommands.push('mv Temp/sessions/A/lnk/../pwn.txt Temp/sessions/A/moved.txt');
@@ -933,8 +939,11 @@ test('会话模式下 shell 移动/复制/链接不能碰其他会话或搬走�
         'mv -t=Temp/sessions/A src/a.txt',
         'cp --target-dir=Temp/sessions/A src/a.txt',
         'cp --target-dir Temp/sessions/A src/a.txt',
+        'cp --target=Temp/sessions/A src/a.txt',
+        'cp -rtTemp/sessions/A src/a.txt',
         'Move-Item src/a.txt -Destination:Temp/sessions/A/b',
         'Move-Item -Path:src/a.txt -Destination Temp/sessions/A/b',
+        'Move-Item src/a.txt -Dest:Temp/sessions/A/b',
         'Move-Item src/a.txt -NewName:renamed.txt',
       ];
       for (const command of allowedCommands) {
