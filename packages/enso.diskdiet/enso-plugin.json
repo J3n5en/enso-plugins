@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "enso.diskdiet",
   "name": "C盘瘦身",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "icon": "icon.svg",
   "description": "给 AI 定的 5 条硬盘规矩：依赖只装一份、开工建草稿夹、干完收尾、每月体检隐藏目录、删除一律进回收站。系统盘不再被过程垃圾塞满。",
   "main": "main.mjs",
@@ -135,7 +135,7 @@
         "key": "deleteAllowTemp",
         "type": "boolean",
         "title": "草稿夹内可直接删",
-        "description": "项目 Temp 与草稿夹里的过程文件允许直接删除，不强制走回收站（默认开启）。",
+        "description": "有会话时只允许直接删除本会话临时目录（<project>/Temp/sessions/<会话>）与配置在 Temp 之外的草稿夹；无会话时沿用旧版项目 Temp。过程文件可直接删除，不强制走回收站（默认开启）。",
         "default": true
       },
       {
@@ -149,7 +149,7 @@
         "key": "draftDir",
         "type": "string",
         "title": "草稿夹位置",
-        "description": "相对项目根的路径，缺省 Temp/draft。必须是项目内的相对路径。",
+        "description": "相对项目根的路径，缺省 Temp/draft。必须是项目内的相对路径。配置在 Temp 内时实际使用本会话临时目录下的同一子路径（如 <project>/Temp/sessions/<会话>/draft）；配置在 Temp 之外时所有会话共用该路径。",
         "default": "Temp/draft"
       },
       {

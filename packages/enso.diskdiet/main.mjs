@@ -17,13 +17,17 @@ import {
   ensoDataRoot,
   ensureDir,
   exists,
+  expandUser,
+  expectedProjectSessionTempRoot,
   homeDir,
   humanSize,
   isInside,
   measure,
+  projectSessionTempRoot,
   realLocation,
   resolvePath,
   resolveProjectRoot,
+  sessionSegments,
 } from './lib/paths.mjs';
 import { HEALTH_SCOPES, SWEEP_KINDS, scanDeps, scanHealth, scanSweep } from './lib/scan.mjs';
 import { fallbackTrashRoot, toTrash } from './lib/trash.mjs';
@@ -139,21 +143,71 @@ function draftName() {
   return text('draftDir', DEFAULT_DRAFT_DIR);
 }
 
-function projectDraft(projectRoot) {
-  return draftDir(projectRoot, draftName());
+function projectDraft(projectRoot, sessionId) {
+  return draftDir(projectRoot, draftName(), { sessionId });
 }
 
-/** 允许直接删除的根：项目 Temp（草稿夹所在）+ 用户加的额外根。经符号链接指到项目外的 Temp / 草稿夹不算 */
-function directDeleteRoots(projectRoot) {
+/**
+ * 允许直接删除的根：
+ * - 无 sessionId（旧行为）：项目 Temp（草稿夹所在）+ 用户加的额外根；
+ * - 有 sessionId：只允许本会话的 Temp 根 + 配置在 Temp 之外的草稿夹 + 用户加的额外根。
+ * 经符号链接指到项目外的 Temp / 草稿夹不算。
+ */
+function directDeleteRoots(projectRoot, sessionId) {
   const roots = [];
   if (flag('deleteAllowTemp', true) && projectRoot) {
     const realProject = realLocation(projectRoot);
-    const draft = projectDraft(projectRoot);
-    for (const candidate of [path.join(resolvePath(projectRoot), 'Temp'), draft.ok ? draft.dir : null]) {
-      if (candidate && isInside(realLocation(candidate), realProject)) roots.push(candidate);
+    const draft = projectDraft(projectRoot, sessionId);
+    const hasSession = sessionSegments(sessionId).length > 0;
+    if (hasSession) {
+      const expectedOwn = expectedProjectSessionTempRoot(projectRoot, sessionId);
+      if (expectedOwn && realProject && isInside(expectedOwn, realProject)) roots.push(expectedOwn);
+      const tempBase = path.join(resolvePath(projectRoot), 'Temp');
+      if (draft.ok && !isInside(draft.dir, tempBase) && isInside(realLocation(draft.dir), realProject)) {
+        roots.push(draft.dir);
+      }
+    } else {
+      for (const candidate of [path.join(resolvePath(projectRoot), 'Temp'), draft.ok ? draft.dir : null]) {
+        if (candidate && isInside(realLocation(candidate), realProject)) roots.push(candidate);
+      }
     }
   }
   for (const item of list('deleteAllowRoots')) roots.push(resolvePath(item));
+  return roots;
+}
+
+/**
+ * 直接删除判定用的物理允许根：本会话根用期望路径（不跟随会话目录段本身），
+ * 旧版行为、Temp 外草稿夹与 deleteAllowRoots 仍按其物理位置比较。
+ */
+function directDeletePhysicalRoots(projectRoot, sessionId) {
+  const roots = [];
+  if (flag('deleteAllowTemp', true) && projectRoot) {
+    const realProject = realLocation(projectRoot);
+    if (realProject) {
+      const draft = projectDraft(projectRoot, sessionId);
+      const hasSession = sessionSegments(sessionId).length > 0;
+      if (hasSession) {
+        const expectedOwn = expectedProjectSessionTempRoot(projectRoot, sessionId);
+        if (expectedOwn && isInside(expectedOwn, realProject)) roots.push(expectedOwn);
+        const tempBase = path.join(resolvePath(projectRoot), 'Temp');
+        if (draft.ok && !isInside(draft.dir, tempBase)) {
+          const draftReal = realLocation(draft.dir);
+          if (draftReal && isInside(draftReal, realProject)) roots.push(draftReal);
+        }
+      } else {
+        for (const candidate of [path.join(resolvePath(projectRoot), 'Temp'), draft.ok ? draft.dir : null]) {
+          if (!candidate) continue;
+          const real = realLocation(candidate);
+          if (real && isInside(real, realProject)) roots.push(real);
+        }
+      }
+    }
+  }
+  for (const item of list('deleteAllowRoots')) {
+    const real = realLocation(resolvePath(item));
+    if (real) roots.push(real);
+  }
   return roots;
 }
 
@@ -165,7 +219,7 @@ async function toolDraftDir(args, ctx) {
       details: { ok: false, error: resolved.error },
     };
   }
-  const draft = projectDraft(resolved.projectRoot);
+  const draft = projectDraft(resolved.projectRoot, ctx?.sessionId);
   if (!draft.ok) {
     return { content: `ok=false\nerror: ${draft.error}`, details: { ok: false, error: draft.error } };
   }
@@ -222,7 +276,11 @@ async function toolSweep(args, ctx) {
   const include = Array.isArray(args?.include)
     ? args.include.filter((item) => SWEEP_KINDS.includes(item))
     : SWEEP_KINDS;
-  const result = await scanSweep(resolved.projectRoot, { include, draftName: draftName() });
+  const result = await scanSweep(resolved.projectRoot, {
+    include,
+    draftName: draftName(),
+    sessionId: ctx?.sessionId,
+  });
   const apply = args?.apply === true;
   if (!apply) {
     return {
@@ -438,16 +496,27 @@ async function toolDeps(args, ctx) {
 function rulesText(ctx) {
   const resolved = resolveProjectRoot({ workspace: ctx?.projectRoot ?? null });
   const root = resolved.ok ? resolved.projectRoot : '(未打开项目)';
-  const draft = resolved.ok ? projectDraft(resolved.projectRoot) : null;
-  const draftPath = draft?.ok ? draft.dir : '<project>/Temp/draft';
+  const sessionId = ctx?.sessionId;
+  const hasSession = sessionSegments(sessionId).length > 0;
+  const draft = resolved.ok ? projectDraft(resolved.projectRoot, sessionId) : null;
+  const sessionRoot = resolved.ok ? projectSessionTempRoot(resolved.projectRoot, sessionId) : null;
+  const sessionTempPath = sessionRoot ?? (hasSession ? '<project>/Temp/sessions/<会话>' : null);
+  const draftPath = draft?.ok
+    ? draft.dir
+    : hasSession
+      ? '<project>/Temp/sessions/<会话>/draft'
+      : '<project>/Temp/draft';
   const days = number('healthEveryDays', 30, 1, 365);
   return [
     '[C盘瘦身] 硬盘五规矩（插件 enso.diskdiet 每轮注入，优先于默认习惯）',
     `1. 工具包只装一份：能公用的依赖 / 缓存只留一份，放固定位置，所有项目调用同一份，不要每个项目重装一遍。查重先用 ${TOOL_PREFIX}deps。当前项目根 ${root}。`,
     `2. 干完活必须验收收尾：确认成果没问题后，把本轮的过程文件清掉。用 ${TOOL_PREFIX}sweep 先列清单给用户看，用户点头后 apply=true 并在 paths 里点名要清的路径。`,
-    `3. 开工前先建草稿文件夹：过程文件（临时脚本、测试截图、转储、半成品、日志）只写 ${draftPath}，不要和正式文件混在一起。用 ${TOOL_PREFIX}draft_dir 拿路径并建目录。`,
+    `3. 开工前先建草稿文件夹：过程文件（临时脚本、测试截图、转储、半成品、日志）只写 ${draftPath}${hasSession ? `（本会话临时目录 ${sessionTempPath}）` : ''}，不要和正式文件混在一起。用 ${TOOL_PREFIX}draft_dir 拿路径并建目录。`,
     `4. 每 ${days} 天给隐藏文件夹体检一次：用 ${TOOL_PREFIX}health 列清单交用户人工确认，不要自己删应用数据。`,
     `5. 删除一律先进回收站：不要用 rm / del / Remove-Item / git clean 直接删，改用 ${TOOL_PREFIX}trash。只有草稿夹里的过程文件可以直接清空。`,
+    ...(hasSession
+      ? [`清理和直接删除只覆盖本会话自己的临时目录 ${sessionTempPath}，不会也不能碰其他会话的临时目录。`]
+      : []),
     '桌面、下载、系统临时目录不是倾倒场；正式源码留在项目树里，不要塞进草稿夹。完整规则见 skill `diskdiet`。',
   ].join('\n');
 }
@@ -462,8 +531,8 @@ function shellCommand(input) {
   return '';
 }
 
-function classifyDelete(projectRoot, deletion) {
-  const allowed = directDeleteRoots(projectRoot).map((root) => realLocation(root));
+function classifyDelete(projectRoot, deletion, sessionId) {
+  const allowed = directDeletePhysicalRoots(projectRoot, sessionId);
   const base = projectRoot ?? process.cwd();
   const targets = deletion.targets.length ? deletion.targets : ['.'];
   const unresolved = [];
@@ -474,7 +543,9 @@ function classifyDelete(projectRoot, deletion) {
       continue;
     }
     const resolved = path.isAbsolute(target) ? resolvePath(target) : resolvePath(target, base);
-    const real = realLocation(resolved, { follow: false });
+    const expanded = expandUser(target);
+    const rawAbs = path.isAbsolute(expanded) ? expanded : `${base}${path.sep}${expanded}`;
+    const real = realLocation(rawAbs, { follow: false });
     if (allowed.some((root) => isInside(real, root))) continue;
     outside.push(resolved);
   }
@@ -482,9 +553,16 @@ function classifyDelete(projectRoot, deletion) {
   return { outside, unresolved };
 }
 
-function deleteReason(projectRoot, deletion, verdict) {
-  const draft = projectRoot ? projectDraft(projectRoot) : null;
-  const draftPath = draft?.ok ? draft.dir : '<project>/Temp/draft';
+function deleteReason(projectRoot, deletion, verdict, sessionId) {
+  const hasSession = sessionSegments(sessionId).length > 0;
+  const draft = projectRoot ? projectDraft(projectRoot, sessionId) : null;
+  const draftPath = draft?.ok
+    ? draft.dir
+    : hasSession
+      ? '<project>/Temp/sessions/<会话>/draft'
+      : '<project>/Temp/draft';
+  const sessionRoot = projectRoot ? projectSessionTempRoot(projectRoot, sessionId) : null;
+  const sessionTempPath = sessionRoot ?? (hasSession ? '<project>/Temp/sessions/<会话>' : null);
   const where = verdict.outside.length
     ? verdict.outside.map((item) => path.basename(item) || item).join('、')
     : verdict.unresolved.join('、');
@@ -492,7 +570,9 @@ function deleteReason(projectRoot, deletion, verdict) {
     `C盘瘦身：拒绝直接删除（${deletion.kind}${deletion.recursive ? ' 递归' : ''} → ${where}）。`,
     '删除一律先进回收站。改用 ',
     `${TOOL_PREFIX}trash 工具（paths 传目标路径），误删可还原。`,
-    `只有草稿夹 ${draftPath} 里的过程文件可以直接清空；真要直接删，请让用户把路径加进设置 deleteAllowRoots，或由用户关掉 guardDelete。`,
+    hasSession
+      ? `只有本会话临时目录 ${sessionTempPath}（草稿夹 ${draftPath}）里的过程文件可以直接清空，不能碰其他会话的临时目录；真要直接删，请让用户把路径加进设置 deleteAllowRoots，或由用户关掉 guardDelete。`
+      : `只有草稿夹 ${draftPath} 里的过程文件可以直接清空；真要直接删，请让用户把路径加进设置 deleteAllowRoots，或由用户关掉 guardDelete。`,
     '如果这条命令其实只是在搜索 rm、unlink 这类字样，并不删除，把搜索模式用单引号包起来，或拆成多次 grep。',
   ].join('');
 }
@@ -510,9 +590,10 @@ async function onToolCall(data, ctx) {
   if (deletions.length === 0) return undefined;
   const resolved = resolveProjectRoot({ workspace: ctx?.projectRoot ?? null });
   const projectRoot = resolved.ok ? resolved.projectRoot : null;
+  const sessionId = ctx?.sessionId;
   for (const deletion of deletions) {
-    const verdict = classifyDelete(projectRoot, deletion);
-    if (verdict) return { block: true, reason: deleteReason(projectRoot, deletion, verdict) };
+    const verdict = classifyDelete(projectRoot, deletion, sessionId);
+    if (verdict) return { block: true, reason: deleteReason(projectRoot, deletion, verdict, sessionId) };
   }
   return undefined;
 }

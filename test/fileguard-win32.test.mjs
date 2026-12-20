@@ -186,6 +186,47 @@ if (process.argv.includes('--sim-noroot')) {
   process.exit(0);
 }
 
+if (process.argv.includes('--sim-session')) {
+  // 会话临时目录的大小写变体：CASE_INSENSITIVE 分支必须真正生效，自己的目录放行、别的会话拒绝。
+  const winEnv = {
+    SystemDrive: 'C:',
+    SystemRoot: 'C:\\Windows',
+    windir: 'C:\\Windows',
+    USERPROFILE: 'C:\\Users\\tester',
+    HOME: 'C:\\Users\\tester',
+    APPDATA: 'C:\\Users\\tester\\AppData\\Roaming',
+    LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local',
+    TEMP: 'C:\\Users\\tester\\AppData\\Local\\Temp',
+    TMP: 'C:\\Users\\tester\\AppData\\Local\\Temp',
+    TMPDIR: 'C:\\Users\\tester\\AppData\\Local\\Temp',
+    ProgramFiles: 'C:\\Program Files',
+    ProgramData: 'C:\\ProgramData',
+    PUBLIC: 'C:\\Users\\Public',
+  };
+  for (const [key, value] of Object.entries(winEnv)) process.env[key] = value;
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  process.cwd = () => 'J:\\';
+
+  const { classify, isRelativeTo } = await import('../packages/enso.fileguard/lib/guard.mjs');
+  const ROOT = 'J:\\code\\xx';
+  const cases = [
+    ['ownCaseVariant', 'J:\\code\\xx\\TEMP\\SESSIONS\\s1\\out\\x.txt', 'S1'],
+    ['otherSessionCaseVariant', 'J:\\code\\xx\\Temp\\SESSIONS\\S2\\x.txt', 'S1'],
+    ['otherSessionMixedCase', 'J:\\code\\xx\\TEMP\\sessions\\s2\\x.txt', 'S1'],
+  ];
+  const out = cases.map(([label, input, sessionId]) => {
+    const verdict = classify(input, ROOT, { sessionId });
+    return { label, input, allowed: verdict.allowed, reasons: verdict.reasons, path: verdict.path };
+  });
+  const rel = {
+    ciTrue: isRelativeTo('J:\\code\\xx\\TEMP\\sessions', 'J:\\code\\xx\\Temp\\sessions', {
+      caseInsensitive: true,
+    }),
+  };
+  process.stdout.write(JSON.stringify({ out, rel }));
+  process.exit(0);
+}
+
 function runWin32Sim() {
   const child = spawnSync(process.execPath, ['--import', registerEntry, selfPath, '--sim'], { encoding: 'utf8' });
   assert.equal(child.status, 0, `win32 模拟子进程失败：${child.stderr || child.stdout}`);
@@ -198,6 +239,15 @@ function runNoRootSim(cwd) {
     env: { ...process.env, FG_WIN32_FS: '1', FG_CWD: cwd },
   });
   assert.equal(child.status, 0, `no-root win32 模拟子进程失败：${child.stderr || child.stdout}`);
+  return JSON.parse(child.stdout);
+}
+
+function runSessionSim() {
+  const child = spawnSync(process.execPath, ['--import', registerEntry, selfPath, '--sim-session'], {
+    encoding: 'utf8',
+    env: { ...process.env, FG_WIN32_FS: '1' },
+  });
+  assert.equal(child.status, 0, `session win32 模拟子进程失败：${child.stderr || child.stdout}`);
   return JSON.parse(child.stdout);
 }
 
@@ -306,4 +356,24 @@ test('收紧判定不影响合法路径：项目内相对路径、项目 Temp、
   assert.equal(got.namedNoRoot.allowed, true, got.namedNoRoot.reasons.join('; '));
   assert.equal(got.namedNoRootSystem.allowed, true, got.namedNoRootSystem.reasons.join('; '));
   assert.equal(got.projectOnC.allowed, true, got.projectOnC.reasons.join('; '));
+});
+
+const sessionSim = runSessionSim();
+
+test('win32 模拟：会话临时目录的大小写变体仍按同一会话命名空间判定', () => {
+  const got = Object.fromEntries(sessionSim.out.map((item) => [item.label, item]));
+  assert.equal(got.ownCaseVariant.allowed, true, got.ownCaseVariant.reasons.join('; '));
+  assert.equal(
+    got.otherSessionCaseVariant.allowed,
+    false,
+    `reasons=${JSON.stringify(got.otherSessionCaseVariant.reasons)}`
+  );
+  assert.ok(got.otherSessionCaseVariant.reasons[0].startsWith("another session's temp dir"));
+  assert.equal(
+    got.otherSessionMixedCase.allowed,
+    false,
+    `reasons=${JSON.stringify(got.otherSessionMixedCase.reasons)}`
+  );
+  assert.ok(got.otherSessionMixedCase.reasons[0].startsWith("another session's temp dir"));
+  assert.equal(sessionSim.rel.ciTrue, true, 'isRelativeTo 的大小写折叠分支应把大小写变体当作同一路径');
 });

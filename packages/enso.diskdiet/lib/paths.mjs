@@ -4,14 +4,17 @@
  */
 
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
 const WIN = process.platform === 'win32';
 const DARWIN = process.platform === 'darwin';
 const CASE_INSENSITIVE = WIN || DARWIN;
+const MAX_SYMLINK_EXPANSIONS = 40;
 
 export const DEFAULT_DRAFT_DIR = path.join('Temp', 'draft');
+export const SESSION_TEMP_NAMESPACE = 'sessions';
 export const MAX_SCAN_ENTRIES = 40_000;
 const LSTAT_BATCH = 64;
 
@@ -65,22 +68,26 @@ export function ensoDataRoot() {
   return packaged;
 }
 
-function compareKey(target) {
+function foldKey(target, caseInsensitive = CASE_INSENSITIVE) {
   const normalized = path.normalize(String(target || ''));
-  return CASE_INSENSITIVE ? normalized.toLowerCase() : normalized;
+  return caseInsensitive ? normalized.toLowerCase() : normalized;
 }
 
-export function isInside(target, root) {
+function compareKey(target) {
+  return foldKey(target, CASE_INSENSITIVE);
+}
+
+function insideRelation(rel) {
+  return rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`));
+}
+
+export function isInside(target, root, { caseInsensitive = CASE_INSENSITIVE } = {}) {
   if (!target || !root) return false;
-  const rel = path.relative(resolvePath(root), resolvePath(target));
-  if (rel === '') return true;
-  if (path.isAbsolute(rel) || rel === '..' || rel.startsWith(`..${path.sep}`)) return false;
-  if (CASE_INSENSITIVE) {
-    const relCi = path.relative(compareKey(root), compareKey(target));
-    if (relCi === '') return true;
-    if (path.isAbsolute(relCi) || relCi === '..' || relCi.startsWith(`..${path.sep}`)) return false;
-  }
-  return true;
+  const t = resolvePath(target);
+  const r = resolvePath(root);
+  if (insideRelation(path.relative(r, t))) return true;
+  if (!caseInsensitive) return false;
+  return insideRelation(path.relative(foldKey(r, true), foldKey(t, true)));
 }
 
 /** 真实路径；不存在时返回 null */
@@ -95,23 +102,87 @@ export function realPath(target) {
 /**
  * 真实位置：解析已存在部分里的符号链接，不存在的尾巴原样接上。
  * follow=false 时最后一段不跟随：rm / rename 对链接只动链接本身。
+ * 物理遍历路径段，`..` 在符号链接解析之后再生效（与操作系统一致），
+ * 不能被 path.resolve 先词法折叠掉。
  */
 export function realLocation(target, { follow = true } = {}) {
-  const resolved = resolvePath(target);
-  if (follow) {
-    const real = realPath(resolved);
-    if (real) return real;
+  const raw = String(target ?? '');
+  if (!raw) return '';
+  const abs = path.isAbsolute(raw) ? raw : `${process.cwd()}${path.sep}${raw}`;
+  const { root, parts } = splitLexical(abs);
+  if (!root) return resolvePath(abs);
+  const trailingSep = WIN ? /[\\/]$/.test(abs) : /\/$/.test(abs);
+  if (!follow && !trailingSep && parts.length > 0) {
+    const last = parts[parts.length - 1];
+    if (last !== '.' && last !== '..') {
+      const prefix = walkPhysical(root, parts.slice(0, -1), abs);
+      if (prefix === null) return null;
+      return path.join(prefix, last);
+    }
   }
-  let head = path.dirname(resolved);
-  let tail = path.basename(resolved);
-  for (;;) {
-    const real = realPath(head);
-    if (real) return path.join(real, tail);
-    const parent = path.dirname(head);
-    if (parent === head) return resolved;
-    tail = path.join(path.basename(head), tail);
-    head = parent;
+  return walkPhysical(root, parts, abs);
+}
+
+/** 只拆分，不折叠 `..`：保留路径段原样，交给物理遍历逐段处理 */
+function splitLexical(abs) {
+  const parsed = path.parse(abs);
+  const root = parsed.root;
+  if (!root) return { root: '', parts: [] };
+  const remainder = abs.slice(root.length);
+  const separator = WIN ? /[\\/]+/ : /\/+/;
+  return { root, parts: remainder.split(separator).filter((part) => part !== '') };
+}
+
+function walkPhysical(root, parts, fallbackRaw) {
+  let baseRoot = root;
+  let current = root;
+  let pending = parts.slice();
+  let expansions = 0;
+  while (pending.length) {
+    const segment = pending.shift();
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      if (current !== baseRoot) current = path.dirname(current);
+      continue;
+    }
+    const candidate = path.join(current, segment);
+    let stat;
+    try {
+      stat = fs.lstatSync(candidate);
+    } catch (error) {
+      if (error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
+        current = candidate;
+        continue;
+      }
+      return resolvePath(fallbackRaw ?? candidate);
+    }
+    if (stat.isSymbolicLink()) {
+      expansions += 1;
+      if (expansions > MAX_SYMLINK_EXPANSIONS) return null;
+      let linkTarget;
+      try {
+        linkTarget = fs.readlinkSync(candidate);
+      } catch (error) {
+        if (error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
+          current = candidate;
+          continue;
+        }
+        return resolvePath(fallbackRaw ?? candidate);
+      }
+      const targetRaw = path.isAbsolute(linkTarget)
+        ? linkTarget
+        : `${path.dirname(candidate)}${path.sep}${linkTarget}`;
+      const rebuilt = pending.length ? `${targetRaw}${path.sep}${pending.join(path.sep)}` : targetRaw;
+      const next = splitLexical(rebuilt);
+      if (!next.root) return resolvePath(fallbackRaw ?? candidate);
+      baseRoot = next.root;
+      current = next.root;
+      pending = next.parts;
+      continue;
+    }
+    current = realPath(candidate) || candidate;
   }
+  return current;
 }
 
 export function isDirectory(target) {
@@ -157,18 +228,83 @@ export function resolveProjectRoot({ explicit, workspace } = {}) {
   return validateProjectRoot(candidate);
 }
 
+/** 与宿主 src/agent/sessionTempDir.ts 一致的目录段算法 */
+function sessionSegment(id) {
+  const text = String(id ?? '');
+  if (/^[A-Za-z0-9_-]{1,64}$/.test(text)) return text;
+  return crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+}
+
+export function sessionSegments(sessionId) {
+  const raw = String(sessionId ?? '');
+  if (!raw) return [];
+  const [conversation, ...rest] = raw.split('::');
+  const segments = [sessionSegment(conversation)];
+  if (rest.length) segments.push(sessionSegment(rest.join('::')));
+  return segments;
+}
+
+/** 会话级 Temp 根：<project>/Temp/sessions/<seg...>；没有 sessionId 时返回 null */
+export function projectSessionTempRoot(projectRoot, sessionId) {
+  const segments = sessionSegments(sessionId);
+  if (!segments.length || !String(projectRoot ?? '').trim()) return null;
+  return path.join(resolvePath(projectRoot), 'Temp', SESSION_TEMP_NAMESPACE, ...segments);
+}
+
+/**
+ * 期望的本会话 Temp 根（物理路径）：只跟随 Temp/sessions 命名空间以上部分，
+ * 会话段本身不跟随符号链接，避免 Temp/sessions/S1 -> S2 把 S2 当成 S1。
+ */
+export function expectedProjectSessionTempRoot(projectRoot, sessionId) {
+  const segments = sessionSegments(sessionId);
+  if (!segments.length || !String(projectRoot ?? '').trim()) return null;
+  const namespace = realLocation(
+    path.join(resolvePath(projectRoot), 'Temp', SESSION_TEMP_NAMESPACE)
+  );
+  if (!namespace) return null;
+  return path.join(namespace, ...segments);
+}
+
+/** 相对 root 的子路径，大小写不敏感平台也保留 target 的原始写法；不在里面返回 null */
+function relativeInside(target, root, { caseInsensitive = CASE_INSENSITIVE } = {}) {
+  const t = resolvePath(target);
+  const r = resolvePath(root);
+  const rel = path.relative(r, t);
+  if (insideRelation(rel)) return rel;
+  if (!caseInsensitive) return null;
+  const relCi = path.relative(foldKey(r, true), foldKey(t, true));
+  if (relCi === '') return '';
+  if (!insideRelation(relCi)) return null;
+  const wanted = relCi.split(path.sep).filter(Boolean);
+  const parts = path.normalize(t).split(path.sep);
+  return parts.slice(-wanted.length).join(path.sep);
+}
+
 /** 草稿夹名必须是项目内的相对子路径，不能是项目根本身 */
-export function draftDir(projectRoot, name = DEFAULT_DRAFT_DIR) {
+export function draftDir(projectRoot, name = DEFAULT_DRAFT_DIR, { sessionId } = {}) {
   const rel = String(name ?? '').trim() || DEFAULT_DRAFT_DIR;
   const normalized = path.normalize(rel);
   if (path.isAbsolute(normalized) || normalized === '..' || normalized.startsWith(`..${path.sep}`)) {
     return { ok: false, error: `draft dir must stay inside the project: ${rel}` };
   }
-  const target = path.join(resolvePath(projectRoot), normalized);
+  const root = resolvePath(projectRoot);
+  let target = path.join(root, normalized);
   if (!isInside(target, projectRoot) || isInside(projectRoot, target)) {
     return { ok: false, error: `draft dir escapes the project: ${rel}` };
   }
-  return { ok: true, dir: target, relative: normalized };
+  let relative = normalized;
+  const sessionRoot = projectSessionTempRoot(root, sessionId);
+  if (sessionRoot) {
+    const tempBase = path.join(root, 'Temp');
+    if (isInside(target, tempBase)) {
+      const sub = relativeInside(target, tempBase);
+      if (sub !== null) {
+        target = sub ? path.join(sessionRoot, sub) : sessionRoot;
+        relative = path.relative(root, target);
+      }
+    }
+  }
+  return { ok: true, dir: target, relative };
 }
 
 export function ensureDir(target) {
