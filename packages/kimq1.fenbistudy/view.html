@@ -7,6 +7,9 @@
     <link rel="stylesheet" href="view.css" />
   </head>
   <body>
+    <div id="hidden-study" class="topbar" hidden>
+      <button id="show-study" type="button" aria-keyshortcuts="Control+K Meta+K" title="Ctrl / ⌘ + K">显示内容</button>
+    </div>
     <header class="topbar">
       <h1 class="study-brand"><img src="assets/fenbi-study.png" width="24" height="24" alt="" />Fenbi Tools</h1>
       <button id="account-settings" type="button" class="quiet" hidden>账号设置</button>
@@ -88,12 +91,13 @@
               </select>
             </label>
             <label id="paper-label-field" for="paper-label" hidden><span id="catalog-label-title">试卷标签</span><select id="paper-label"></select></label>
-            <label id="question-page-field" for="question-page" hidden><span id="question-page-label">题目页</span><input id="question-page" type="number" min="1" max="1000" step="1" value="1" required /></label>
+            <label id="question-page-field" for="question-page" hidden><span id="question-page-label">题目页</span><input id="question-page" type="number" min="1" max="1000" step="1" value="1" aria-describedby="review-page-help" required /></label>
           </div>
+          <p id="review-page-help" class="muted" role="status" hidden></p>
           <p id="source-scope" class="muted"></p>
           <div class="actions browse-actions">
             <button id="reload" type="button">刷新</button>
-            <div id="saved-attempts" class="actions" aria-label="当前会话未交卷练习" hidden></div>
+            <div id="saved-attempts" class="actions" aria-label="本机练习与交卷状态" hidden></div>
             <button id="resume-report" type="button" hidden>查看上次解析</button>
           </div>
 
@@ -120,7 +124,11 @@
           <h2 id="study-title" tabindex="-1"></h2>
           <p id="attempt-scope" class="muted" hidden></p>
           <p id="exercise-count" class="muted" hidden></p><p id="study-progress" class="muted" role="status"></p>
-          <p id="report-warning" class="notice warning" hidden></p>
+          <p id="report-warning" class="notice warning" role="status" hidden></p>
+          <section id="official-report" aria-labelledby="official-title" hidden>
+            <h3 id="official-title">粉笔官方报告</h3>
+            <dl id="official-stats" class="stat-list"></dl>
+          </section>
           <details id="report-details" class="disclosure" hidden>
             <summary>详细报告</summary>
             <dl id="report-stats" class="stat-list"></dl>
@@ -137,7 +145,8 @@
             <div class="actions" role="group" aria-label="作答视图">
               <button id="layout-single" type="button" aria-pressed="true">逐题</button>
               <button id="layout-all" type="button" aria-pressed="false">整页</button>
-              <button id="open-board" type="button" aria-keyshortcuts="D">画板</button>
+              <button id="open-board" type="button" aria-keyshortcuts="D Control+H Meta+H" title="D 或 Ctrl / ⌘ + H">画板</button>
+              <button id="hide-study" type="button" aria-keyshortcuts="Control+K Meta+K" title="Ctrl / ⌘ + K">隐藏</button>
             </div>
             <div id="timer-controls" class="actions" hidden>
               <time id="study-timer" aria-label="作答用时" datetime="PT0S">00:00</time>
@@ -154,19 +163,28 @@
           <div id="question-list"></div>
           <template id="question-template">
           <article id="question" class="study-question" aria-labelledby="question-title">
-            <h3 id="question-title" class="question-title" tabindex="-1"></h3>
+            <div class="study-toolbar">
+              <h3 id="question-title" tabindex="-1"></h3>
+              <button id="question-favorite" type="button" aria-pressed="false" hidden>收藏</button>
+            </div>
             <details id="material" class="disclosure" hidden>
               <summary>查看材料</summary>
-              <p id="question-material" class="plain-text"></p>
+              <div id="question-material" class="plain-text"></div>
             </details>
-            <p id="question-stem" class="question-stem plain-text"></p>
+            <div id="question-stem" class="question-stem plain-text"></div>
+            <fieldset id="answer-conflict" class="answer-conflict stack" hidden>
+              <legend>两端作答不同，请选择保留的答案</legend>
+              <button id="use-local" type="button" class="plain-text"></button>
+              <button id="use-remote" type="button" class="plain-text"></button>
+            </fieldset>
             <fieldset id="question-options" class="question-options" hidden>
               <legend id="option-legend" class="option-legend"></legend>
               <div id="options" class="options"></div>
             </fieldset>
             <div id="text-answer-field" class="stack" hidden>
               <label for="text-answer">你的作答</label>
-              <textarea id="text-answer" rows="5" maxlength="12000"></textarea>
+              <textarea id="text-answer" rows="5" aria-describedby="answer-count"></textarea>
+              <span id="answer-count" class="answer-count muted"></span>
             </div>
             <p id="unsupported-answer" class="muted" hidden>此题型可以查看题干，当前无法作答。</p>
 
@@ -178,8 +196,10 @@
                 <dt>结果</dt><dd id="answer-outcome"></dd>
               </dl>
               <dl id="question-stats" class="stat-list" hidden></dl>
-              <p id="explanation" class="plain-text"></p>
+              <div id="explanation" class="plain-text"></div>
               <div id="question-supplements" class="stack" hidden></div>
+              <button type="button" id="discussion-toggle" class="discussion-toggle" aria-expanded="false" hidden>查看讨论</button>
+              <div id="discussion" class="discussion stack" role="region" aria-label="本题讨论" aria-live="polite" hidden></div>
             </section>
           </article>
           </template>
@@ -189,6 +209,7 @@
             <span id="question-number"></span>
             <button id="question-next" type="button" aria-keyshortcuts="ArrowRight">下一题</button>
           </nav>
+          <p id="submit-error" class="notice error"></p>
           <div class="actions study-actions">
             <button id="submit-attempt" type="button" class="primary" hidden>交卷</button>
             <button id="retry-analysis" type="button" hidden>重试读取解析</button>
@@ -239,6 +260,7 @@
     </main>
     <script src="assets/hls.min.js"></script>
     <script src="media-player.js"></script>
+    <script src="assets/katex.min.js"></script>
     <script src="view.js"></script>
   </body>
 </html>

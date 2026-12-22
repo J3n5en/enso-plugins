@@ -1,5 +1,10 @@
+import manifest from './enso-plugin.json' with { type: 'json' };
+
 export const TIKU = 'https://tiku.fenbi.com';
 const LOGIN = 'https://login.fenbi.com';
+const DISCUSSION = 'https://hera-webapp.fenbi.com/api/comment/list';
+const NETWORK_DOMAINS = array(manifest?.permissions).includes('net.fetch')
+  ? array(manifest?.net?.domains).filter((entry) => typeof entry === 'string') : [];
 
 const version = [3, 0, 0, 0].join('.');
 export const OLD = { app: 'web', kav: 100, av: 121, hav: 100, version };
@@ -8,6 +13,18 @@ export const COMBINE = { kav: 121, av: 121, hav: 121, app: 'web' };
 export const INTERVIEW = { kav: 100, av: 100, hav: 100, app: 'web' };
 const MAX_BODY = 5 * 1024 * 1024;
 const MAX_IMAGE = 640 * 1024;
+const CONNECT_FAILURES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT']);
+
+// An aggregate's top-level code may be copied from only the first attempt.
+// Replay is safe only if every connection attempt clearly failed to connect.
+function connectionNotEstablished(cause, depth = 0) {
+  if (!cause || depth > 8) return false;
+  if (cause.code != null && !CONNECT_FAILURES.has(cause.code)) return false;
+  if (cause.errors === undefined && !(cause instanceof AggregateError)) return CONNECT_FAILURES.has(cause.code);
+  if (!Array.isArray(cause.errors) || !cause.errors.length) return false;
+  for (const part of cause.errors) if (!connectionNotEstablished(part, depth + 1)) return false;
+  return true;
+}
 const IMAGE_TYPES = new Map([
   ['image/png', (b) => b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))],
   ['image/jpeg', (b) => b[0] === 255 && b[1] === 216 && b[2] === 255],
@@ -150,7 +167,7 @@ function businessError(code, message, business) {
   return error;
 }
 
-async function responseText(response) {
+async function responseText(response, limit = MAX_BODY) {
   if (!response.body) return '';
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -161,7 +178,7 @@ async function responseText(response) {
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > MAX_BODY) throw new StudyError('BAD_RESPONSE', '粉笔返回的内容过大。');
+      if (bytes > limit) throw new StudyError('BAD_RESPONSE', '粉笔返回的内容过大。');
       text += decoder.decode(value, { stream: true });
     }
     return text + decoder.decode();
@@ -201,8 +218,8 @@ function checkStatus(status) {
   throw new StudyError(status >= 500 ? 'SERVER' : 'HTTP_ERROR', `粉笔请求失败（HTTP ${status}）。`);
 }
 
-function decodeResponse(text) {
-  if (!text.trim()) return null;
+function decodeResponse(text, activity = false) {
+  if (!activity && !text.trim()) return null;
   let value;
   try {
     value = JSON.parse(text, (_key, field, context) => {
@@ -214,6 +231,14 @@ function decodeResponse(text) {
     throw new StudyError('BAD_RESPONSE', '粉笔未返回有效的题库数据，请检查登录状态后重试。');
   }
   const { code, msg, message } = object(value);
+  if (activity) {
+    const status = typeof code === 'string' && /^-?\d+$/.test(code.trim()) ? Number(code) : code;
+    if (msg === 'needPayment' || message === 'needPayment' || [400, 401, 403, 429, -400, -401, -403, -429].includes(status)) {
+      throw new StudyError('ACTIVITY_REJECTED', '粉笔未接受学习时长。');
+    }
+    if (![0, 1, 200].includes(status)) throw new StudyError('BAD_RESPONSE', '粉笔未确认学习时长。');
+    return value;
+  }
   const number = Number(code);
   if (msg === 'needPayment' || message === 'needPayment') {
     throw businessError('FORBIDDEN', '此内容需要粉笔会员权限。', 'needPayment');
@@ -250,31 +275,50 @@ function exerciseWriteUrl(action, hint, query) {
 }
 
 export function client(cookie, fetcher = globalThis.fetch) {
-  async function request(url, { method = 'GET', form, json, anonymous = false, content } = {}) {
+  // Apply the loaded manifest in addition to the narrower URL and credential rules on every hop.
+  function send(url, init) {
+    const allowed = NETWORK_DOMAINS.some((domain) => domain.startsWith('*.')
+      ? url.hostname.endsWith(domain.slice(1)) : url.hostname === domain);
+    if (!allowed) throw new StudyError('UNSAFE_URL', '插件清单未授权请求此域名。');
+    return fetcher(url, init);
+  }
+
+  async function request(url, { method = 'GET', form, json, anonymous = false, content, budget } = {}) {
     const headers = { Accept: 'application/json' };
-    if (!anonymous && (url.origin === TIKU || url.origin === MEDIA_API ||
+    const activity = method === 'POST' && url.origin === TIKU && url.pathname === '/activity/report/studyTime';
+    const discussion = method === 'GET' && url.origin + url.pathname === DISCUSSION;
+    if (!anonymous && (url.origin === TIKU || url.origin === MEDIA_API || discussion ||
       (url.origin === LOGIN && url.pathname === '/api/users/info'))) headers.Cookie = cookie;
     headers['Content-Type'] = form === undefined
       ? 'application/json;charset=UTF-8'
       : 'application/x-www-form-urlencoded;charset=UTF-8';
+    const timeout = AbortSignal.timeout(12000);
     const init = {
       method,
       headers,
       redirect: 'manual',
-      signal: AbortSignal.timeout(12000),
+      signal: budget ? AbortSignal.any([timeout, budget]) : timeout,
       body: form ?? (json === undefined ? undefined : JSON.stringify(json)),
     };
     let status;
     try {
-      const response = await fetcher(url, init);
+      const response = await send(url, init);
       status = response.status;
       if (!response.ok) {
         await response.body?.cancel().catch(() => {});
         checkStatus(status);
       }
-      return decodeResponse(await responseText(response));
+      return decodeResponse(await responseText(response, discussion ? 1024 * 1024 : MAX_BODY), activity);
     } catch (error) {
-      throw requestError(error, requestLabel(url, content), status);
+      const failure = requestError(error, requestLabel(url, content), status);
+      if (activity && !init.signal.aborted) {
+        // A generic network error, aborted write, or failed response read may
+        // have occurred after the server credited the interval.
+        failure.activityRejected = [400, 401, 403, 429].includes(status) ||
+          (status == null && (connectionNotEstablished(error?.cause) || failure.code === 'UNSAFE_URL')) ||
+          (status >= 200 && status < 300 && failure.code === 'ACTIVITY_REJECTED');
+      }
+      throw failure;
     }
   }
 
@@ -288,12 +332,18 @@ export function client(cookie, fetcher = globalThis.fetch) {
   async function document(envelope, field, query) {
     const source = object(object(envelope.data).staticUrl);
     let last = new StudyError('BAD_RESPONSE', '粉笔未提供可访问的题目内容。请核对题库权限。');
-    for (const address of array(source.urls).slice(0, 3)) {
+    // Share the former three-request time budget across distinct alternatives.
+    const budget = AbortSignal.timeout(36000);
+    const attempted = new Set();
+    for (const address of array(source.urls)) {
+      if (budget.aborted) break;
       try {
         const url = addQuery(contentUrl(address), query);
+        if (attempted.has(url.href)) continue;
+        attempted.add(url.href);
         const anonymous = url.origin !== TIKU || !['questions', 'solutions'].includes(field);
-        const value = await request(url, { anonymous, content: field });
-        if (Array.isArray(object(value)[field])) return value;
+        const value = await request(url, { anonymous, content: field, budget });
+        if (array(object(value)[field]).length) return value;
         last = new StudyError('BAD_RESPONSE', '粉笔返回的内容缺少题目。');
       } catch (error) {
         if (['AUTH_REQUIRED', 'FORBIDDEN', 'RATE_LIMIT', 'REDIRECT'].includes(error.code)) throw error;
@@ -306,7 +356,7 @@ export function client(cookie, fetcher = globalThis.fetch) {
   async function image(address) {
     const url = contentUrl(address);
     try {
-      const response = await fetcher(url, { method: 'GET', headers: { Accept: 'image/png, image/jpeg, image/gif, image/webp' },
+      const response = await send(url, { method: 'GET', headers: { Accept: 'image/png, image/jpeg, image/gif, image/webp' },
         redirect: 'manual', signal: AbortSignal.timeout(12000) });
       const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
       const valid = IMAGE_TYPES.get(mime);
@@ -342,7 +392,7 @@ export function client(cookie, fetcher = globalThis.fetch) {
         const headers = {};
         if (url.hostname === 'live.fenbi.com') headers.Cookie = cookie;
         if (range) headers.Range = `bytes=${range.start}-${range.end - 1}`;
-        const response = await fetcher(url, { method: 'GET', headers, redirect: 'manual', signal });
+        const response = await send(url, { method: 'GET', headers, redirect: 'manual', signal });
         if ([301, 302, 303, 307, 308].includes(response.status)) {
           await response.body?.cancel().catch(() => {});
           const next = response.headers.get('location');
@@ -394,5 +444,10 @@ export function client(cookie, fetcher = globalThis.fetch) {
     return id;
   }
 
-  return { api, document, exerciseWrites, profile, image, mediaMetadata, mediaResource };
+  function discussion(targetId, targetType, score, budget) {
+    const url = addQuery(new URL(DISCUSSION), { targetId, targetType, score, commentNum: 20, ...NOW });
+    return request(url, { budget });
+  }
+
+  return { api, document, exerciseWrites, profile, image, mediaMetadata, mediaResource, discussion };
 }

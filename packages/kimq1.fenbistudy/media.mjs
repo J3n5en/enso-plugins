@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { list } from './catalog.mjs';
+import { list, matchesInterview } from './catalog.mjs';
 import { INTERVIEW, mediaUrl, object, StudyError, token } from './fenbi.mjs';
 import { plain } from './questions.mjs';
 
@@ -15,13 +15,17 @@ const VOD_TAGS = new Set([
 ]);
 
 const positiveId = (value) => /^[1-9]\d{0,30}$/.test(token(value)) ? token(value) : '';
-const paged = (value) => Array.isArray(value) ? value : (list(value, ['datas', 'data', 'list']) ?? []);
+const paged = (value) => list(value, ['datas', 'data', 'list']) ?? [];
 
-export async function interviewEpisodes(remote, { subject, id }) {
-  const response = object(await remote.mediaMetadata('episodes', { tiku_ids: id, tiku_prefix: subject, tiku_type: 5, ...INTERVIEW }));
-  const rows = object(response.data ?? response)[id];
+export async function interviewEpisodes(remote, interview) {
+  const { subject, id } = interview;
+  const response = await remote.mediaMetadata('episodes', { tiku_ids: id, tiku_prefix: subject, tiku_type: 5, ...INTERVIEW });
+  const data = response?.data ?? response?.datas ?? response;
+  const grouped = Object.hasOwn(object(data), id);
+  const rows = paged(grouped ? data[id] : data);
   const episodes = new Map();
-  for (const row of paged(rows).slice(0, 24)) {
+  for (const row of rows.slice(0, 24)) {
+    if (!matchesInterview(row, interview, grouped)) continue;
     const episode = positiveId(row?.episodeId ?? row?.episode_id ?? row?.id);
     if (episode && !episodes.has(episode)) episodes.set(episode, plain(row.title).slice(0, 100) || '面试媒体 ' + (episodes.size + 1));
   }
@@ -73,11 +77,13 @@ function directMime(bytes, mime) {
 }
 
 export async function openInterviewMedia(remote, episode) {
-  const data = object(await remote.mediaMetadata('file', { content_id: 0, biz_type: 100, ...INTERVIEW }, episode));
-  const values = data.datas ?? data.data ?? data;
+  const data = await remote.mediaMetadata('file', { content_id: 0, biz_type: 100, ...INTERVIEW }, episode);
+  const values = data?.datas ?? data?.data ?? data;
   const rows = typeof values?.url === 'string' ? [values] : paged(values);
   const supported = [];
   for (const row of rows.slice(0, 24)) {
+    const related = token(row?.episode_id ?? row?.episodeId);
+    if (related && related !== episode) continue;
     try {
       const url = mediaUrl(row?.url);
       const playlist = Number(row.format) === 3 || /\.m3u8$/i.test(url.pathname);
