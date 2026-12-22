@@ -28,6 +28,14 @@ export function examDirectory(remote, supported) {
   const nodes = new Map();
   const levels = new Map();
   let favorites;
+  let currentExam;
+
+  function resetDirectory() {
+    nodes.clear();
+    levels.clear();
+    favorites = undefined;
+    currentExam = undefined;
+  }
 
   function read(action, query) {
     return remote.api(BASE + action, { ...NOW, noCacheTag: Date.now(), ...query }).then(payload);
@@ -38,7 +46,7 @@ export function examDirectory(remote, supported) {
     const id = examId(row.examCategoryId);
     const path = array(row.path).slice(0, MAX_DEPTH).map(label).filter(Boolean);
     const name = label(row.name) || path.at(-1);
-    if (!id || !name) return null;
+    if (!id) return null;
     const courses = new Map();
     for (const course of array(row.courses).slice(0, 100)) {
       const prefix = token(course?.prefix);
@@ -47,10 +55,16 @@ export function examDirectory(remote, supported) {
     return {
       id, name, path: path.length ? path : [...(parent?.path ?? []), name],
       trail: parent ? [...parent.trail, id] : [], courses: [...courses.values()],
-      courseList: Array.isArray(row.courses),
+      courseList: Array.isArray(row.courses), hasCourses: array(row.courses).length > 0,
       defaultSubject: token(object(row.currentCourse).prefix),
       children: Array.isArray(row.children) ? row.children : null,
     };
+  }
+
+  function fillCourses(exam, saved) {
+    if (exam.hasCourses || !saved?.courseList) return exam;
+    return { ...exam, courses: saved.courses, courseList: true, hasCourses: saved.hasCourses,
+      defaultSubject: exam.defaultSubject || saved.defaultSubject };
   }
 
   async function selected() {
@@ -65,31 +79,47 @@ export function examDirectory(remote, supported) {
         const exam = normalize(row);
         if (!exam) continue;
         const previous = favorites.get(exam.id);
-        if (!previous || (!previous.courseList && exam.courseList)) favorites.set(exam.id, exam);
+        // Some entries only supply a course list. Never use them as a stand-alone target.
+        favorites.set(exam.id, previous?.name ? fillCourses(previous, exam) : fillCourses(exam, previous));
       }
     }
     return favorites;
   }
 
+  async function readCurrent() {
+    if (currentExam === undefined) {
+      const raw = await read('getCurrent');
+      const exam = raw === null ? null : normalize(raw);
+      if (raw !== null && !exam?.name) throw new StudyError('BAD_RESPONSE', '粉笔未返回有效的当前考试。');
+      currentExam = exam;
+    }
+    return currentExam;
+  }
+
   async function withCourses(exam) {
-    if (exam.courseList) return exam;
-    const saved = (await selected()).get(exam.id);
-    return saved?.courseList ? { ...exam, courses: saved.courses, courseList: true, defaultSubject: saved.defaultSubject } : exam;
+    // Non-empty lists may intentionally contain only unsupported course variants.
+    if (exam.hasCourses) return exam;
+    const saved = fillCourses(exam, (await selected()).get(exam.id));
+    const active = await readCurrent();
+    if (active?.id !== exam.id) return saved;
+    if (!saved.hasCourses || !active.hasCourses) return fillCourses(saved, active);
+    // Both sources describe this leaf. Keep their intersection in the current exam's order.
+    const allowed = new Set(saved.courses.map(({ id }) => id));
+    return { ...fillCourses(exam, active), courses: active.courses.filter(({ id }) => allowed.has(id)) };
   }
 
   async function current() {
-    favorites = undefined;
-    const raw = await read('getCurrent');
-    if (raw === null) {
+    resetDirectory();
+    const exam = await readCurrent();
+    if (!exam) {
       const exams = await selected();
-      return exams.values().next().value ?? null;
+      return [...exams.values()].find((exam) => exam.name) ?? null;
     }
-    const exam = normalize(raw);
-    if (!exam) throw new StudyError('BAD_RESPONSE', '粉笔未返回有效的当前考试。');
     return withCourses(exam);
   }
 
   async function children(parentId, reload = false) {
+    if (reload && parentId === '0') resetDirectory();
     if (!reload && levels.has(parentId)) return levels.get(parentId);
     const parent = parentId === '0' ? null : nodes.get(parentId);
     if (parentId !== '0' && !parent) throw new StudyError('INPUT', '请从已读取的考试目录逐级选择。');
@@ -100,7 +130,7 @@ export function examDirectory(remote, supported) {
     const entries = new Map();
     for (const row of rows.slice(0, 512)) {
       const exam = normalize(row, parent ?? { path: [], trail: [] });
-      if (!exam || exam.trail.slice(0, -1).includes(exam.id) || entries.has(exam.id)) continue;
+      if (!exam?.name || exam.trail.slice(0, -1).includes(exam.id) || entries.has(exam.id)) continue;
       entries.set(exam.id, exam);
       nodes.set(exam.id, exam);
     }
@@ -110,6 +140,14 @@ export function examDirectory(remote, supported) {
   }
 
   async function inspect(id) {
+    // A refreshed branch may already contain the requested sibling in its embedded children.
+    if (!nodes.has(id) && examId(id)) {
+      for (const parent of nodes.values()) {
+        if (levels.has(parent.id) || !parent.children?.slice(0, 512).some((row) => examId(row?.examCategoryId) === id)) continue;
+        await children(parent.id);
+        break;
+      }
+    }
     const exam = nodes.get(id);
     if (!exam) throw new StudyError('INPUT', '请从已读取的考试目录选择。');
     const next = exam.children?.length || (!exam.courseList && (!exam.children || exam.trail.length === 1))
@@ -119,7 +157,13 @@ export function examDirectory(remote, supported) {
 
   async function restore(pref) {
     let parent = '0';
-    if (!pref.trail.length) return (await selected()).get(pref.id) ?? null;
+    if (!pref.trail.length) {
+      const exam = (await selected()).get(pref.id);
+      if (exam?.name && exam.hasCourses) return exam;
+      const active = await readCurrent();
+      if (active?.id === pref.id) return fillCourses(active, exam);
+      return exam?.name ? exam : null;
+    }
     for (const id of pref.trail) {
       if (!(await children(parent)).some((choice) => choice.id === id)) return null;
       parent = id;

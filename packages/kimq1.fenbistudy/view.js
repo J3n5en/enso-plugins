@@ -9,7 +9,9 @@
     ['single', '单选题'], ['multiple', '多选题'], ['judge', '判断题'], ['text', '主观题'], ['unsupported', '其他题型'],
   ]);
   const MAX_ELAPSED_MS = 86_400_000;
-  const authErrors = new Set(['NOT_CONFIGURED', 'AUTH_REQUIRED']);
+  const REVIEW_SIZE = 10;
+  const MAX_PAGE = 1000;
+  const authErrors = new Set(['NOT_CONFIGURED', 'AUTH_REQUIRED', 'ACCOUNT_CHANGED']);
   const state = {
     configured: null,
     loginPhase: 'empty',
@@ -38,6 +40,7 @@
   let clockDraft = null;
   let clockStarted = 0;
   let mediaPlayer;
+  let hiddenStudy = null;
 
   const byId = (id) => document.getElementById(id);
   const cookieInput = byId('cookie');
@@ -58,6 +61,104 @@
     return node;
   }
 
+  const mathNamespace = 'http://www.w3.org/1998/Math/MathML';
+  const htmlTags = new Set(['sup', 'sub', 'table', 'caption', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th']);
+  const mathTags = new Set(['mi', 'mn', 'mo', 'mtext', 'ms', 'mrow', 'mfrac', 'msqrt', 'mroot', 'msup', 'msub',
+    'msubsup', 'munder', 'mover', 'munderover', 'mtable', 'mtr', 'mtd']);
+  // In addition to per-field limits, bound the cost of rendering the entire paper at once.
+  const newBudget = () => ({ nodes: 50_000, formulas: 256 });
+  let pageBudget;
+
+  function renderTex(expression, display, budget) {
+    if (typeof expression !== 'string' || !expression.trim() || expression.length > 2048 || --budget.formulas < 0 ||
+        /\\(?:href|url|html\w+|includegraphics|[egx]?def|global|let|futurelet|(?:new|renew|provide)command)\b/.test(expression)) {
+      throw new Error('Unsupported formula');
+    }
+    const buffer = element('span');
+    window.katex.render(expression, buffer, {
+      output: 'mathml', displayMode: display, trust: false, strict: 'error', throwOnError: true, maxExpand: 200, maxSize: 8,
+    });
+    const math = buffer.querySelector('math');
+    if (math?.namespaceURI !== mathNamespace) throw new Error('Missing MathML');
+    math.querySelector('annotation')?.remove();
+    const size = math.getElementsByTagName('*').length;
+    if (size > 2000 || (budget.nodes -= size) < 0) throw new Error('Formula too large');
+    return math;
+  }
+
+  const richFields = new WeakSet();
+  function renderContent(target, plain, rich, budget = pageBudget) {
+    let nodes = 0, length = 0, formulas = 0;
+    let failedTex = false;
+    function append(parent, children, inMath = false, depth = 0) {
+      if (!Array.isArray(children) || depth > 32) throw new Error('Invalid content');
+      for (const child of children) {
+        if (++nodes > 2000 || --budget.nodes < 0) throw new Error('Too many nodes');
+        if (typeof child === 'string') {
+          if ((length += child.length) > 64_000) throw new Error('Text too long');
+          parent.append(child);
+          continue;
+        }
+        const { tag } = child;
+        if (!inMath && tag === 'image' && Number.isInteger(child.index) && child.index >= 0 && child.index < 64) {
+          const slot = element('span', null, `[题图 ${child.index + 1}]`);
+          slot.dataset.imageIndex = child.index;
+          parent.append(slot);
+          continue;
+        }
+        if (!inMath && (tag === 'math' || tag === 'tex')) {
+          const display = child.display === true;
+          const wrapper = element('span', display ? 'formula formula-block' : 'formula');
+          if (tag === 'tex') {
+            if (++formulas > 32) throw new Error('Too many formulas');
+            try { wrapper.append(renderTex(child.text, display, budget)); }
+            catch (error) {
+              // Keep adjacent image positions if a single formula cannot be typeset.
+              if (typeof child.text !== 'string' || child.text.length > 2048) throw error;
+              failedTex = true;
+              parent.append(child.text);
+              continue;
+            }
+          } else {
+            const math = document.createElementNS(mathNamespace, 'math');
+            if (display) math.setAttribute('display', 'block');
+            append(math, child.children, true, depth + 1);
+            wrapper.append(math);
+          }
+          parent.append(wrapper);
+          continue;
+        }
+        if (!(inMath ? mathTags : htmlTags).has(tag)) throw new Error('Unsupported element');
+        const node = inMath ? document.createElementNS(mathNamespace, tag) : element(tag);
+        if (tag === 'td' || tag === 'th') {
+          for (const key of ['rowSpan', 'colSpan']) {
+            const value = child[key];
+            if (Number.isInteger(value) && value >= (key === 'rowSpan' ? 0 : 1) && value <= 64) node[key] = value;
+          }
+        }
+        append(node, child.children, inMath, depth + 1);
+        if (tag === 'table') {
+          const scroll = element('span', 'table-scroll');
+          scroll.append(node);
+          parent.append(scroll);
+        } else parent.append(node);
+      }
+    }
+    if (Array.isArray(rich) && rich.length && budget.nodes > 0) {
+      try {
+        const fragment = document.createDocumentFragment();
+        append(fragment, rich);
+        if (failedTex && !fragment.querySelector('[data-image-index]')) throw new Error('Unsupported formula');
+        target.replaceChildren(fragment);
+        richFields.add(target);
+        return target;
+      } catch { /* Use the complete text if the field is malformed or cannot be typeset. */ }
+    }
+    richFields.delete(target);
+    target.textContent = plain ?? '';
+    return target;
+  }
+
   function button(label, action, className) {
     const node = element('button', className, label);
     node.type = 'button';
@@ -72,7 +173,7 @@
   }
 
   function syncControls() {
-    const disabled = state.busy || confirmation !== null;
+    const disabled = state.busy || confirmation !== null || hiddenStudy !== null;
     byId('controls').disabled = disabled;
     byId('controls').setAttribute('aria-busy', String(state.busy));
     byId('account-settings').disabled = disabled;
@@ -83,17 +184,42 @@
   }
 
   let bridgeQueue = Promise.resolve();
+  let bridgeStarts = Promise.resolve();
   let lastBridgeStart = 0;
+  let discussionReads = 0;
+  let discussionRequest = 0;
 
-  async function call(method, args = {}) {
-    const request = bridgeQueue.then(async () => {
-      // Enso admits up to ten sidebar calls per second, including draft checkpoints.
+  function expandRichPool(reply) {
+    if (!Array.isArray(reply?.richPool)) return;
+    const data = reply.ok ? reply.data : reply.draft;
+    function expand(holder, key) {
+      const index = holder[key];
+      if (Number.isInteger(index) && index >= 0) holder[key] = reply.richPool[index];
+    }
+    for (const { rich } of data?.questions ?? []) {
+      if (rich) for (const field of Object.keys(rich)) expand(rich, field);
+    }
+    for (const material of data?.materials ?? []) expand(material, 'rich');
+  }
+
+  // Share the host rate limit, but do not put discussion or inline image waits ahead
+  // of draft saves or navigation. Main operations still run in sequence.
+  async function startCall(method, args, current) {
+    bridgeStarts = bridgeStarts.then(async () => {
+      if (current && !current()) return;
       const delay = 125 - (Date.now() - lastBridgeStart);
       if (delay > 0) await new Promise((resolve) => window.setTimeout(resolve, delay));
       lastBridgeStart = Date.now();
-      return window.enso.call(method, args);
     });
-    bridgeQueue = request.then(() => {}, () => {});
+    await bridgeStarts;
+    if (current && !current()) return null;
+    return window.enso.call(method, args);
+  }
+
+  async function call(method, args = {}, current) {
+    const independent = method === 'discussion' || (method === 'image' && current);
+    const request = independent ? startCall(method, args, current) : bridgeQueue.then(() => startCall(method, args));
+    if (!independent) bridgeQueue = request.then(() => {}, () => {});
     let result;
     try {
       result = await request;
@@ -101,10 +227,12 @@
       if (error?.message === '调用过于频繁') throw workerError('侧栏请求过于频繁，请稍候重试。', 'BRIDGE_RATE_LIMIT');
       throw workerError('插件进程未能返回结果，请重试。', 'BRIDGE_ERROR');
     }
+    if (method === 'image' && current && !current()) return null;
+    expandRichPool(result);
     if (result?.ok === true) return result.data;
     if (result?.code === 'ATTEMPT_GONE' && state.savedDraft?.id === args.attemptId) setSavedDraft(null);
     throw Object.assign(workerError(result?.message || '粉笔操作未完成，请重试。', result?.code), {
-      questionIndex: result?.questionIndex, diagnostic: result?.diagnostic, attemptState: result?.attemptState,
+      questionIndex: result?.questionIndex, diagnostic: result?.diagnostic, attemptState: result?.attemptState, draft: result?.draft,
     });
   }
 
@@ -119,7 +247,11 @@
   function setSavedDraft(summary) {
     state.savedDraft = summary;
     if (summary && state.browse) {
-      state.browse.items = state.browse.items.filter(({ startMode }) => startMode !== 'resume');
+      // A single-question sheet uses its only catalog row as the resume action.
+      const sheets = state.kind === 'practice' && state.browse.labelId !== undefined;
+      state.browse.items = sheets
+        ? state.browse.items.map((item) => item.startMode === 'resume' ? { ...item, blockedResume: true } : item)
+        : state.browse.items.filter(({ startMode }) => startMode !== 'resume');
     }
     if (!state.attempt || state.attempt.data.id === summary?.id) return;
     state.attempt = null;
@@ -139,13 +271,14 @@
           const draft = dirtyDraft;
           dirtyDraft = null;
           try {
-            await call('saveDraft', { attemptId: draft.data.id, answers: draft.answers, index: draft.index, practice: snapshotPractice(draft) });
+            const leaving = state.view !== 'attempt' || Boolean(hiddenStudy) || document.hidden || draft.leaving;
+            draft.leaving = false;
+            await call('saveDraft', { attemptId: draft.data.id, answers: [...draft.answers], index: draft.index,
+              practice: snapshotPractice(draft), ...(leaving && { leaving: true }) });
           } catch (error) {
             if (error.code === 'ATTEMPT_GONE') {
-              if (!state.busy) {
-                text('error', error.message);
-                render();
-              }
+              if (!state.busy) render();
+              throw error;
             } else if (state.attempt === draft) {
               dirtyDraft = draft;
               throw error;
@@ -163,12 +296,17 @@
   }
 
   function snapshotPractice(draft) {
-    return { ...draft.practice, elapsedMs: elapsed(draft) };
+    const elapsedMs = elapsed(draft);
+    const perQuestionMs = [...draft.practice.perQuestionMs];
+    if (draft === clockDraft) perQuestionMs[draft.index] += elapsedMs - draft.practice.elapsedMs;
+    return { ...draft.practice, elapsedMs, perQuestionMs, excluded: draft.practice.excluded.map((items) => [...items]) };
   }
 
   function stopClock() {
     if (!clockDraft) return;
-    clockDraft.practice.elapsedMs = elapsed(clockDraft);
+    const { elapsedMs, perQuestionMs } = snapshotPractice(clockDraft);
+    clockDraft.practice.elapsedMs = elapsedMs;
+    clockDraft.practice.perQuestionMs = perQuestionMs;
     dirtyDraft = clockDraft;
     clockDraft = null;
   }
@@ -176,13 +314,21 @@
   function syncClock() {
     const draft = state.attempt;
     const active = state.view === 'attempt' && draft?.data.questions.length && !draft.analysisState &&
-      !draft.practice.paused && !document.hidden && !confirmation && !state.busy ? draft : null;
+      !draft.practice.paused && !document.hidden && !hiddenStudy && !confirmation && !state.busy ? draft : null;
     if (clockDraft === active) return;
     stopClock();
     if (active) {
       clockDraft = active;
       clockStarted = performance.now();
     }
+  }
+
+  function setQuestionIndex(activity, index) {
+    if (index === activity.index) return;
+    // Close this question's time interval before moving the cursor, including in full-page mode.
+    if (clockDraft === activity) stopClock();
+    activity.index = index;
+    syncClock();
   }
 
   function flushChanges() {
@@ -230,12 +376,17 @@
     ].join('\n') : '';
   }
 
-  async function run(message, operation, flush = true) {
+  function pageScroll() {
+    return document.scrollingElement ?? document.documentElement;
+  }
+
+  async function run(message, operation, flush = true, returnTo) {
     if (state.busy) return;
     state.busy = true;
     syncClock();
     text('status', message);
     text('error', '');
+    text('submit-error', '');
     showDiagnostic(null);
     syncControls();
     try {
@@ -249,7 +400,13 @@
         else { state.configured = false; state.loginPhase = 'unverified'; }
         setView('account');
       } else {
-        focusId = 'error';
+        if (error.draft && error.draft.id === state.attempt?.data.id && ['DRAFT_CONFLICT', 'DRAFT_UPDATED'].includes(error.code)) {
+          showDraft(error.draft);
+        }
+        if (returnTo !== undefined && state.view === 'attempt') {
+          text('submit-error', error.message);
+          focusId = null;
+        } else focusId = 'error';
       }
       text('error', error.message);
       showDiagnostic(error.diagnostic);
@@ -257,10 +414,16 @@
       state.busy = false;
       text('status', '');
       render();
+      if (returnTo !== undefined && state.view === 'attempt') {
+        const retry = state.attempt.analysisState ? 'retry-analysis' : 'submit-attempt';
+        byId(retry).focus({ preventScroll: true });
+        pageScroll().scrollTop = returnTo;
+      }
     }
   }
 
   function render() {
+    imageObserver?.disconnect();
     syncClock();
     const account = state.view === 'account';
     const browse = state.view === 'browse';
@@ -272,8 +435,11 @@
     else if (browse) renderBrowse();
     else renderStudy();
     syncControls();
-    if (focusId) {
-      byId(focusId)?.focus();
+    if (focusId && !hiddenStudy) {
+      if (focusId === 'study-title' && state.view === 'report') {
+        byId(focusId).focus({ preventScroll: true });
+        pageScroll().scrollTop = 0;
+      } else byId(focusId)?.focus();
       focusId = null;
     }
     if (!state.busy) flushChanges();
@@ -343,7 +509,7 @@
     byId('question-list').replaceChildren();
     renderReportDetails(null);
     closeImage();
-    for (const id of ['study-title', 'study-progress', 'report-warning', 'study-timer']) text(id, '');
+    for (const id of ['study-title', 'attempt-scope', 'exercise-count', 'study-progress', 'report-warning', 'study-timer', 'submit-error']) text(id, '');
   }
 
   function applySubjects({ subjects, selection, discovery, diagnostic }) {
@@ -362,14 +528,32 @@
     state.kind = kind;
   }
 
-  async function readSubjects() {
-    applySubjects(await call('subjects', { diagnostics: true }));
+  function pickerSelection(levels, leaf, previous = '') {
+    const courses = leaf?.courses ?? [];
+    const subject = previous ? courses.find(({ id }) => id === previous)?.id ?? ''
+      : courses.length === 1 ? courses[0].id : '';
+    return { levels, leaf, subject };
+  }
+
+  async function readTargetPicker(previous) {
+    // Reloading the root invalidates the old node IDs until their path is checked again.
+    if (previous) previous.refreshFailed = true;
+    let { options } = await call('examRoots');
+    const levels = [];
+    let leaf = null;
+    do {
+      const id = previous?.levels[levels.length]?.id;
+      const found = id && options.some((item) => item.id === id);
+      levels.push({ options, id: found ? id : '' });
+      if (!found) break;
+      ({ options, leaf } = await call('examNode', { id }));
+    } while (options.length);
+    state.picker = pickerSelection(levels, leaf, leaf?.id === previous?.leaf?.id ? previous?.subject : '');
   }
 
   function openTargetPicker() {
     return run('正在读取粉笔考试目录…', async () => {
-      const { options } = await call('examRoots');
-      state.picker = { levels: [{ options, id: '' }], leaf: null, subject: '' };
+      await readTargetPicker();
       focusId = 'exam-level-0';
     });
   }
@@ -380,7 +564,7 @@
       const { options, leaf } = id ? await call('examNode', { id }) : { options: [], leaf: null };
       previous[depth] = { ...previous[depth], id };
       if (options.length) previous.push({ options, id: '' });
-      state.picker = { levels: previous, leaf, subject: leaf?.courses.length === 1 ? leaf.courses[0].id : '' };
+      state.picker = pickerSelection(previous, leaf);
       focusId = options.length ? 'exam-level-' + (depth + 1) : leaf?.courses.length ? 'target-subject' : 'exam-level-' + depth;
     });
   }
@@ -415,12 +599,18 @@
     text('discovery-status', diagnostic.get(state.discovery));
     byId('discovery-subjects').replaceChildren(...(state.subjects ?? []).map(({ id, title, region, source }) => element('li', null,
       [title, id, region && !title.includes(region) ? region : '', source === 'legacy' ? '旧题库' : '考试目录'].filter(Boolean).join(' · '))));
-    if (!picker) return;
     const levels = byId('exam-levels');
+    if (!picker) {
+      levels.replaceChildren();
+      byId('target-subject').replaceChildren();
+      text('target-picker-status', '');
+      return;
+    }
     levels.replaceChildren(...picker.levels.map(({ options, id }, depth) => {
       const label = element('label', 'stack', depth === 0 ? '考试类型' : depth === 1 ? '报考方向／地区' : '下一级报考方向／地区');
       const select = element('select');
       select.id = 'exam-level-' + depth;
+      select.disabled = Boolean(picker.refreshFailed);
       select.addEventListener('change', () => chooseExamNode(depth, select.value));
       label.append(select);
       return label;
@@ -430,10 +620,15 @@
     const courses = picker.leaf?.courses ?? [];
     byId('target-subject-field').hidden = !courses.length;
     fillSelect('target-subject', [['', '请选择'], ...courses.map(({ id, title }) => [id, title])], picker.subject);
-    byId('apply-target').disabled = !picker.subject;
+    byId('target-subject').disabled = Boolean(picker.refreshFailed);
+    byId('apply-target').disabled = !picker.subject || Boolean(picker.refreshFailed);
     const last = picker.levels.at(-1);
-    text('target-picker-status', last.options.length === 0 ? '当前没有粉笔可选的考试。' : picker.leaf && !courses.length
-      ? (picker.leaf.catalogued ? '这项考试暂无插件支持的科目。' : '尚未取得这项考试的科目。可在粉笔官网添加或切换后刷新。') : '');
+    let message = '';
+    if (picker.refreshFailed) message = '考试目录更新失败，请刷新重试。';
+    else if (!last.options.length) message = '当前没有粉笔可选的考试。';
+    else if (picker.leaf && !courses.length) message = picker.leaf.catalogued ? '这项考试暂无插件支持的科目。'
+      : '尚未取得这项考试的科目。目录缺少科目时，只能从账号当前或已添加的同一考试补齐。请在粉笔官网添加或切换后刷新。';
+    text('target-picker-status', message);
   }
 
   function restorePath(items, previousPath) {
@@ -475,12 +670,7 @@
   }
 
   function reload() {
-    return run('正在刷新题目列表…', async () => {
-      applyStatus(await call('checkAccount'));
-      await readDrafts();
-      await readSubjects();
-      await readCurrentList();
-    });
+    return run('正在刷新题目列表…', async () => loadAccount(await call('checkAccount')));
   }
 
   function leaveAccount() {
@@ -492,7 +682,8 @@
     applyStatus(data);
     if (!data.configured) return;
     await readDrafts();
-    await readSubjects();
+    applySubjects(await call('subjects', { diagnostics: true }));
+    if (state.picker) await readTargetPicker(state.picker);
     await readCurrentList();
   }
 
@@ -580,7 +771,29 @@
   }
 
   function numberedQuestions() {
-    return state.kind === 'mistakes' || state.kind === 'favorites' || ['gwyms', 'sydwms'].includes(state.subject?.id);
+    return reviewing() || ['gwyms', 'sydwms'].includes(state.subject?.id);
+  }
+
+  function reviewing() {
+    return state.kind === 'mistakes' || state.kind === 'favorites';
+  }
+
+  function reviewPages(item) {
+    return Number.isInteger(item.count) ? Math.min(MAX_PAGE, Math.ceil(item.count / REVIEW_SIZE)) : MAX_PAGE;
+  }
+
+  function renderQuestionPage(items, folder) {
+    byId('question-page-field').hidden = !numberedQuestions();
+    const review = reviewing();
+    const entries = review ? items.filter((item) => !item.children?.length) : [];
+    if (review && folder?.count > 0) entries.push(folder);
+    const limit = entries.length ? Math.max(1, ...entries.map(reviewPages)) : MAX_PAGE;
+    pageInput.max = String(limit);
+    if (pageInput.valueAsNumber > limit) pageInput.value = String(limit);
+    text('question-page-label', review ? `重练页码（每页 ${REVIEW_SIZE} 题）` : '题序');
+    const notice = review && state.browse?.reviewChanged;
+    byId('review-page-help').hidden = !notice;
+    text('review-page-help', notice ? '目录已更新，后面的题可能前移。请从第 1 页重新核对，避免漏题。' : '');
   }
 
   function acceptsPracticeCount(item) {
@@ -600,9 +813,6 @@
     const sheets = state.browse?.labelId !== undefined;
     text('catalog-label-title', sheets ? '专项分类' : '试卷标签');
     byId('paper-label-field').hidden = sheets ? labels.length === 0 : state.kind !== 'paper' || labels.length < 2;
-    const interview = ['gwyms', 'sydwms'].includes(state.subject?.id);
-    byId('question-page-field').hidden = !numberedQuestions();
-    text('question-page-label', interview ? '题序' : '重练页码（每页 10 题）');
     text('subject-region', state.subject?.region);
     text('source-scope', !state.subject ? '' : !state.target?.scoped ? '沿用旧题库的科目范围。'
       : state.kind === 'paper' ? '目录按所选考试请求，打开后按原试卷作答。'
@@ -614,18 +824,19 @@
     drafts.hidden = !state.savedDraft;
     drafts.replaceChildren();
     if (state.savedDraft) {
-      const { id, title, count, examLabel } = state.savedDraft;
-      drafts.append(button('继续作答 · ' + title + ' · ' + count + ' 题' + (examLabel ? ' · ' + examLabel : ''), () => {
-        if (state.attempt?.data.id === id) {
-          setView('attempt');
-          render();
-        } else run('正在读取原卷…', async () => showDraft(await call('openDraft', { attemptId: id })));
+      const { id, title, count, examLabel, state: phase, answered } = state.savedDraft;
+      const label = phase === 'uncertain' ? '核对交卷状态' : phase === 'submitted' ? '已交卷，待解析' : '继续作答';
+      const progress = ['uncertain', 'submitted'].includes(phase) && Number.isInteger(answered)
+        ? `已答 ${answered}/${count} 题` : `${count} 题`;
+      drafts.append(button([label, title, progress, examLabel].filter(Boolean).join(' · '), () => {
+        run('正在读取原卷…', async () => showDraft(await call('openDraft', { attemptId: id })));
       }));
     }
     byId('resume-report').hidden = state.report === null;
 
     const folder = state.path.at(-1);
     const items = folder?.children ?? state.browse?.items ?? [];
+    renderQuestionPage(items, folder);
     const canStartFolder = folder?.count > 0;
     renderTreePath(state.path);
     const showCount = (canStartFolder && acceptsPracticeCount(folder)) ||
@@ -683,6 +894,13 @@
   }
 
   function renderEntry(item) {
+    if (item.blockedResume) {
+      const row = element('li', 'stack unavailable-sheet');
+      const reason = item.startMode === 'sheet' ? '粉笔未提供续卷标识。' : '本机只在首次建立草稿时导入原卷。';
+      const action = state.savedDraft ? '如有对应草稿，请从上方打开，或在粉笔官网核对。' : '请在粉笔官网核对原卷。';
+      row.append(element('span', null, item.title), element('span', 'muted', reason + action));
+      return row;
+    }
     const folder = Boolean(item.children?.length);
     const control = button('', () => {
       if (folder) {
@@ -700,9 +918,13 @@
     else if (item.startMode === 'quick') control.append(element('span', 'entry-meta', '题量由粉笔分配'));
     else if (item.startMode === 'resume') {
       const count = Number.isInteger(item.count) ? '原卷 ' + item.count + ' 题' : '原卷题量';
-      control.append(element('span', 'entry-meta', count));
-    } else if (Number.isInteger(item.count)) control.append(element('span', 'entry-meta',
-      Number.isInteger(item.answered) ? `已答 ${item.answered}/${item.count}` : `${item.count} 题`));
+      control.append(element('span', 'entry-meta', state.kind === 'history' ? '继续作答 · ' + count : count));
+    } else if (Number.isInteger(item.count)) {
+      const count = Number.isInteger(item.answered) ? `已答 ${item.answered}/${item.count}` : `${item.count} 题`;
+      const pages = reviewing() && item.count > 0 ? ` · ${reviewPages(item)} 页` : '';
+      control.append(element('span', 'entry-meta', count + pages));
+      if (reviewing() && !folder && item.count === 0) control.disabled = true;
+    }
     const arrow = element('span', 'entry-meta', folder ? '›' : '→');
     arrow.setAttribute('aria-hidden', 'true');
     control.append(arrow);
@@ -722,6 +944,11 @@
     const setCount = acceptsPracticeCount(item);
     const setPage = numberedQuestions();
     if (setCount && !countInput.reportValidity()) return;
+    if (reviewing() && pageInput.valueAsNumber > reviewPages(item)) {
+      text('error', `该分类目前只有 ${reviewPages(item)} 页。请修改重练页码。`);
+      pageInput.focus();
+      return;
+    }
     if (setPage && !pageInput.reportValidity()) return;
     const args = {
       subject: subject.id,
@@ -746,12 +973,14 @@
   }
 
   function showDraft(data) {
-    const { id, title, count, examLabel, questions } = data;
-    setSavedDraft({ id, title, count: count ?? questions.length, examLabel });
+    const { id, title, count, examLabel, questions, state: phase, answered } = data;
+    setSavedDraft({ id, title, count: count ?? questions.length, examLabel, state: phase, answered });
     const practice = data.practice ?? { layout: 'single', elapsedMs: 0, paused: false,
       excluded: questions.map(() => []) };
-    state.attempt ??= {
-      data, index: data.cursor ?? 0, answers: questions.map(({ selected }) => selected ?? null), practice,
+    practice.perQuestionMs ??= questions.map(() => 0);
+    const conflicts = new Map((data.conflicts ?? []).map((item) => [item.index, item]));
+    state.attempt = {
+      data, index: data.conflicts?.[0]?.index ?? data.cursor ?? 0, answers: questions.map(({ selected }) => selected ?? null), practice, conflicts,
       lastCheckpoint: practice.elapsedMs, analysisState: data.state === 'uncertain' ? 'unknown' : data.state === 'submitted' ? 'pending' : null,
       savePending: false, rejected: data.rejection, submitBlocked: data.submitBlocked,
     };
@@ -782,10 +1011,13 @@
     return Array.isArray(answer) ? answer.map(optionCode).join('、') : answer;
   }
 
-  function markQuestion(control, index, answer) {
+  function markQuestion(control, index, answer, isCorrect) {
     const answered = isAnswered(answer);
     control.classList.toggle('answered', answered);
-    control.setAttribute('aria-label', `第 ${index + 1} 题，${answered ? '已作答' : '未作答'}`);
+    const graded = typeof isCorrect === 'boolean';
+    if (graded) control.classList.add(isCorrect ? 'correct' : 'incorrect');
+    const label = graded ? isCorrect ? '正确' : '错误' : answered ? '已作答' : '未作答';
+    control.setAttribute('aria-label', `第 ${index + 1} 题，${label}`);
   }
 
   function answeredCount(draft) {
@@ -800,7 +1032,27 @@
     return seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : `${seconds} 秒`;
   }
 
+  function renderOfficialReport(data) {
+    const stats = byId('official-stats');
+    stats.replaceChildren();
+    const official = !data?.preview && !data?.review && data?.details?.official;
+    if (official) {
+      const { score, scoreCapped, fullScore, beatRate, rank, total, awardRank } = official;
+      if (Number.isFinite(score) && score >= 0) {
+        const scale = Number.isFinite(fullScore) && fullScore > 0 ? ` / ${fullScore}` : '';
+        addStat(stats, '得分', `${score}${scoreCapped === true ? '+' : ''}${scale}`);
+      }
+      if (Number.isFinite(beatRate) && beatRate >= 0 && beatRate <= 100) addStat(stats, '已击败考生', `${beatRate}%`);
+      if (Number.isSafeInteger(rank) && rank > 0 && (total == null || (Number.isSafeInteger(total) && total >= rank))) {
+        addStat(stats, '同职位模考排名', `第 ${rank} 名` + (total == null ? '' : ` / ${total} 人`));
+      }
+      if (Number.isSafeInteger(awardRank) && awardRank > 0) addStat(stats, '奖学金赛排名', `第 ${awardRank} 名`);
+    }
+    byId('official-report').hidden = !stats.childElementCount;
+  }
+
   function renderReportDetails(data) {
+    renderOfficialReport(data);
     const summary = byId('report-details');
     const stats = byId('report-stats');
     summary.hidden = !data || data.preview === true;
@@ -822,8 +1074,11 @@
     }
     const materials = byId('paper-materials');
     materials.hidden = !data?.materials?.length;
-    materials.replaceChildren(...(data?.materials ?? []).map(({ text, images }, index) =>
-      disclosure(`材料 ${index + 1}`, text, imageLinks(images, 'material', { attemptId: data.id, materialIndex: index }))));
+    materials.replaceChildren(...(data?.materials ?? []).map(({ text, images, rich }, index) => {
+      const details = disclosure(`材料 ${index + 1}`);
+      renderMaterial(details, details.lastElementChild, text, rich, images, { attemptId: data.id, materialIndex: index });
+      return details;
+    }));
     const interview = data?.interview;
     const notes = byId('interview-notes');
     notes.hidden = !interview;
@@ -835,6 +1090,17 @@
       byId('interview-prev').disabled = interview.page <= 1;
       byId('interview-next').disabled = interview.page >= interview.total;
       const block = disclosure('笔记', interview.notes?.length ? interview.notes.join('\n\n') : '暂无可显示的笔记。');
+      if (state.configured && interview.noteContent?.length) {
+        const body = block.lastElementChild;
+        body.replaceChildren();
+        interview.notes.forEach((note, noteIndex) => {
+          const content = interview.noteContent[noteIndex];
+          const text = renderContent(element('div', 'note-text'), note, content?.rich);
+          placeImages(text, block, content?.images ?? [], 'note', { attemptId: data.id, noteIndex });
+          body.append(text);
+        });
+        block.addEventListener('toggle', () => { if (block.open) loadInlineImages(); });
+      }
       block.id = 'notes-section';
       notes.append(block);
     }
@@ -874,10 +1140,9 @@
     if (dialog.open) dialog.close();
   }
 
-  function disclosure(title, body, links) {
+  function disclosure(title, body, rich) {
     const details = element('details', 'disclosure');
-    details.append(element('summary', null, title), element('p', 'plain-text', body));
-    if (links) details.append(links);
+    details.append(element('summary', null, title), renderContent(element('div', 'plain-text'), body, rich));
     return details;
   }
 
@@ -897,6 +1162,9 @@
       }
       const result = scored > 0 ? `答对 ${correct}/${scored} 题` : '未评分';
       text('study-progress', `已答 ${answered}/${total} 题 · ${result}`);
+    } else if (activity.analysisState && !activity.answers.length) {
+      const { count, answered } = activity.data;
+      text('study-progress', Number.isInteger(answered) ? `已答 ${answered}/${count} 题` : `原卷 ${count} 题`);
     } else {
       text('study-progress', `已答 ${answeredCount(activity)}/${activity.answers.length} 题`);
     }
@@ -925,7 +1193,7 @@
   function selectQuestion(index) {
     const activity = currentActivity();
     if (index < 0 || index >= activity.data.questions.length) return;
-    activity.index = index;
+    setQuestionIndex(activity, index);
     if (state.view === 'attempt' && !activity.analysisState) recordDraft(activity);
     const heading = 'question-title' + questionSuffix(layoutOf(activity), index);
     if (layoutOf(activity) === 'all') {
@@ -940,30 +1208,36 @@
   function updateSubmitButton(draft) {
     const rejection = draft.rejected;
     const sameRejectedAnswer = rejection && JSON.stringify(draft.answers[rejection.index]) === rejection.answer;
-    byId('submit-attempt').disabled = Boolean(draft.submitBlocked || sameRejectedAnswer);
+    byId('submit-attempt').disabled = Boolean(draft.conflicts.size || draft.submitBlocked || sameRejectedAnswer);
   }
 
-  function updateQuestionPosition({ data, index }) {
+  function updateQuestionPosition(activity) {
+    const { data, index } = activity;
     byId('question-prev').disabled = index <= 0;
     byId('question-next').disabled = index >= data.questions.length - 1;
-    text('question-number', `${index + 1} / ${data.questions.length}`);
+    text('question-number', data.questions.length ? `${index + 1} / ${data.questions.length}` : '');
     const map = byId('question-map');
     map.querySelector('[aria-current]')?.removeAttribute('aria-current');
     map.children[index]?.setAttribute('aria-current', 'step');
-    const favorite = byId('favorite-question');
-    const question = data.questions[index];
-    favorite.hidden = typeof question?.favorite !== 'boolean';
+    paintFavorite(byId('favorite-question'), layoutOf(activity) === 'single' ? data.questions[index] : null, index);
+  }
+
+  function paintFavorite(favorite, question, index) {
+    favorite.hidden = !state.configured || typeof question?.favorite !== 'boolean';
     favorite.setAttribute('aria-pressed', String(question?.favorite === true));
     favorite.textContent = question?.favorite ? '已收藏' : '收藏';
+    favorite.setAttribute('aria-label', `第 ${index + 1} 题，${question?.favorite ? '取消收藏' : '收藏'}`);
   }
 
   function renderStudy() {
+    pageBudget = newBudget();
     const report = state.view === 'report';
     const activity = currentActivity();
     const { data, index } = activity;
     const hasQuestions = data.questions.length > 0;
     const locked = !report && activity.analysisState !== null;
     const layout = layoutOf(activity);
+    byId('back-to-list').hidden = !state.configured;
     text('study-title', data.title);
     text('attempt-scope', data.examLabel);
     byId('attempt-scope').hidden = !data.examLabel;
@@ -972,13 +1246,19 @@
     renderProgress(activity, report);
     renderReportDetails(report ? data : null);
     const warning = report ? data.warning : locked
-      ? (activity.analysisState === 'pending' ? '已交卷，正在等待解析。' : '交卷状态待确认。')
+      ? (activity.analysisState === 'pending' ? '已交卷，解析暂时不可用。可稍后重试读取。' : '交卷状态待确认。核对时不会重复提交。')
+      : activity.conflicts.size ? `有 ${activity.conflicts.size} 道题在本机和粉笔的作答不同。逐题选择后再确认交卷。`
       : activity.submitBlocked ? '粉笔拒绝了此次交卷。作答保留，可返回列表。'
       : activity.rejected ? '修改被拒绝题目的作答后，可重新确认交卷。'
       : activity.savePending ? '再次确认时会从未确认的答案继续。' : '';
-    byId('report-warning').hidden = !warning;
-    text('report-warning', warning);
-    byId('study-empty').hidden = hasQuestions;
+    const notice = [warning, !report && data.activityWarning].filter(Boolean).join(' ');
+    byId('report-warning').hidden = !notice;
+    text('report-warning', notice);
+    if (!report && activity.conflicts.size) {
+      const first = activity.conflicts.keys().next().value;
+      byId('report-warning').append(button(`查看第 ${first + 1} 题`, () => selectQuestion(first), 'quiet'));
+    }
+    byId('study-empty').hidden = hasQuestions || locked;
     byId('study-modes').hidden = !hasQuestions;
     byId('layout-single').setAttribute('aria-pressed', String(layout === 'single'));
     byId('layout-all').setAttribute('aria-pressed', String(layout === 'all'));
@@ -992,25 +1272,40 @@
     text('submit-attempt', !report && activity.savePending ? '继续保存并交卷' : '交卷');
     if (!report) updateSubmitButton(activity);
     byId('retry-analysis').hidden = !locked;
+    text('retry-analysis', activity.analysisState === 'unknown' ? '核对交卷状态' : '重试读取解析');
 
     byId('question-map').replaceChildren(...data.questions.map((item, position) => {
       const control = button(String(position + 1), () => selectQuestion(position));
-      markQuestion(control, position, report ? item.chosen : activity.answers[position]);
+      markQuestion(control, position, report ? item.chosen : activity.answers[position], report ? item.isCorrect : null);
       return control;
     }));
     updateQuestionPosition(activity);
     const list = byId('question-list');
     list.dataset.layout = layout;
+    if (!report) activity.editors = [];
     const positions = layout === 'all' ? data.questions.map((_, position) => position) : hasQuestions ? [index] : [];
     const content = document.createDocumentFragment();
     for (const position of positions) content.append(renderQuestion(activity, position, report, locked, layout));
     list.replaceChildren(content);
+    const fields = list.querySelectorAll('[data-image-field]');
+    if (layout === 'all' && window.IntersectionObserver) {
+      imageObserver = new IntersectionObserver((entries) => {
+        for (const { target, isIntersecting } of entries) target.toggleAttribute('data-visible', isIntersecting);
+        loadInlineImages();
+      });
+      for (const field of fields) imageObserver.observe(field);
+    } else if (layout === 'all') {
+      updateVisibleImages();
+    } else {
+      for (const field of fields) field.setAttribute('data-visible', '');
+      loadInlineImages();
+    }
   }
 
   function updateAnswer(index, answer, clear) {
     const draft = state.attempt;
-    if (state.view !== 'attempt' || state.busy || confirmation || draft.analysisState) return;
-    draft.index = index;
+    if (state.view !== 'attempt' || state.busy || confirmation || hiddenStudy || draft.analysisState || draft.conflicts.has(index)) return;
+    setQuestionIndex(draft, index);
     draft.answers[index] = answer;
     recordDraft(draft);
     updateSubmitButton(draft);
@@ -1020,36 +1315,243 @@
     renderProgress(draft, false);
   }
 
+  let previewOrigin;
   function closeImage() {
     const dialog = byId('image-preview');
     if (!dialog.open) return;
     byId('image-content').removeAttribute('src');
     if (typeof dialog.close === 'function') dialog.close();
     else dialog.removeAttribute('open');
-    byId('study-title').focus();
+    if (previewOrigin?.isConnected) previewOrigin.focus({ preventScroll: true });
+    else byId('study-title').focus();
+    previewOrigin = null;
   }
 
-  function imageLinks(images, field, scope) {
-    const refs = images?.filter((image) => image.field === field) ?? [];
-    if (!refs.length) return null;
-    const links = element('div', 'actions image-links');
-    refs.forEach(({ id, alt }, index) => links.append(button(
-      alt ? `查看题图 · ${alt}` : refs.length === 1 ? '查看题图' : `查看题图 ${index + 1}`,
-      () => run('正在读取题图…', async () => {
-        const data = await call('image', { ...scope, imageId: id });
-        if (!/^image\/(?:png|jpeg|gif|webp)$/.test(data.mime) || !/^[A-Za-z0-9+/]+={0,2}$/.test(data.base64)) {
-          throw workerError('粉笔返回的题图无法显示。', 'RESOURCE_FORMAT');
+  async function imageSource(args, current) {
+    const data = await call('image', args, current);
+    if (current && !current()) return null;
+    if (!/^image\/(?:png|jpeg|gif|webp)$/.test(data?.mime) || typeof data.base64 !== 'string' ||
+        !/^[A-Za-z0-9+/]+={0,2}$/.test(data.base64)) {
+      throw workerError('粉笔返回的题图无法显示。', 'RESOURCE_FORMAT');
+    }
+    return `data:${data.mime};base64,${data.base64}`;
+  }
+
+  function previewImage(src, alt, origin) {
+    previewOrigin = origin;
+    const dialog = byId('image-preview');
+    const image = byId('image-content');
+    image.alt = alt || '题图';
+    image.src = src;
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+    byId('image-close').focus();
+  }
+
+  // Without IntersectionObserver, check the viewport on scroll and on initial render.
+  let imageObserver;
+  function updateVisibleImages() {
+    for (const field of document.querySelectorAll('#question-list[data-layout="all"] [data-image-field]')) {
+      const { top, bottom, height } = field.getBoundingClientRect();
+      const visible = height ? bottom > 0 && top < window.innerHeight
+        : Number(field.closest('.study-question')?.dataset.position) === currentActivity()?.index;
+      field.toggleAttribute('data-visible', visible);
+    }
+    loadInlineImages();
+  }
+  if (!window.IntersectionObserver) document.addEventListener('scroll', updateVisibleImages, true);
+
+  // Only visible fields and expanded disclosures are queued, even when rendering a whole paper.
+  const imageLoaders = new WeakMap();
+  let readingImages = 0;
+  function loadInlineImages() {
+    if (readingImages >= 3 || !state.configured || state.busy || hiddenStudy || document.hidden || byId('study-panel').hidden) return;
+    for (const control of document.querySelectorAll('#study-panel :is(details[open], [data-visible], .discussion:not([hidden])) .inline-image[data-pending]')) {
+      if (readingImages >= 3) break;
+      if (control.closest('[hidden]')) continue;
+      delete control.dataset.pending;
+      readingImages++;
+      imageLoaders.get(control)().finally(() => {
+        readingImages--;
+        loadInlineImages();
+      });
+    }
+  }
+
+  function inlineImage(container, scope, ref, index) {
+    const name = ref.alt || `题图 ${index + 1}`;
+    const control = button('', () => {
+      const image = control.querySelector('img');
+      if (image) previewImage(image.src, image.alt, control);
+      else { queue(); loadInlineImages(); }
+    }, 'inline-image');
+    function queue() {
+      control.textContent = `[题图 ${index + 1}]`;
+      control.disabled = true;
+      control.dataset.pending = '';
+      control.setAttribute('aria-label', `正在读取${name}`);
+    }
+    function retry() {
+      control.textContent = `重试题图 ${index + 1}`;
+      control.disabled = false;
+      control.setAttribute('aria-label', `重试读取${name}`);
+    }
+    const current = () => control.isConnected && (container.open || container.hasAttribute('data-visible') || scope.discussionImage) &&
+      !container.closest('[hidden]') && !document.hidden && state.configured && currentActivity()?.data.id === scope.attemptId;
+    imageLoaders.set(control, async () => {
+      try {
+        const src = await imageSource({ ...scope, imageId: ref.id }, current);
+        if (!src || !current()) return queue();
+        const image = element('img');
+        image.alt = name;
+        image.onload = () => sizeFigure(image, ref);
+        image.onerror = retry;
+        control.setAttribute('aria-label', `查看${name}`);
+        control.replaceChildren(image);
+        control.disabled = false;
+        image.src = src;
+      } catch { if (current()) retry(); else queue(); }
+    });
+    queue();
+    return control;
+  }
+
+  function sizeFigure(image, ref) {
+    const control = image.parentElement;
+    if (!control || !image.naturalWidth || !image.naturalHeight) return;
+    const ratio = image.naturalWidth / image.naturalHeight;
+    // Use the supplied dimensions as bounds, keeping the bitmap's original proportions.
+    const width = Math.min(ref.width || Infinity, ref.height ? ref.height * ratio : Infinity, image.naturalWidth);
+    const height = width / ratio;
+    const position = control.closest('.image-group') ?? control;
+    const before = position.previousSibling?.textContent?.trimEnd() ?? '';
+    // Backing pixels alone do not distinguish a high-DPI percentage from a chart.
+    const percent = /\d[.\d]*\s*[%％‰]/.test(ref.alt ?? '');
+    const numeric = /(?:增长|增幅|涨幅|下降|提高|减少|达到|超过|同比|占比|比重|为|约|占|在|和)$/.test(before);
+    const chart = /图表|示意|折线|散点|柱状|饼图/.test(ref.alt ?? '') || /图(?:表|形)?(?:为|是|如下)?$/.test(before);
+    const unmarked = !ref.width && !ref.height;
+    const highDpi = !chart && ratio >= 1.7 && ratio <= 6 && (
+      (unmarked && width <= 192 && height <= 72) ||
+      (numeric && width <= 384 && height <= 160 && (unmarked || height <= 72)) ||
+      (percent && width <= 512 && height <= 180)
+    );
+    if (highDpi || (width <= 192 && height <= 24)) {
+      image.classList.add('inline-figure');
+      image.style.width = `${ratio * 1.2}em`;
+      return;
+    }
+    if (width < image.naturalWidth) control.style.setProperty('--figure-width', `${width}px`);
+    if (width > 160 || height > 72 || (height > 40 && control.closest('.long-illustrated-text'))) {
+      control.classList.add('standalone-figure');
+    }
+  }
+
+  // Keep each figure in a sequence with its separator and any blank to be filled in.
+  function groupFigureSequence(body) {
+    const images = [...body.children];
+    if (images.length < 2 || !images.every((image) => image.matches('.inline-image'))) return false;
+    body.normalize();
+    if (images[0].previousSibling?.textContent.trim()) return false;
+    for (const [index, image] of images.entries()) {
+      const separator = image.nextSibling?.textContent.trim() ?? '';
+      const pattern = index === images.length - 1 ? /^[。.？?]?$/ : /^[，,、]\s*(?:[（(]\s*[）)]\s*[，,、])?$/;
+      if (!pattern.test(separator)) return false;
+    }
+    body.classList.add('figure-sequence');
+    for (const image of images) {
+      const item = element('span', 'sequence-item');
+      const separator = image.nextSibling;
+      image.before(item);
+      item.append(image);
+      if (separator) item.append(separator);
+    }
+    return true;
+  }
+
+  function groupAdjacentImages(body) {
+    for (const first of body.querySelectorAll('.inline-image')) {
+      if (first.closest('.image-group')) continue;
+      const group = element('span', 'image-group');
+      let next = first.nextSibling;
+      while (next) {
+        if (next.nodeType === Node.TEXT_NODE && !next.data.trim()) { next = next.nextSibling; continue; }
+        if (!next.matches?.('.inline-image')) break;
+        if (!group.parentNode) { first.before(group); group.append(first); }
+        while (group.nextSibling !== next) group.nextSibling.remove();
+        group.append(next);
+        next = group.nextSibling;
+      }
+    }
+  }
+
+  function placeImages(body, container, refs, field, scope) {
+    if (!refs.length) return;
+    const longText = body.textContent.length > 300;
+    body.classList.toggle('long-illustrated-text', longText);
+    const used = new Set();
+    function place(index, fallback) {
+      if (!refs[index] || used.has(index)) return fallback;
+      used.add(index);
+      return inlineImage(container, scope, refs[index], index);
+    }
+    const slots = body.querySelectorAll('[data-image-index]');
+    for (const slot of slots) slot.replaceWith(place(Number(slot.dataset.imageIndex), slot.textContent));
+    const questionText = field !== 'discussion' && field !== 'note';
+    if (questionText && !richFields.has(body)) {
+      // Plain question data can lose its image nodes. Only restore a complete field-local match.
+      const parts = body.textContent.split('[内嵌内容]');
+      if (parts.length === refs.length + 1) {
+        body.replaceChildren(parts[0]);
+        refs.forEach((_, index) => body.append(place(index), parts[index + 1]));
+      }
+    } else if (questionText && !slots.length) {
+      // Numbered markers belong only to legacy rich content. Never guess between duplicate markers.
+      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      const marked = [];
+      const counts = new Map();
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (!node.data.includes('[题图') || node.parentElement.closest('math')) continue;
+        marked.push(node);
+        for (const match of node.data.matchAll(/\[题图\s*(\d+)\]/g)) {
+          const index = Number(match[1]) - 1;
+          counts.set(index, (counts.get(index) ?? 0) + 1);
         }
-        const dialog = byId('image-preview');
-        const image = byId('image-content');
-        image.alt = alt || '题图';
-        image.src = `data:${data.mime};base64,${data.base64}`;
-        if (typeof dialog.showModal === 'function') dialog.showModal();
-        else dialog.setAttribute('open', '');
-        byId('image-close').focus();
-      }),
-    )));
-    return links;
+      }
+      let unique = 0;
+      while (unique < refs.length && counts.get(unique) === 1) unique++;
+      for (const node of marked) {
+        const parts = node.data.split(/(\[题图\s*\d+\])/g);
+        node.replaceWith(...parts.map((part, i) => {
+          if (!(i % 2)) return part;
+          const index = Number(part.match(/\d+/)[0]) - 1;
+          return index < unique ? place(index, part) : part;
+        }));
+      }
+    }
+    // Keep unpositioned attachments with their field and use the same lazy loading and retry path.
+    refs.forEach((_, index) => { if (!used.has(index)) body.append(place(index)); });
+    if (used.size > 1 && !(field === 'stem' && groupFigureSequence(body))) groupAdjacentImages(body);
+    if (used.size && container === body) body.dataset.imageField = field;
+  }
+
+  function renderMaterial(details, body, plain, rich, images, scope, lazy = false) {
+    const refs = state.configured ? images?.filter(({ field }) => field === 'material') ?? [] : [];
+    details.hidden = !plain && !rich?.length && !refs.length;
+    if (details.hidden) return;
+    function build() {
+      renderContent(body, plain, rich, lazy ? newBudget() : pageBudget);
+      placeImages(body, details, refs, 'material', scope);
+    }
+    if (lazy) body.textContent = plain ?? '';
+    else build();
+    details.addEventListener('toggle', () => {
+      if (lazy) {
+        if (details.open) build();
+        else body.textContent = plain ?? '';
+      }
+      if (details.open) loadInlineImages();
+    });
   }
 
   function renderQuestion(activity, index, report, locked, layout) {
@@ -1062,74 +1564,314 @@
     const part = (id) => parts.get(id);
     if (suffix) {
       for (const [id, field] of parts) field.id = id + suffix;
-      for (const field of [node, ...node.querySelectorAll('[for], [aria-labelledby]')]) {
-        for (const attr of ['for', 'aria-labelledby']) {
+      for (const field of [node, ...node.querySelectorAll('[for], [aria-labelledby], [aria-describedby]')]) {
+        for (const attr of ['for', 'aria-labelledby', 'aria-describedby']) {
           const id = field.getAttribute(attr);
           if (parts.has(id)) field.setAttribute(attr, id + suffix);
         }
       }
+      const favorite = part('question-favorite');
+      paintFavorite(favorite, question, index);
+      favorite.addEventListener('click', () => toggleFavorite(index));
+      node.addEventListener('focusin', () => {
+        if (activity.index === index || state.busy || confirmation || hiddenStudy) return;
+        setQuestionIndex(activity, index);
+        updateQuestionPosition(activity);
+        if (!report && !locked) recordDraft(activity);
+      });
     }
     part('question-title').textContent = `第 ${index + 1} 题 · ${questionKinds.get(question.kind) ?? '题目'}`;
     const scope = { attemptId: activity.data.id, questionId: question.id };
-    const linksFor = (field) => imageLinks(question.images, field, scope);
-    part('question-stem').textContent = question.stem;
-    const stemImages = linksFor('stem');
-    if (stemImages) part('question-stem').after(stemImages);
-    part('question-material').textContent = question.material;
-    const materialImages = linksFor('material');
-    if (materialImages) part('material').append(materialImages);
-    part('material').hidden = !question.material && !materialImages;
-    const objective = ['single', 'multiple', 'judge'].includes(question.kind);
+    function placeFieldImages(field, body, container = body) {
+      const refs = state.configured ? question.images?.filter((image) => image.field === field) ?? [] : [];
+      placeImages(body, container, refs, field, scope);
+    }
+    const stem = renderContent(part('question-stem'), question.stem, question.rich?.stem);
+    placeFieldImages('stem', stem);
+    renderMaterial(part('material'), part('question-material'), question.material, question.rich?.material,
+      question.images, scope, layout === 'all');
+    const conflict = !report && activity.conflicts.get(index);
+    if (conflict) renderConflict(part, activity, question, conflict);
+    const readOnly = locked || Boolean(conflict);
+    const objective = ['single', 'multiple', 'judge'].includes(question.kind) && question.options.length > 0;
     part('question-options').hidden = !objective;
-    part('text-answer-field').hidden = report || question.kind !== 'text';
-    const input = part('text-answer');
-    input.value = !report && typeof chosen === 'string' ? chosen : '';
-    input.readOnly = locked;
-    input.addEventListener('input', () => updateAnswer(index, input.value));
+    part('text-answer-field').hidden = report || Boolean(conflict) || question.kind !== 'text';
+    if (!part('text-answer-field').hidden) renderTextAnswer(part, question, index, chosen, readOnly);
     part('unsupported-answer').hidden = report || question.kind !== 'unsupported';
     part('question-result').hidden = !report;
     if (objective) {
       const excluded = report ? [] : activity.practice.excluded[index];
-      renderOptions(part, question, chosen, excluded, index, report, locked, suffix, linksFor);
+      renderOptions(part, question, chosen, excluded, index, report, readOnly, suffix, placeFieldImages);
     }
     if (report) {
       part('chosen-answer').textContent = answerLabel(question, chosen, '未作答');
-      part('reference-answer').textContent = answerLabel(question, question.answer, '暂无参考答案');
+      renderContent(part('reference-answer'), answerLabel(question, question.answer, '暂无参考答案'), objective ? null : question.rich?.answer);
       part('answer-outcome').textContent = question.isCorrect === true ? '正确' : question.isCorrect === false ? '错误' : '未评分';
-      part('explanation').textContent = question.explanation || (question.supplements?.length ? '' : '暂无解析。');
-      for (const [field, anchor] of [['answer', 'reference-answer'], ['explanation', 'explanation']]) {
-        const links = linksFor(field);
-        if (links) part(anchor).append(links);
-      }
+      if (typeof question.isCorrect === 'boolean') part('answer-outcome').className = question.isCorrect ? 'correct' : 'incorrect';
+      renderContent(part('explanation'), question.explanation || (question.supplements?.length ? '' : '暂无解析。'), question.rich?.explanation);
+      placeFieldImages('answer', part('reference-answer'));
+      placeFieldImages('explanation', part('explanation'));
       const stats = part('question-stats');
       if (question.stats) {
         const { elapsedSeconds, correctRatio, wrong, keypoints } = question.stats;
-        if (elapsedSeconds != null) addStat(stats, '答题用时', elapsedLabel(elapsedSeconds));
+        if (elapsedSeconds != null) addStat(stats, '粉笔用时', elapsedLabel(elapsedSeconds));
+        if (question.stats.localElapsedSeconds != null) addStat(stats, '本机用时', elapsedLabel(question.stats.localElapsedSeconds));
         if (correctRatio != null) addStat(stats, '全站正确率', `${Math.round(correctRatio)}%`);
-        if (wrong) addStat(stats, '易错项', answerLabel(question, wrong, ''));
+        if (wrong) {
+          addStat(stats, '易错项', answerLabel(question, wrong, ''));
+          stats.lastElementChild.classList.add('common-mistake');
+        }
         if (keypoints?.length) addStat(stats, '考点', keypoints.join('、'));
       }
       stats.hidden = stats.children.length === 0;
       const supplements = part('question-supplements');
       for (const [position, { title, content }] of (question.supplements ?? []).entries()) {
-        supplements.append(disclosure(title, content, linksFor('supplement:' + position)));
+        const field = 'supplement:' + position;
+        const details = disclosure(title, content, question.rich?.[field]);
+        placeFieldImages(field, details.lastElementChild, details);
+        details.addEventListener('toggle', () => { if (details.open) loadInlineImages(); });
+        supplements.append(details);
       }
       supplements.hidden = supplements.children.length === 0;
+      if (state.configured && question.discussion) renderDiscussion(part, scope, activity);
     }
     return node;
   }
 
-  function renderOptions(part, question, chosen, excluded, position, report, locked, suffix, linksFor) {
+  function discussionText(item, panel, scope) {
+    const row = element('div', 'discussion-item');
+    const meta = element('div', 'discussion-meta');
+    meta.append(element('strong', null, item.sender || '粉笔用户'));
+    if (item.refer) meta.append(element('span', null, `回复 ${item.refer}`));
+    if (Number.isFinite(item.createdAt)) {
+      const time = new Date(item.createdAt < 1e11 ? item.createdAt * 1000 : item.createdAt);
+      if (Number.isFinite(time.valueOf())) meta.append(element('span', null, time.toLocaleDateString('zh-CN')));
+    }
+    if (Number.isInteger(item.likes)) meta.append(element('span', 'discussion-likes', `${item.likes} 赞`));
+    const body = renderContent(element('p', 'discussion-text plain-text'), item.text, item.rich, newBudget());
+    row.append(meta, body);
+    placeImages(body, panel, item.images ?? [], 'discussion', { ...scope, discussionImage: true });
+    if (item.hasImage && !item.images?.length) row.append(element('p', 'muted', '含图片，请在粉笔查看。'));
+    return row;
+  }
+
+  function renderDiscussion(part, scope, report) {
+    const toggle = part('discussion-toggle');
+    const panel = part('discussion');
+    toggle.hidden = false;
+    toggle.setAttribute('aria-controls', panel.id);
+    const items = [];
+    const current = () => state.view === 'report' && state.report === report && panel.isConnected;
+    let loading = false;
+    let loadingParent;
+    let loaded = false;
+    let hot = false;
+    let nextScore = null;
+    const failures = new Map();
+    const rows = new WeakMap();
+
+    // Keep each image and its pending read attached to the same comment through sorting and paging.
+    function rowFor(item) {
+      if (!rows.has(item)) rows.set(item, discussionText(item, panel, scope));
+      return rows.get(item);
+    }
+
+    function action(label, name, handler) {
+      const control = button(label, handler);
+      control.dataset.action = name;
+      control.disabled = loading;
+      return control;
+    }
+
+    function status(container, parent) {
+      if (loading && loadingParent === parent) {
+        container.append(element('p', 'muted', parent ? '正在加载回复…' : '正在加载讨论…'));
+        return;
+      }
+      const failure = failures.get(parent);
+      if (failure) {
+        const { error } = failure;
+        const denied = ['FORBIDDEN', 'AUTH_REQUIRED', 'ACCOUNT_CHANGED', 'NOT_CONFIGURED'].includes(error.code);
+        const message = error.code === 'FORBIDDEN' ? '当前账号无权查看本题讨论。' : error.message;
+        container.append(element('p', 'notice warning', message));
+        if (!denied) container.append(action('重试', 'retry', () => load(parent)));
+      } else if (parent?.nextScore != null) {
+        container.append(action(parent.replies.length ? '更多回复' : '查看回复', 'replies', () => load(parent)));
+      } else if (!parent && nextScore != null) {
+        container.append(action('加载更多讨论', 'more', () => load()));
+      }
+    }
+
+    function paint(focus) {
+      panel.setAttribute('aria-busy', String(loading));
+      const fragment = document.createDocumentFragment();
+      if (items.length) {
+        const sort = element('div', 'actions');
+        for (const [name, label] of [['recent', '原序'], ['hot', '热门']]) {
+          const control = action(label, name, () => { hot = name === 'hot'; paint(name); });
+          control.setAttribute('aria-pressed', String(hot === (name === 'hot')));
+          sort.append(control);
+        }
+        fragment.append(sort, element('p', 'muted', hot ? '仅按本题已加载讨论的点赞数排序。' : `本题已加载 ${items.length} 条讨论`));
+        const ordered = hot ? [...items].sort((a, b) => (b.likes ?? -1) - (a.likes ?? -1)) : items;
+        for (const item of ordered) {
+          const row = rowFor(item);
+          row.querySelector(':scope > .discussion-replies')?.remove();
+          const replies = element('div', 'discussion-replies');
+          for (const reply of item.replies) replies.append(rowFor(reply));
+          status(replies, item);
+          if (replies.childElementCount) row.append(replies);
+          fragment.append(row);
+        }
+      } else if (loaded && !failures.has(undefined)) fragment.append(element('p', 'muted', '这道题暂无讨论。'));
+      status(fragment);
+      panel.replaceChildren(fragment);
+      if (!panel.hidden) loadInlineImages();
+      if (focus) panel.querySelector(`[data-action="${focus}"]`)?.focus({ preventScroll: true });
+    }
+
+    async function load(parent) {
+      if (loading || !current()) return;
+      const requestId = failures.get(parent)?.requestId ?? ++discussionRequest;
+      if (discussionReads >= 3) {
+        failures.set(parent, { requestId, error: workerError('正在读取其他题目的讨论，请稍后重试。', 'BUSY') });
+        paint();
+        return;
+      }
+      loading = true;
+      loadingParent = parent;
+      failures.delete(parent);
+      discussionReads++;
+      paint();
+      try {
+        const score = parent ? parent.nextScore : nextScore;
+        const data = await call('discussion', { ...scope, requestId, ...(score != null && { score }), ...(parent && { parentId: parent.id }) }, current);
+        if (!current()) return;
+        if (parent) {
+          parent.replies.push(...data.items);
+          parent.nextScore = data.nextScore;
+        } else {
+          items.push(...data.items);
+          nextScore = data.nextScore;
+          loaded = true;
+        }
+      } catch (error) {
+        failures.set(parent, { error, requestId });
+      } finally {
+        discussionReads--;
+        loading = false;
+        loadingParent = undefined;
+        if (current()) paint();
+      }
+    }
+
+    toggle.addEventListener('click', () => {
+      panel.hidden = !panel.hidden;
+      toggle.setAttribute('aria-expanded', String(!panel.hidden));
+      toggle.textContent = panel.hidden ? '查看讨论' : '收起讨论';
+      if (!panel.hidden && !loaded && !failures.has(undefined)) void load();
+      else if (!panel.hidden) loadInlineImages();
+    });
+  }
+
+  function renderConflict(part, draft, question, conflict) {
+    const panel = part('answer-conflict');
+    panel.hidden = false;
+    if (question.kind === 'text' && conflict.local && conflict.remote) {
+      const local = Array.from(conflict.local);
+      const remote = Array.from(conflict.remote);
+      let index = 0;
+      while (index < local.length && local[index] === remote[index]) index++;
+      const whitespace = { ' ': '半角空格', '　': '全角空格', '\n': '换行', '\t': '制表符', '\r': '回车' };
+      const describe = (char) => !char ? '文末' : whitespace[char] ?? `“${char}”`;
+      part('use-local').before(element('p', 'muted',
+        `首处差异在第 ${index + 1} 个字符。本机为${describe(local[index])}，粉笔为${describe(remote[index])}。`));
+    }
+    for (const [choice, label] of [['local', '保留本机作答'], ['remote', '采用粉笔作答']]) {
+      const control = part('use-' + choice);
+      const value = conflict[choice];
+      if (question.kind === 'text' && value) {
+        const preview = element('textarea');
+        preview.readOnly = true;
+        preview.rows = 4;
+        preview.value = value;
+        preview.setAttribute('aria-label', choice === 'local' ? '本机作答全文' : '粉笔作答全文');
+        control.after(preview);
+        control.textContent = `${label} · ${value.length} 字`;
+      } else control.textContent = `${label} · ${answerLabel(question, value, '未作答')}`;
+      control.addEventListener('click', () => resolveConflict(draft, conflict, choice));
+    }
+  }
+
+  function renderTextAnswer(part, question, index, chosen, readOnly) {
+    const input = part('text-answer');
+    const count = part('answer-count');
+    input.readOnly = readOnly;
+    input.maxLength = question.wordCount ?? 12000;
+    input.value = chosen ?? '';
+    function countWords() {
+      const length = input.value.length;
+      const over = length > input.maxLength;
+      count.classList.toggle('over-limit', over);
+      count.textContent = `${length} / ${input.maxLength} 字${over ? ' · 原作答超过题限，修改时请缩短' : ''}`;
+    }
+    countWords();
+    let composing = false;
+    function acceptText(event) {
+      countWords();
+      if (readOnly || composing || event?.isComposing) return;
+      const previous = state.attempt.answers[index] ?? '';
+      if (input.value === previous) return;
+      // Keep a restored over-limit answer intact while the author shortens it.
+      if (input.value.length > input.maxLength && input.value.length >= previous.length) {
+        input.value = previous;
+        countWords();
+        count.textContent += ' · 本次输入超出题限，未录入';
+        return;
+      }
+      updateAnswer(index, input.value);
+    }
+    input.addEventListener('input', acceptText);
+    input.addEventListener('change', acceptText);
+    input.addEventListener('compositionstart', () => { composing = true; });
+    input.addEventListener('compositionend', () => { composing = false; acceptText(); });
+    if (!readOnly) state.attempt.editors.push(() => {
+      if (composing) {
+        text('error', '请先完成输入法选字，再确认交卷。');
+        input.focus();
+        return false;
+      }
+      acceptText();
+      return true;
+    });
+  }
+
+  function renderOptions(part, question, chosen, excluded, position, report, locked, suffix, placeFieldImages) {
     const options = part('options');
     const multiple = question.kind === 'multiple';
     part('option-legend').textContent = report ? '选项' : multiple ? '请选择一项或多项' : '请选择一项';
     let clear;
+    function acceptOptions() {
+      const selected = Array.from(options.querySelectorAll('input:checked'), ({ value }) => Number(value));
+      const previous = state.attempt.answers[position] ?? [];
+      if (selected.length !== previous.length || selected.some((value, i) => value !== previous[i])) {
+        updateAnswer(position, selected.length ? selected : null, clear);
+      }
+      return true;
+    }
+    if (!report && !locked) state.attempt.editors.push(acceptOptions);
     options.replaceChildren(...question.options.map((option, index) => {
-      const label = element(report ? 'div' : 'label', 'option');
+      const field = 'option:' + index;
+      const body = renderContent(element('span', 'option-text plain-text'), option, question.rich?.[field]);
+      placeFieldImages(field, body);
+      const hasImage = body.hasAttribute('data-image-field');
+      const label = element(report || hasImage ? 'div' : 'label', 'option');
+      const name = question.kind === 'judge' ? option : optionCode(index);
       const selected = Array.isArray(chosen) && chosen.includes(index);
       if (report) {
         label.classList.toggle('chosen', selected);
         label.classList.toggle('correct', Array.isArray(question.answer) && question.answer.includes(index));
+        label.classList.toggle('incorrect', selected && Array.isArray(question.answer) && !question.answer.includes(index));
       } else {
         const input = element('input');
         input.type = multiple ? 'checkbox' : 'radio';
@@ -1138,28 +1880,25 @@
         input.value = String(index);
         input.checked = selected;
         input.disabled = locked;
-        input.addEventListener('change', () => {
-          const selectedOptions = Array.from(options.querySelectorAll('input:checked'), ({ value }) => Number(value));
-          updateAnswer(position, selectedOptions.length ? selectedOptions : null, clear);
-        });
+        input.addEventListener('change', acceptOptions);
+        if (hasImage) {
+          // The preview button must not be nested in a label or trigger the input.
+          input.setAttribute('aria-label', question.kind === 'judge' ? option : `${name}. ${option}`);
+          label.addEventListener('click', (event) => {
+            if (event.target !== input && !event.target.closest('button')) input.click();
+          });
+        }
         label.append(input);
       }
-      const name = question.kind === 'judge' ? option : optionCode(index);
       if (question.kind !== 'judge') label.append(element('span', 'option-code', name + '.'));
-      label.append(element('span', 'option-text plain-text', option));
-      const links = linksFor('option:' + index);
-      if (report || locked) {
-        if (!links) return label;
-        const group = element('div');
-        group.append(label, links);
-        return group;
-      }
+      label.append(body);
+      if (report || locked) return label;
       const row = element('div', 'option-row');
       const exclude = button('', () => {
         if (excluded.includes(index)) excluded.splice(excluded.indexOf(index), 1);
         else excluded.push(index);
         paintExclusion();
-        state.attempt.index = position;
+        setQuestionIndex(state.attempt, position);
         updateQuestionPosition(state.attempt);
         recordDraft(state.attempt);
       }, 'quiet');
@@ -1173,7 +1912,6 @@
       }
       paintExclusion();
       row.append(label, exclude);
-      if (links) row.append(links);
       return row;
     }));
     if (!report && !locked && !multiple) {
@@ -1190,7 +1928,7 @@
   }
 
   function ask(title, description, label, action, origin, chooseYear = false) {
-    confirmation = { action, origin };
+    confirmation = { action, origin, scrollTop: pageScroll().scrollTop };
     byId('smart-year-field').hidden = !chooseYear;
     text('confirm-title', title);
     text('confirm-description', description);
@@ -1209,34 +1947,65 @@
     confirmation = null;
     byId('confirm-panel').hidden = true;
     syncControls();
-    if (confirmed) pending.action();
+    if (confirmed) pending.action(pending.scrollTop);
     else {
       syncClock();
-      pending.origin?.focus();
+      pending.origin?.focus({ preventScroll: true });
+      pageScroll().scrollTop = pending.scrollTop;
     }
   }
 
   function requestSubmit() {
     const draft = state.attempt;
+    if (!draft || state.view !== 'attempt' || state.busy || confirmation || draft.analysisState || draft.conflicts.size) return;
+    // An IME or accessibility tool can commit a value before the final change event.
+    if (!draft.editors.every((apply) => apply()) || byId('submit-attempt').disabled) return;
     const answered = answeredCount(draft);
     const unanswered = draft.answers.length - answered;
     ask('确认交卷', `已答 ${answered} 题，未答 ${unanswered} 题。现在提交本次作答？`,
-      '确认交卷', () => submit(draft), byId('submit-attempt'));
+      '确认交卷', (scrollTop) => submit(draft, scrollTop), byId('submit-attempt'));
+  }
+
+  function resolveConflict(draft, { index, remote }, choice) {
+    return run('正在更新本机作答…', async () => {
+      const data = await call('resolveConflict', { attemptId: draft.data.id, index, remote, choice });
+      showDraft(data);
+      focusId = 'question-title' + questionSuffix(state.attempt.practice.layout, state.attempt.index);
+    });
+  }
+
+  function finishDraft(data, draft) {
+    if (data.accountPhase === 'expired' || data.accountPhase === 'unverified') {
+      state.configured = false;
+      state.loginPhase = data.accountPhase;
+    }
+    // A failed deletion response can also mean the server has already removed the question.
+    if (state.browse && ((state.kind === 'mistakes' && data.review?.removed !== undefined && data.correct > 0) ||
+        (state.kind === 'history' && !data.review))) state.browse.needsRefresh = true;
+    openReport(data, draft.index, draft.practice.layout);
+    setSavedDraft(null);
   }
 
   function updateAnalysisState(activity, error) {
     if (error.attemptState === 'submitted' || error.code === 'REPORT_PENDING') activity.analysisState = 'pending';
     else if (error.attemptState === 'uncertain' || error.code === 'SUBMISSION_UNKNOWN') activity.analysisState = 'unknown';
+    else if (error.code === 'NOT_SUBMITTED') activity.analysisState = null;
+    else if (error.code === 'BRIDGE_ERROR' && !activity.analysisState) activity.analysisState = 'unknown';
+    const summary = state.savedDraft;
+    if (summary?.id === activity.data.id) {
+      summary.state = activity.analysisState === 'unknown' ? 'uncertain' : activity.analysisState ? 'submitted' : 'draft';
+      if (activity.answers.length) summary.answered = answeredCount(activity);
+    }
   }
 
-  function submit(draft) {
-    const answers = draft.answers.map((answer) => isAnswered(answer) ? answer : null);
-    const practice = snapshotPractice(draft);
+  function submit(draft, scrollTop) {
     return run('正在交卷并读取解析…', async () => {
+      if (draft !== state.attempt || draft.analysisState) return;
+      const answers = draft.answers.map((answer) => isAnswered(answer) ? answer : null);
+      const practice = snapshotPractice(draft);
       try {
         const data = await call('submit', { attemptId: draft.data.id, answers, practice, index: draft.index });
-        openReport(data, draft.index, draft.practice.layout);
-        setSavedDraft(null);
+        finishDraft(data, draft);
       } catch (error) {
         if (error.code === 'SAVE_RETRY') draft.savePending = true;
         if (error.code === 'SAVE_BAD_REQUEST') {
@@ -1246,43 +2015,84 @@
         }
         if (['SUBMIT_BAD_REQUEST', 'WRITE_TARGET'].includes(error.code)) draft.submitBlocked = true;
         updateAnalysisState(draft, error);
-        if (error.code === 'BRIDGE_ERROR') draft.analysisState = 'unknown';
         throw error;
       }
-    });
+    }, true, scrollTop);
   }
 
   function retryAnalysis() {
     const activity = currentActivity();
-    return run('正在读取解析…', async () => {
+    return run(activity.analysisState === 'unknown' ? '正在核对交卷状态…' : '正在读取解析…', async () => {
       try {
         const data = await call('analysis', { attemptId: activity.data.id });
-        openReport(data, activity.index, activity.practice.layout);
-        setSavedDraft(null);
+        finishDraft(data, activity);
       } catch (error) {
         updateAnalysisState(activity, error);
-        if (error.code === 'NOT_SUBMITTED') activity.analysisState = null;
         throw error;
       }
-    });
+    }, true, pageScroll().scrollTop);
   }
 
-  function toggleFavorite() {
+  function toggleFavorite(index) {
     const activity = currentActivity();
-    const question = activity.data.questions[activity.index];
+    const question = activity.data.questions[index];
     if (typeof question.favorite !== 'boolean') return;
     return run('正在更新收藏…', async () => {
       const result = await call('favorite', {
         attemptId: activity.data.id, questionId: question.id, collected: !question.favorite,
       });
       question.favorite = result.collected;
+      if (state.browse && state.kind === 'favorites') state.browse.needsRefresh = true;
+      focusId = layoutOf(activity) === 'all' ? `question-favorite-${index}` : 'favorite-question';
     });
   }
 
   function backToList() {
     setView('browse');
+    if (state.browse?.needsRefresh) {
+      // A removed ID must not be usable from the old catalog if reloading fails.
+      return run('正在刷新题目列表…', async () => {
+        try {
+          await readCurrentList();
+          if (reviewing()) {
+            pageInput.value = '1';
+            state.browse.reviewChanged = true;
+          }
+        } catch (error) { resetList(); throw error; }
+      });
+    }
     render();
     if (!state.browse) reload();
+  }
+
+  function toggleStudyVisibility() {
+    const previous = hiddenStudy;
+    if (previous) {
+      hiddenStudy = null;
+    } else {
+      const playing = byId('media-dialog').open;
+      hiddenStudy = {
+        focus: playing ? byId('study-title') : document.activeElement,
+        scrollTop: document.scrollingElement?.scrollTop,
+      };
+      if (playing) closeMedia();
+    }
+    document.querySelector('header').hidden = Boolean(hiddenStudy);
+    document.querySelector('main').hidden = Boolean(hiddenStudy);
+    byId('hidden-study').hidden = !hiddenStudy;
+    syncClock();
+    syncControls();
+    renderTimer();
+    if (hiddenStudy) {
+      byId('show-study').focus();
+      flushChanges();
+    } else {
+      loadInlineImages();
+      if (document.scrollingElement) document.scrollingElement.scrollTop = previous.scrollTop;
+      const origin = previous.focus;
+      const target = origin?.isConnected && origin !== document.body && !origin.closest('[hidden]') ? origin : byId('study-title');
+      target.focus({ preventScroll: true });
+    }
   }
 
   const board = byId('board-canvas');
@@ -1312,6 +2122,8 @@
   }
 
   const on = (id, event, handler) => byId(id).addEventListener(event, handler);
+  on('hide-study', 'click', toggleStudyVisibility);
+  on('show-study', 'click', toggleStudyVisibility);
   on('open-board', 'click', () => byId('drawing-board').showModal());
   on('clear-board', 'click', clearBoard);
   on('close-board', 'click', () => byId('drawing-board').close());
@@ -1397,18 +2209,36 @@
     renderTimer();
     recordDraft(draft);
   });
-  on('favorite-question', 'click', toggleFavorite);
+  on('favorite-question', 'click', () => toggleFavorite(currentActivity().index));
   on('submit-attempt', 'click', requestSubmit);
   on('retry-analysis', 'click', retryAnalysis);
   on('confirm-cancel', 'click', () => closeConfirmation(false));
   on('confirm-action', 'click', () => closeConfirmation(true));
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && confirmation) closeConfirmation(false);
-    if (!['attempt', 'report'].includes(state.view) || state.busy || confirmation || event.defaultPrevented || event.isComposing ||
-      event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
-      event.target.closest?.('input, textarea, select, [contenteditable], dialog') || document.querySelector('dialog[open]')) return;
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || confirmation ||
+      event.target.closest?.('input, textarea, select, [contenteditable]')) return;
     if (event.repeat && !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
-    const action = new Map([['ArrowLeft', 'question-prev'], ['ArrowRight', 'question-next'], ['d', 'open-board'], ['p', 'toggle-timer']]).get(event.key);
+    const modified = event.ctrlKey !== event.metaKey;
+    const key = modified ? event.key.toLowerCase() : event.key;
+    if (hiddenStudy) {
+      if (modified && key === 'k') {
+        event.preventDefault();
+        toggleStudyVisibility();
+      }
+      return;
+    }
+    if (!['attempt', 'report'].includes(state.view) || (event.ctrlKey && event.metaKey)) return;
+    const dialog = document.querySelector('dialog[open]');
+    if (modified && key === 'k' && (dialog?.id === 'media-dialog' || (!dialog && !state.busy))) {
+      event.preventDefault();
+      toggleStudyVisibility();
+      return;
+    }
+    if (state.busy || dialog || event.target.closest?.('dialog')) return;
+    if (['ArrowLeft', 'ArrowRight'].includes(event.key) && event.target.closest?.('.formula, .table-scroll')) return;
+    const action = modified ? (key === 'h' ? 'open-board' : null)
+      : new Map([['ArrowLeft', 'question-prev'], ['ArrowRight', 'question-next'], ['d', 'open-board'], ['p', 'toggle-timer']]).get(key);
     const control = action && byId(action);
     if (control && !control.matches(':disabled') && !control.closest('[hidden]')) {
       event.preventDefault();
@@ -1420,11 +2250,17 @@
   });
 
   document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) loadInlineImages();
     syncClock();
     flushChanges();
     renderTimer();
   });
-  window.addEventListener('pagehide', () => { stopClock(); flushChanges(); closeMedia(); });
+  window.addEventListener('pagehide', () => {
+    if (clockDraft) clockDraft.leaving = true;
+    stopClock();
+    flushChanges();
+    closeMedia();
+  });
   window.addEventListener('pageshow', () => { syncClock(); renderTimer(); });
   window.setInterval(() => {
     if (!clockDraft) return;

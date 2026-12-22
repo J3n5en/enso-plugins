@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { array, integer, INTERVIEW, NOW, object, OLD, StudyError, token } from './fenbi.mjs';
 import { normalizeQuestions, plain } from './questions.mjs';
 
@@ -23,6 +24,18 @@ export const subjectConfig = (value) => SUBJECTS.get(value);
 export const singleSheetPractice = (subject, kind, access) => subject === 'zhyynl' && kind === 'practice' && Boolean(access.exam);
 const PAPER_SIZE = 12;
 const REVIEW_SIZE = 10;
+const INDEX_ID = /^[1-9]\d{0,30}$/;
+
+function indexedRows(value) {
+  if (Array.isArray(value)) return value;
+  const rows = [];
+  for (const [id, row] of Object.entries(object(value))) {
+    if (!INDEX_ID.test(id) || !row || typeof row !== 'object' || Array.isArray(row)) continue;
+    // Preserve explicit IDs and keep large index keys as strings.
+    rows.push(token(row.id) || token(row.idStr) || token(row.questionId) ? row : { ...row, id });
+  }
+  return rows.length ? rows : null;
+}
 
 export function list(value, fields, depth = 0) {
   if (Array.isArray(value)) return value;
@@ -33,7 +46,7 @@ export function list(value, fields, depth = 0) {
     const result = list(entry[field], fields, depth + 1);
     if (result) return result;
   }
-  return null;
+  return indexedRows(entry);
 }
 
 function total(value, depth = 0) {
@@ -57,14 +70,16 @@ export function recordIds(value, depth = 0) {
   const text = token(value);
   if (text) return text.split(',').map(token).filter(Boolean);
   const entry = object(value);
-  return [...new Set(['questionIds', 'ids', 'globalIds', 'questionId', 'globalId', 'id', 'records', 'rows', 'items', 'list',
-    'result', 'values', 'questions', 'data', 'datas'].flatMap((field) =>
-    entry[field] === undefined ? [] : recordIds(entry[field], depth + 1)))];
+  const ids = ['questionIds', 'ids', 'globalIds', 'records', 'rows', 'items', 'list', 'result', 'values', 'questions', 'data', 'datas']
+    .flatMap((field) => entry[field] === undefined ? [] : recordIds(entry[field], depth + 1));
+  if (ids.length) return [...new Set(ids)];
+  const id = token(entry.questionId) || token(entry.id) || token(entry.idStr) || token(entry.globalId);
+  return id ? [id] : Object.keys(entry).filter((key) => INDEX_ID.test(key));
 }
 
 function tree(raw, review = false, depth = 0, questionTypes = false) {
   if (depth >= 8) return [];
-  return array(raw).slice(0, 1000).flatMap((item) => {
+  return (indexedRows(raw) ?? []).slice(0, 1000).flatMap((item) => {
     const entry = object(item);
     const meta = object(entry.labelMeta);
     const sourceId = review ? entry.categoryId ?? entry.keypointId ?? entry.id : entry.id ?? entry.labelId ?? meta.id;
@@ -80,8 +95,9 @@ function tree(raw, review = false, depth = 0, questionTypes = false) {
   });
 }
 
-export function catalogView({ id, title, children, count, startMode, answered }) {
+export function catalogView({ id, title, children, count, startMode, answered, blockedResume, missingResumeKey }) {
   return { id, title, children: array(children).map(catalogView), count: count ?? null,
+    ...((blockedResume || missingResumeKey) && { blockedResume: true }),
     ...(startMode && { startMode }), ...(answered !== undefined && { answered }) };
 }
 
@@ -103,7 +119,7 @@ function requireList(value, fields) {
   return rows;
 }
 
-export async function loadSubjects(remote) {
+export async function loadSubjects(remote, onRestricted) {
   const results = await Promise.allSettled(['xingce', 'sydw'].map((courseSetPrefix) =>
     remote.api(quizPath('getCourseSetFavoriteQuiz'), { courseSetPrefix, ...NOW }).then((value) => {
       const info = object(value?.data ?? value);
@@ -111,9 +127,12 @@ export async function loadSubjects(remote) {
       return { info, courseSetPrefix };
     })));
   const expired = results.find((result) => result.status === 'rejected' && result.reason.code === 'AUTH_REQUIRED');
-  if (expired) throw expired.reason;
   const catalogs = results.filter((result) => result.status === 'fulfilled');
-  if (!catalogs.length) throw results[0].reason;
+  if (!catalogs.length) throw expired?.reason ?? results[0].reason;
+  if (expired) {
+    if (!onRestricted) throw expired.reason;
+    await onRestricted(expired.reason);
+  }
   const available = new Map();
   for (const { value: { info, courseSetPrefix } } of catalogs) {
     const current = token(object(info.currentQuizVO).quizId);
@@ -170,7 +189,7 @@ async function papers(remote, subject, page, labelId, exam, scoped) {
   const rows = requireList(payload, ['list', 'papers', 'rows', 'data', 'datas', 'result']);
   const items = rows.flatMap((item) => {
     const row = object(item);
-    const id = token(row.id ?? row.paperId);
+    const id = essay ? token(row.id) || token(row.paperId) : token(row.paperId) || token(row.id);
     const title = plain((essay ? row.content : row.name) || row.name || row.title || row.paperName || row.sheetName);
     if (!id || !title) return [];
     return [{ id, title, count: integer(row.questionCount ?? row.count),
@@ -207,6 +226,32 @@ async function singleSheets(remote, subject, page, labelId) {
   return { items, labels, labelId: category, nextPage };
 }
 
+function matchesExam(row, exam) {
+  const origin = token(row.examCategoryId ?? row.examcatid);
+  return !exam || !origin || origin === exam;
+}
+
+function historyItems(payload, exam) {
+  const records = new Map();
+  const ids = new Set();
+  for (const item of requireList(payload, ['datas', 'list', 'data'])) {
+    const row = object(item);
+    const remoteKey = token(row.key);
+    const status = integer(row.status);
+    if (!remoteKey || (status !== 0 && status !== 1) || !matchesExam(row, exam)) continue;
+    // A submitted entry supersedes an older unfinished copy of the same exercise.
+    if (records.has(remoteKey) && (records.get(remoteKey).submitted || status === 0)) continue;
+    const submitted = status === 1;
+    const sourceId = token(row.id);
+    const id = sourceId && sourceId !== remoteKey && !ids.has(sourceId) ? sourceId : randomUUID();
+    ids.add(id);
+    const sheet = object(row.sheet);
+    records.set(remoteKey, { id, remoteKey, submitted, ...(!submitted && { startMode: 'resume' }),
+      title: plain(sheet.name) || '练习记录', count: integer(row.questionCount ?? sheet.questionCount) });
+  }
+  return [...records.values()];
+}
+
 export async function browse(remote, subject, kind, page, labelId, access = {}) {
   if (singleSheetPractice(subject, kind, access)) return singleSheets(remote, subject, page, labelId);
   const config = SUBJECTS.get(subject);
@@ -219,15 +264,7 @@ export async function browse(remote, subject, kind, page, labelId, access = {}) 
   }
   if (kind === 'history') {
     const payload = await remote.api(apiPath(course, 'category-exercises'), { cursor: 0, count: 30, categoryId: 4, ...OLD });
-    const items = requireList(payload, ['datas', 'list', 'data']).flatMap((item) => {
-      const row = object(item);
-      const id = token(row.id);
-      const remoteKey = token(row.key);
-      const origin = token(row.examCategoryId ?? row.examcatid);
-      if (!id || !remoteKey || Number(row.status) !== 1 || (access.exam && origin && origin !== access.exam)) return [];
-      return [{ id, remoteKey, title: plain(object(row.sheet).name) || '练习记录', count: integer(row.questionCount) }];
-    });
-    return { items, nextPage: null };
+    return { items: historyItems(payload, access.exam), nextPage: null };
   }
   if (kind === 'mistakes' || kind === 'favorites') {
     const path = kind === 'mistakes' ? 'errors/keypoint-tree' : 'collects/keypoint-tree';
@@ -249,8 +286,8 @@ export async function browse(remote, subject, kind, page, labelId, access = {}) 
     try { response = await remote.api(apiPath(course, 'category-exercises-unfinished'), OLD); }
     catch (error) { resumeFailure = error; }
     const pending = object(response?.data ?? response);
-    const resumeKey = token(pending.combineKey);
-    if (resumeKey && recordIds(pending.keypointIds).length) {
+    const resumeKey = token(pending.combineKey) || token(pending.key);
+    if (resumeKey && matchesExam(pending, access.exam) && (pending.status === undefined || integer(pending.status) === 0)) {
       const count = integer(pending.questionCount ?? object(pending.sheet).questionCount);
       items.unshift({ id: 'resume', title: '继续上次练习', remoteKey: resumeKey, startMode: 'resume',
         count: count > 0 ? count : null });
@@ -259,11 +296,31 @@ export async function browse(remote, subject, kind, page, labelId, access = {}) 
   return { items, nextPage: null, resumeFailure };
 }
 
+export function matchesInterview(row, { id, subject }, grouped = true) {
+  const prefix = token(row?.tikuPrefix ?? row?.tiku_prefix);
+  const question = token(row?.tikuId ?? row?.tiku_id ?? row?.questionId ?? row?.question_id);
+  return (!prefix || prefix === subject) && (question ? question === id : grouped);
+}
+
+function solutionDocument(payload, interview) {
+  const solutions = requireList(payload, ['solutions', 'list', 'data', 'datas', 'questions']);
+  const source = payload?.materials ?? payload?.data?.materials ?? payload?.datas?.materials;
+  const materials = (indexedRows(source) ?? []).map((row) => {
+    // Keep original positions for materialIndexes, even when this material belongs to another question.
+    if (interview && !matchesInterview(row, interview)) return null;
+    if (!Array.isArray(source) && !token(row.globalId)) return { ...row, globalId: row.id };
+    return row;
+  });
+  return { solutions: interview ? solutions.filter((row) => matchesInterview(row, interview)) : solutions, materials };
+}
+
 export async function reviewQuestions(remote, subject, kind, item, page) {
   const collection = kind === 'favorites';
-  const offset = (page - 1) * REVIEW_SIZE;
+  // Pinned drafts store only the requested page. Older records contain the entire directory or no IDs.
+  const pinned = item.pinned === true;
+  const offset = pinned ? 0 : (page - 1) * REVIEW_SIZE;
   let ids = item.ids.slice(offset, offset + REVIEW_SIZE);
-  if (!ids.length && !collection) {
+  if (!ids.length && !collection && !pinned) {
     const payload = await remote.api(apiPath(subject, 'questionIds'), {
       type: 'errors', categoryId: item.id, offset, limit: REVIEW_SIZE, order: 'desc', timeRange: 0, ...NOW,
     });
@@ -274,13 +331,16 @@ export async function reviewQuestions(remote, subject, kind, item, page) {
   const payload = await remote.api(apiPath(subject, 'universal/auth/solutions'), {
     type: collection ? 2 : 1, questionIds: ids.join(','), ...NOW,
   });
-  const solutions = requireList(payload, ['solutions', 'list', 'data', 'datas', 'questions']);
-  const document = { solutions, materials: payload?.materials ?? payload?.data?.materials ?? payload?.datas?.materials };
+  const document = solutionDocument(payload);
   const order = new Map(ids.map((id, index) => [id, index]));
   const position = (question) => order.get(question.profileId) ?? order.get(question.id) ?? ids.length;
   const questions = normalizeQuestions(document, 'solutions', {}, subject, false, true).filter((question) => position(question) < ids.length);
   questions.sort((a, b) => position(a) - position(b));
-  if (collection) for (const question of questions) if (/^\d+$/.test(question.profileId)) question.favorite = true;
+  for (const question of questions) {
+    // A global-ID request may return a distinct profile ID, so retain the actual match.
+    question.reviewId = ids[position(question)];
+    if (collection && /^\d+$/.test(question.profileId)) question.favorite = true;
+  }
   return questions;
 }
 
@@ -289,8 +349,7 @@ export async function interviewQuestion(remote, subject, item, page) {
   const id = ids[page - 1];
   if (!id) throw new StudyError('EMPTY', '这个知识点没有对应的面试题。');
   const payload = await remote.api(apiPath(subject, 'universal/auth/solutions'), { type: 9, questionIds: id, ...INTERVIEW });
-  const solutions = requireList(payload, ['solutions', 'list', 'data', 'datas', 'questions']);
-  const document = { solutions, materials: payload?.materials ?? payload?.data?.materials ?? payload?.datas?.materials };
+  const document = solutionDocument(payload, { id, subject });
   const questions = normalizeQuestions(document, 'solutions', {}, subject, true, true)
     .filter((question) => question.id === id || question.profileId === id);
   return { questions, id, page, total: ids.length, keypointId: item.id, subject };
