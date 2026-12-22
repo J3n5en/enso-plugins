@@ -400,7 +400,7 @@ function numericId(value) {
 function studyEvents(attempt) {
   const { local, subject, ancientExerciseId: legacy } = attempt;
   const times = local.practice?.perQuestionMs;
-  if (!times || attempt.phase !== 'draft' || attempt.kind === 'history' || local.conflicts?.length) return [];
+  if (!times || attempt.phase !== 'draft' || local.conflicts?.length) return [];
   const exerciseId = legacy?.id == null || legacy.id === '0' || legacy.id === 0 ? 0 : numericId(legacy.id);
   const prefix = token(legacy?.tikuPrefix);
   if (exerciseId === null || (prefix && !knownSubject(prefix))) return [];
@@ -728,6 +728,7 @@ async function submit(remote, attempt, args, persist, started, checkLogin) {
       }
       if (error.code === 'CONFLICT') {
         stopActivity(attempt);
+        attempt.local.externalAnswers = attempt.local.ids.map(() => false);
         attempt.phase = 'uncertain';
         await persist().catch(() => {});
         throw new StudyError('SUBMISSION_UNKNOWN', '保存时粉笔报告练习状态已变化（HTTP 409）。请检查解析或官网记录。');
