@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-20T14:44:17.479Z",
-  "sequence": 186,
+  "generatedAt": "2026-12-22T13:48:08.219Z",
+  "sequence": 187,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -4194,7 +4194,7 @@
     {
       "id": "kimq1.fenbistudy",
       "name": "Fenbi Tools",
-      "description": "在 EnsoCode 侧栏使用自己的粉笔账号练习和查看解析。",
+      "description": "在 EnsoCode 侧栏使用自己的粉笔账号练习，查看解析和题目讨论。",
       "tier": "community",
       "tags": [
         "粉笔",
@@ -4204,11 +4204,11 @@
       "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/packages/kimq1.fenbistudy/assets/fenbi-study.png",
       "category": "productivity",
       "readme": {
-        "path": "packages/kimq1.fenbistudy/0.1.9.readme.md",
-        "sha256": "f53f55c60a0bbbfa94019cdde3da1433d82110a40db938a49766871233461536",
-        "size": 8922
+        "path": "packages/kimq1.fenbistudy/0.3.0.readme.md",
+        "sha256": "18a23500ad642596d979967af8b90f0b89a2bcc4c15324e130842acdfdccbded",
+        "size": 19784
       },
-      "latest": "0.1.9",
+      "latest": "0.3.0",
       "versions": [
         {
           "version": "0.1.9",
@@ -4224,6 +4224,21 @@
           "sha256": "0355f5774575e182d066946c3758c8b9fdc5895d687ce74e0d0a1136611ff628",
           "size": 713747,
           "publishedAt": "2026-12-03T15:32:30.547Z"
+        },
+        {
+          "version": "0.3.0",
+          "engines": {
+            "enso": ">=0.3.14"
+          },
+          "permissions": [
+            "ui.view",
+            "net.fetch",
+            "process.background"
+          ],
+          "path": "packages/kimq1.fenbistudy/0.3.0.zip",
+          "sha256": "0aadc0b5d08fea65e3af85c535ba3b36a2ffe66cae2c6cbccfd449fc8177f0bd",
+          "size": 1122871,
+          "publishedAt": "2026-12-22T13:48:08.219Z"
         }
       ]
     },
