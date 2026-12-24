@@ -1130,6 +1130,7 @@ export async function activate(inner) {
   enso.schedules.register('stall-check', async () => {
     const QUIET_MS = 10 * 60 * 1000;
     const REPEAT_MS = 15 * 60 * 1000;
+    const MAX_NUDGES = 3;
     for (const conv of swarmConvs()) {
       const status = statusOf(conv);
       if (!status) continue;
@@ -1138,26 +1139,56 @@ export async function activate(inner) {
       const workers = status.members.filter((m) => m.role === 'worker' && !m.killed && m.bound);
       if (!workers.length) continue;
       if (!workers.some((m) => m.posts > 0)) continue;
-      if (workers.some((m) => m.status === 'working')) continue;
       const roster = readRoster(conv);
+      if (!roster) continue;
+      if (workers.some((m) => m.status === 'working')) {
+        // A member working again is real progress: whatever stalls next is a
+        // new episode, so the reminder count starts over.
+        if (roster.stall) {
+          delete roster.stall;
+          writeJsonAtomic(join(swarmDir(conv), 'members.json'), roster);
+        }
+        continue;
+      }
       const board = readBoard(conv);
-      const last = board.at(-1);
+      // The monitor's own [stall] posts are not activity: they never move the
+      // head, reset the quiet clock, or start a new stall episode.
+      const activity = board.filter((msg) => msg.agent !== 'monitor');
+      const last = activity.at(-1);
       const lastMs = last ? Date.parse(String(last.time).replace(' ', 'T')) : NaN;
       if (!Number.isFinite(lastMs) || Date.now() - lastMs < QUIET_MS) continue;
-      const nudged = roster && roster.stall && Number.isFinite(roster.stall.at) ? roster.stall : null;
-      if (nudged && Date.now() - nudged.at < REPEAT_MS) continue;
 
       const head = last ? Number(last.seq) || 0 : 0;
+      const workersKey = workers.map((m) => m.name).sort().join(',');
+      const prev = roster.stall && typeof roster.stall === 'object' ? roster.stall : null;
+      // Older records stored the head before the monitor's own post; map that
+      // seq back onto the newest non-monitor post at or before it.
+      let prevHead = 0;
+      if (prev && Number.isFinite(Number(prev.seq))) {
+        const seq = Number(prev.seq);
+        for (const msg of activity) {
+          const postSeq = Number(msg.seq) || 0;
+          if (postSeq <= seq && postSeq > prevHead) prevHead = postSeq;
+        }
+      }
+      const sameEpisode =
+        Boolean(prev) && prevHead === head && (typeof prev.members !== 'string' || prev.members === workersKey);
+      const prevCount = sameEpisode ? Math.max(1, Math.trunc(Number(prev.count)) || 1) : 0;
+      if (sameEpisode) {
+        if (prevCount >= MAX_NUDGES) continue;
+        const prevAt = Number(prev.at);
+        if (Number.isFinite(prevAt) && Date.now() - prevAt < REPEAT_MS) continue;
+      }
+      const count = prevCount + 1;
+
       const coordinator = roster && roster.members ? roster.members.coordinator : null;
       const waiting = workers.map((m) => `${m.name} (waiting since #${m.last_post})`).join(', ');
       const text =
         `@coordinator [stall] ${waiting}; nothing new on the board since #${head}. ` +
         `Post the next assignment or say what is blocked.`;
       appendBoard(conv, 'monitor', text);
-      if (roster) {
-        roster.stall = { seq: head, at: Date.now() };
-        writeJsonAtomic(join(swarmDir(conv), 'members.json'), roster);
-      }
+      roster.stall = { seq: head, at: Date.now(), count, members: workersKey };
+      writeJsonAtomic(join(swarmDir(conv), 'members.json'), roster);
       const target = coordinator && coordinator.session_id ? coordinator.session_id : '';
       if (!target) {
         console.warn('[swarm] stall noted on the board; the coordinator session is not recorded');
