@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-22T13:48:08.219Z",
-  "sequence": 187,
+  "generatedAt": "2026-12-24T07:49:32.181Z",
+  "sequence": 188,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -3994,11 +3994,11 @@
       "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.translate.svg",
       "category": "writing",
       "readme": {
-        "path": "packages/enso.translate/0.1.3.readme.md",
-        "sha256": "6e1de8b99831ea6827f262f74a13a4d36fc3c3d093f858de0e3d30ad4893b397",
-        "size": 2624
+        "path": "packages/enso.translate/0.2.0.readme.md",
+        "sha256": "ccc670ad17741993e128f2ae67afb0a76b12e9139c6317ea8a75125d2eacd5ba",
+        "size": 5688
       },
-      "latest": "0.1.3",
+      "latest": "0.2.0",
       "versions": [
         {
           "version": "0.1.0",
@@ -4055,6 +4055,20 @@
           "sha256": "9fda7010ee628109e3a6e4f53e910ade6f79675f3d07d4801c3750f629e89daa",
           "size": 31752,
           "publishedAt": "2026-11-23T17:44:39.482Z"
+        },
+        {
+          "version": "0.2.0",
+          "engines": {
+            "enso": ">=0.2.15"
+          },
+          "permissions": [
+            "net.fetch",
+            "ui.slot"
+          ],
+          "path": "packages/enso.translate/0.2.0.zip",
+          "sha256": "2e238268b49fd5cb516ded0219d9a331f0ef76110f35e7040a2b854a8c6ff384",
+          "size": 51287,
+          "publishedAt": "2026-12-24T07:49:32.181Z"
         }
       ]
     },
