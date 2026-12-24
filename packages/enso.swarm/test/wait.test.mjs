@@ -12,7 +12,7 @@
 //   - a [stall] post is not repeated within 15 minutes.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -315,4 +315,143 @@ test('the stall check does not repeat itself within 15 minutes', async () => {
   age();
   await schedules.get('stall-check')();
   assert.equal(stalls(), 2, 'after 15 minutes it may nudge again');
+});
+
+/** Rewinds every board line's timestamp, the way a lull looks to the check. */
+function ageBoard(lead, ageMs) {
+  const old = new Date(Date.now() - ageMs).toISOString();
+  const lines = board(lead).map((msg) => JSON.stringify({ ...msg, time: old }));
+  writeFileSync(join(swarmDir(lead), 'board.jsonl'), `${lines.join('\n')}\n`);
+}
+
+/** Rewinds the last nudge's clock so the 15-minute repeat wait has elapsed. */
+function repeatSoon(lead) {
+  const file = join(swarmDir(lead), 'members.json');
+  const r = JSON.parse(readFileSync(file, 'utf8'));
+  r.stall.at = Date.now() - 16 * 60 * 1000;
+  writeFileSync(file, JSON.stringify(r));
+}
+
+test('the monitor own posts are not activity and do not reset the quiet clock', async () => {
+  const stalled = 'stall-monitor-ignore';
+  const s = await swarmWith(stalled, ['solo']);
+  const workerPost = await post('solo: done with my part', s.solo);
+  handlers.get('agent_end')({}, s.solo);
+  ageBoard(stalled, 11 * 60 * 1000);
+  const monitors = () => board(stalled).filter((msg) => msg.agent === 'monitor');
+
+  await schedules.get('stall-check')();
+  assert.equal(monitors().length, 1);
+  assert.match(monitors()[0].text, new RegExp(`since #${workerPost}\\b`), 'head is the last non-monitor post');
+
+  // The monitor's fresh post is not quiet activity: age only its own record.
+  repeatSoon(stalled);
+  await schedules.get('stall-check')();
+  assert.equal(monitors().length, 2, 'the fresh monitor post does not make the board look active');
+  assert.match(monitors()[1].text, new RegExp(`since #${workerPost}\\b`), 'still the non-monitor head');
+  assert.ok(!monitors()[1].text.includes(`#${monitors()[0].seq}`), 'never cites the monitor post seq');
+});
+
+test('the stall check stops after three reminders for the same stall', async () => {
+  const stalled = 'stall-cap';
+  const s = await swarmWith(stalled, ['solo']);
+  const workerPost = await post('solo: finished', s.solo);
+  handlers.get('agent_end')({}, s.solo);
+  ageBoard(stalled, 11 * 60 * 1000);
+  const monitors = () => board(stalled).filter((msg) => msg.agent === 'monitor').length;
+
+  await schedules.get('stall-check')();
+  assert.equal(monitors(), 1, 'first reminder');
+  for (const [reminder, reasoning] of [[2, 'second'], [3, 'third']]) {
+    repeatSoon(stalled);
+    ageBoard(stalled, 11 * 60 * 1000);
+    await schedules.get('stall-check')();
+    assert.equal(monitors(), reminder, `${reasoning} reminder after 15 minutes`);
+  }
+  assert.equal(roster(stalled).stall.count, 3);
+  assert.equal(roster(stalled).stall.seq, workerPost);
+
+  repeatSoon(stalled);
+  ageBoard(stalled, 11 * 60 * 1000);
+  await schedules.get('stall-check')();
+  assert.equal(monitors(), 3, 'a fourth reminder for the same stall is never posted');
+  const r = roster(stalled);
+  r.stall.at = Date.now() - 24 * 60 * 60 * 1000;
+  writeFileSync(join(swarmDir(stalled), 'members.json'), JSON.stringify(r));
+  ageBoard(stalled, 11 * 60 * 1000);
+  await schedules.get('stall-check')();
+  assert.equal(monitors(), 3, 'no reminder no matter how long the same stall lasts');
+});
+
+test('a new non-monitor post after a capped stall re-arms the stall check', async () => {
+  const stalled = 'stall-rearm';
+  const s = await swarmWith(stalled, ['solo']);
+  await post('solo: finished', s.solo);
+  handlers.get('agent_end')({}, s.solo);
+  ageBoard(stalled, 11 * 60 * 1000);
+  const monitors = () => board(stalled).filter((msg) => msg.agent === 'monitor').length;
+
+  await schedules.get('stall-check')();
+  for (let i = 0; i < 2; i++) {
+    repeatSoon(stalled);
+    ageBoard(stalled, 11 * 60 * 1000);
+    await schedules.get('stall-check')();
+  }
+  assert.equal(monitors(), 3);
+  repeatSoon(stalled);
+  ageBoard(stalled, 11 * 60 * 1000);
+  await schedules.get('stall-check')();
+  assert.equal(monitors(), 3, 'capped for the old head');
+
+  const next = await post('@solo next piece of work', s.coordinator);
+  ageBoard(stalled, 11 * 60 * 1000);
+  await schedules.get('stall-check')();
+  assert.equal(monitors(), 4, 'the new head is a new stall episode');
+  const r = roster(stalled);
+  assert.equal(r.stall.count, 1, 'the reminder count starts over');
+  assert.equal(r.stall.seq, next);
+});
+
+test('a worker working again re-arms the stall check', async () => {
+  const stalled = 'stall-working-rearm';
+  const s = await swarmWith(stalled, ['solo']);
+  await post('solo: finished', s.solo);
+  handlers.get('agent_end')({}, s.solo);
+  ageBoard(stalled, 11 * 60 * 1000);
+  const monitors = () => board(stalled).filter((msg) => msg.agent === 'monitor').length;
+
+  await schedules.get('stall-check')();
+  for (let i = 0; i < 2; i++) {
+    repeatSoon(stalled);
+    ageBoard(stalled, 11 * 60 * 1000);
+    await schedules.get('stall-check')();
+  }
+  assert.equal(monitors(), 3);
+  repeatSoon(stalled);
+  ageBoard(stalled, 11 * 60 * 1000);
+  await schedules.get('stall-check')();
+  assert.equal(monitors(), 3, 'capped for the current stall');
+
+  // Real work, not a board post: the member is working again.
+  handlers.get('agent_start')({}, s.solo);
+  const memberConv = roster(stalled).members.solo.conversation_id;
+  const logDir = join(dataDir, 'state', 'brain', memberConv, '.system_generated', 'logs');
+  mkdirSync(logDir, { recursive: true });
+  writeFileSync(
+    join(logDir, 'transcript.jsonl'),
+    `${JSON.stringify({
+      step_index: Date.now(),
+      type: 'PLANNER_RESPONSE',
+      status: 'RUNNING',
+      tool_calls: [{ name: 'bash', args: { toolSummary: 'run the tests' } }],
+    })}\n`
+  );
+  await schedules.get('stall-check')();
+  assert.ok(!roster(stalled).stall, 'working again clears the old stall record');
+
+  handlers.get('agent_end')({}, s.solo);
+  ageBoard(stalled, 11 * 60 * 1000);
+  await schedules.get('stall-check')();
+  assert.equal(monitors(), 4, 'the next quiet spell nudges once');
+  assert.equal(roster(stalled).stall.count, 1);
 });
