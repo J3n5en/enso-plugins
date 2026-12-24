@@ -799,6 +799,26 @@ test('Google 超时不重试，回退默认并提示', async () => {
   ]);
 });
 
+test('Google 并发排队的时间计入总量预算，排到后超时仍能回退默认接口', async () => {
+  const calls = [];
+  const { enso, host } = await fakeEnso(async (url) => {
+    calls.push(url);
+    if (url.startsWith('https://translation.googleapis.com/')) return new Promise(() => {});
+    return okBody('回退译文');
+  });
+  host['config.get'] = async () => ({ provider: 'google', googleApiKey: 'k' });
+  const timing = { timeoutMs: 1000, delays: [1], deadlineMs: 300 };
+  const results = await Promise.all(
+    ['a', 'b', 'c'].map((text) => translate(enso, text, undefined, timing)),
+  );
+  assert.equal(calls.filter((url) => url.startsWith('https://translation.googleapis.com/')).length, 2);
+  for (const result of results) {
+    assert.equal(result.text, '回退译文');
+    assert.match(result.warning, /Google 翻译响应超时，请稍后再试/);
+    assert.match(result.warning, /已回退默认 B 站翻译/);
+  }
+});
+
 test('回退默认也失败时抛出包含两边原因的错误', async () => {
   const { enso, host } = await fakeEnso(async (url) => {
     if (url.startsWith('https://translation.googleapis.com/')) return { status: 401, headers: {}, body: '' };
@@ -935,4 +955,83 @@ test('Azure 401 / 403 给出中文原因并回退', async () => {
     assert.match(result.warning, pattern);
     assert.equal(calls.length, 2);
   }
+});
+
+test('Azure 5xx / 429 自动重试，成功时不回退；持续失败时回退并提示', async () => {
+  let calls = 0;
+  const retry = await fakeEnso(async (url) => {
+    calls += 1;
+    if (url.startsWith('https://api.cognitive.microsofttranslator.com/')) {
+      if (calls === 1) return { status: 503, headers: {}, body: '' };
+      if (calls === 2) return { status: 429, headers: { 'retry-after': '0' }, body: '' };
+      return azureOk(['译文']);
+    }
+    return okBody('回退');
+  });
+  retry.host['config.get'] = async () => ({ provider: 'azure', azureApiKey: 'az-key', azureRegion: 'eastasia' });
+  assert.deepEqual(await translate(retry.enso, 'Hello', undefined, FAST), { text: '译文' });
+  assert.equal(calls, 3);
+
+  const fallbackCalls = [];
+  const down = await fakeEnso(async (url) => {
+    fallbackCalls.push(url);
+    if (url.startsWith('https://api.cognitive.microsofttranslator.com/')) return { status: 502, headers: {}, body: '' };
+    return okBody('回退译文');
+  });
+  down.host['config.get'] = async () => ({ provider: 'azure', azureApiKey: 'az-key', azureRegion: 'eastasia' });
+  const result = await translate(down.enso, 'Hello', undefined, FAST);
+  assert.equal(result.text, '回退译文');
+  assert.match(result.warning, /Azure 翻译服务暂时不可用（HTTP 502）/);
+  assert.match(result.warning, /已回退默认 B 站翻译/);
+  assert.equal(fallbackCalls.filter((url) => url.startsWith('https://api.cognitive.microsofttranslator.com/')).length, 3);
+});
+
+test('Azure 批量翻译按 100 段与 50000 字符分批并保持顺序', async () => {
+  const calls = [];
+  const { enso, host } = await fakeEnso(async (_url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body.map((item) => item.Text));
+    return azureOk(body.map((item) => `译:${item.Text}`));
+  });
+  host['config.get'] = async () => ({ provider: 'azure', azureApiKey: 'az-key', azureRegion: 'eastasia' });
+  const texts = Array.from({ length: 101 }, (_, i) => `t${i}`);
+  const result = await translateBatch(enso, texts, '中文');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].length, 100);
+  assert.equal(calls[1].length, 1);
+  assert.equal(result.texts.length, 101);
+  assert.equal(result.texts[0], '译:t0');
+  assert.equal(result.texts[100], '译:t100');
+
+  calls.length = 0;
+  const long = await translateBatch(enso, ['a'.repeat(30000), 'b'.repeat(30000)], '中文');
+  assert.equal(calls.length, 2);
+  assert.equal(long.texts.length, 2);
+});
+
+test('单段超长文本单独发送，不拆段也不丢原文', async () => {
+  const calls = [];
+  const { enso, host } = await fakeEnso(async (_url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body.q);
+    return googleOk(body.q.map((text) => `译:${text.length}`));
+  });
+  host['config.get'] = async () => ({ provider: 'google', googleApiKey: 'k' });
+  const result = await translateBatch(enso, ['x'.repeat(6000)], '中文');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], ['x'.repeat(6000)]);
+  assert.deepEqual(result.texts, ['译:6000']);
+});
+
+test('translateBatch 拒绝空数组、空白段和非字符串，不发请求', async () => {
+  const calls = [];
+  const { enso, host } = await fakeEnso(async () => {
+    calls.push(1);
+    return okBody('不该到这');
+  });
+  host['config.get'] = async () => ({ provider: 'google', googleApiKey: 'k' });
+  for (const texts of [[], ['a', ''], ['a', '   '], ['a', 1], 'not-array']) {
+    await assert.rejects(translateBatch(enso, texts, '中文'), { message: '没有可翻译的文本' });
+  }
+  assert.equal(calls.length, 0);
 });
