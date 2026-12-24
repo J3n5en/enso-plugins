@@ -2,7 +2,7 @@
 
 把模型的思考过程和回复正文译成目标语言。原文仍由 EnsoCode 显示，译文紧跟在后面。
 
-翻译请求发往 B 站 Index-Translate 的免费接口，同时最多 3 个。上游返回 500 / 502 / 503 / 504 / 429 或网络连接失败时自动重试 2 次（退避 1 秒、2 秒），单次请求最长 60 秒，整次翻译最长约 110 秒；请求无响应超时、4xx 和调用被取消时不重试。仍失败时译文位置会显示原因和可点击的「重试」。
+默认使用 B 站 Index-Translate 的免费接口，也可以改选 Google Cloud Translation v2（Basic，API Key）或 Azure AI Translator v3（Key + Region）。可选服务失败或未配置密钥时会自动回退默认接口，并在译文上方显示中文提示。翻译请求同时最多 3 个（Google、Azure 为 2 个）。上游返回 500 / 502 / 503 / 504 / 429 或网络连接失败时自动重试 2 次（退避 1 秒、2 秒），单次请求最长 60 秒，整次翻译最长约 110 秒；请求无响应超时、4xx 和调用被取消时不重试。仍失败时译文位置会显示原因和可点击的「重试」。
 
 ## 设置
 
@@ -11,11 +11,42 @@
 | 翻译思考过程 | 关闭后思考正文只显示原文 | 开 |
 | 翻译回复正文 | `关闭` / `手动` / `自动` | 手动 |
 | 目标语言 | 中文、英文、日文、韩文、法文、德文、西班牙文、俄文 | 中文 |
-| 翻译模型 | Index-Translate 35B / 9B / 2B | 35B |
+| 翻译服务 | B 站 Index-Translate / Google Cloud Translation v2 / Azure AI Translator v3 | B 站 Index-Translate |
+| 翻译模型 | Index-Translate 35B / 9B / 2B，仅 B 站使用 | 35B |
+| Google 翻译 API Key | Google Cloud Translation v2 的 API Key | 空 |
+| Azure 翻译 API Key | Azure AI Translator 的订阅密钥 | 空 |
+| Azure 翻译区域（Region） | Azure 资源所在区域，例如 `eastasia`，必填（全局单服务资源也需填写） | 空 |
 
 回复正文为「自动」时默认显示译文，为「手动」时默认不显示。回复下方的「翻译 / 显示原文」只作用于这一条消息。「关闭」时不显示按钮，也不追加译文。整段按与思考过程相同的规则判定后没有任何可译段落时，也不显示按钮。只有正文定稿后才翻译，流式输出中不请求。
 
 配置由后台读取。界面缓存几秒，之后新渲染的内容使用新配置。
+
+## 翻译服务
+
+### B 站 Index-Translate（默认）
+
+继续使用 `https://index-translate.bilibili.com/v1/chat/completions` 的免费公共模型，行为与旧版一致，不需要密钥。
+
+### Google Cloud Translation v2（Basic）
+
+- 请求 `https://translation.googleapis.com/language/translate/v2`，API Key 通过 `x-goog-api-key` 请求头传递，不放进 URL。
+- 文本按 `q` 数组批量发送，`format` 为 `text`，自动检测源语言。每批最多 128 段、合计约 5000 字符；单个超长段落会单独发送，超过上游上限时由服务返回错误并回退。
+- 目标语言代码：中文 `zh-CN`，英文 `en`，日文 `ja`，韩文 `ko`，法文 `fr`，德文 `de`，西班牙文 `es`，俄文 `ru`。
+- 401 / 400（API Key 无效）、403（权限或每日配额）、429（频率或配额）都会给出对应的中文原因。
+
+### Azure AI Translator v3
+
+- 请求 `https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to=...`，请求头带 `Ocp-Apim-Subscription-Key` 与 `Ocp-Apim-Subscription-Region`。
+- 请求体是 `[{ "Text": "..." }]` 数组，响应按相同顺序返回译文。每批最多 100 段、合计不超过 50000 字符；单个超长段落会单独发送。
+- 目标语言代码：中文 `zh-Hans`，其余与 Google 相同（`en` / `ja` / `ko` / `fr` / `de` / `es` / `ru`）。
+- 401（API Key 无效）、403（Key 或 Region 不匹配）、429（频率或配额）都会给出对应的中文原因。
+
+### 密钥与回退
+
+- API Key 通过宿主配置项的 `secret` 能力保存（配置文件权限 0600），不会出现在普通设置返回值、日志或界面里；设置页只显示是否已填写。
+- 选择 Google 或 Azure 后，未填写 Key（Azure 还需要 Region）会在发起请求前直接回退默认接口并提示去设置里填写。
+- 主进程把整次翻译预算分成两半：优先服务最多使用约 55 秒，失败后使用剩余时间回退默认接口。回退成功时译文上方显示「XX 失败：原因；已回退默认 B 站翻译」；回退也失败时抛出同时包含两边原因的错误。
+- 只使用官方 API，不包含非官方免 Key 端点。请求失败、限流或超时时不会静默失败。
 
 ## 结构保护
 
@@ -37,3 +68,4 @@
 - 占比的分母只算字母，不算数字、空白和标点。
 - 回复叶子依赖宿主的 `message.leaf` 挂点。更早的宿主会忽略正文翻译，思考翻译仍然可用。
 - 代码块整段不翻译。思考过程里的行内代码不会单独占位，只有回复正文会。
+- 批量翻译接口（`translateBatch`）供主进程分批使用；界面仍按段落逐个调用，并保留现有的分段与占位符保护。

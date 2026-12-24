@@ -326,8 +326,8 @@ export function hasTranslatable(text, targetLanguage) {
   return segment(text, false, targetLanguage).some((block) => block.kind === 'prose');
 }
 
-export function translationKey(model, target, text) {
-  return `${model}\0${target}\0${text}`;
+export function translationKey(provider, model, target, text) {
+  return `${provider}\0${model}\0${target}\0${text}`;
 }
 
 export function isUnchanged(source, translated) {
@@ -386,10 +386,12 @@ const DEFAULT_SETTINGS = {
   bodyMode: '手动',
   targetLanguage: '中文',
   model: 'Index-Translate-35B-A3B',
+  provider: 'bilibili',
 };
 const BODY_MODES = ['关闭', '手动', '自动'];
 const LANGUAGES = ['中文', '英文', '日文', '韩文', '法文', '德文', '西班牙文', '俄文'];
 const MODELS = ['Index-Translate-35B-A3B', 'Index-Translate-9B', 'Index-Translate-2B'];
+const PROVIDERS = ['bilibili', 'google', 'azure'];
 
 function coerceSettings(value) {
   const source = value && typeof value === 'object' ? value : {};
@@ -398,6 +400,7 @@ function coerceSettings(value) {
     bodyMode: BODY_MODES.includes(source.bodyMode) ? source.bodyMode : DEFAULT_SETTINGS.bodyMode,
     targetLanguage: LANGUAGES.includes(source.targetLanguage) ? source.targetLanguage : DEFAULT_SETTINGS.targetLanguage,
     model: MODELS.includes(source.model) ? source.model : DEFAULT_SETTINGS.model,
+    provider: PROVIDERS.includes(source.provider) ? source.provider : DEFAULT_SETTINGS.provider,
   };
 }
 
@@ -459,7 +462,9 @@ function load(key, text, target, dispatch) {
       .then((res) => {
         const translated = res && typeof res.text === 'string' ? res.text.trim() : '';
         if (!translated) throw new Error('翻译结果为空');
-        cache.set(key, { status: 'done', text: translated });
+        const warning =
+          res && typeof res.warning === 'string' && res.warning.trim() ? res.warning.trim() : undefined;
+        cache.set(key, warning ? { status: 'done', text: translated, warning } : { status: 'done', text: translated });
       })
       .catch((error) => {
         cache.set(key, { status: 'error', message: failureText(error) });
@@ -497,6 +502,7 @@ const retryStyle = {
   textDecoration: 'underline',
 };
 const failureStyle = { color: 'var(--muted-foreground)', display: 'block', marginTop: 4, paddingLeft: 8 };
+const warningStyle = { color: 'var(--muted-foreground)', fontSize: 12, display: 'block', marginBottom: 4 };
 const actionStyle = {
   background: 'transparent',
   border: 'none',
@@ -539,8 +545,8 @@ export function onLoad(enso) {
     return visibility.shown(sessionId, messageIndex, bodyMode);
   }
 
-  function Translation({ cacheText, slots, model, target, Markdown }) {
-    const key = translationKey(model, target, cacheText);
+  function Translation({ cacheText, slots, provider, model, target, Markdown }) {
+    const key = translationKey(provider, model, target, cacheText);
     const [entry, setEntry] = useState(null);
     useEffect(() => {
       const unsub = subscribe(key, setEntry);
@@ -550,17 +556,18 @@ export function onLoad(enso) {
     }, [key, cacheText, target]);
 
     if (entry?.status === 'done') {
-      if (isUnchanged(cacheText, entry.text)) return null;
+      const warning = entry.warning ? h('div', { style: warningStyle }, entry.warning) : null;
+      if (isUnchanged(cacheText, entry.text)) return warning;
       const restored = slots ? restore(entry.text, slots) : entry.text;
       if (restored == null) {
         if (!entry.warned) {
           entry.warned = true;
           console.warn('[enso.translate] 占位符校验失败，已隐藏译文');
         }
-        return null;
+        return warning;
       }
       const body = Markdown ? h(Markdown, { text: restored }) : restored;
-      return h('div', { style: translatedStyle }, body);
+      return h('div', { style: translatedStyle }, warning, body);
     }
     if (entry?.status === 'error') {
       return h(
@@ -585,13 +592,13 @@ export function onLoad(enso) {
     return null;
   }
 
-  function Block({ source, kind, final, model, target }) {
+  function Block({ source, kind, final, provider, model, target }) {
     const show = kind === 'prose' && final;
     return h(
       'div',
       { style: blockStyle },
       h('div', null, source),
-      show ? h(Translation, { cacheText: source, model, target }) : null,
+      show ? h(Translation, { cacheText: source, provider, model, target }) : null,
     );
   }
 
@@ -610,6 +617,7 @@ export function onLoad(enso) {
           source: part.source,
           kind: part.kind,
           final: part.final,
+          provider: settings.provider,
           model: settings.model,
           target: settings.targetLanguage,
         }),
@@ -632,6 +640,7 @@ export function onLoad(enso) {
     return h(Translation, {
       cacheText: plan.text,
       slots: plan.slots,
+      provider: settings.provider,
       model: settings.model,
       target: settings.targetLanguage,
       Markdown,

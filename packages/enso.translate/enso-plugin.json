@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "enso.translate",
   "name": "双语对照翻译",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "icon": "icon.svg",
   "description": "把思考过程和回复正文译成目标语言，原文下面紧跟译文。代码、链接、路径和公式保持原样。",
   "engines": {
@@ -12,7 +12,11 @@
   "renderer": "ui.js",
   "permissions": ["net.fetch", "ui.slot"],
   "net": {
-    "domains": ["index-translate.bilibili.com"]
+    "domains": [
+      "index-translate.bilibili.com",
+      "translation.googleapis.com",
+      "api.cognitive.microsofttranslator.com"
+    ]
   },
   "contributes": {
     "methods": [
@@ -43,12 +47,40 @@
         "default": "中文"
       },
       {
+        "key": "provider",
+        "title": "翻译服务",
+        "description": "默认使用 B 站 Index-Translate 免费接口。选择 Google 或 Azure 后需填写对应 API Key；失败时会自动回退默认接口并提示。",
+        "type": "enum",
+        "options": ["B 站 Index-Translate（默认）", "Google Cloud Translation v2", "Azure AI Translator v3"],
+        "default": "B 站 Index-Translate（默认）"
+      },
+      {
         "key": "model",
         "title": "翻译模型",
-        "description": "B 站 Index-Translate 免费公共模型",
+        "description": "仅在翻译服务为 B 站 Index-Translate 时使用",
         "type": "enum",
         "options": ["Index-Translate-35B-A3B", "Index-Translate-9B", "Index-Translate-2B"],
         "default": "Index-Translate-35B-A3B"
+      },
+      {
+        "key": "googleApiKey",
+        "title": "Google 翻译 API Key",
+        "description": "Google Cloud Translation v2（Basic）的 API Key。在 Google Cloud 控制台启用 Cloud Translation API 并创建 API Key 后填入。只保存在本机插件配置，界面不回显。",
+        "type": "string",
+        "secret": true
+      },
+      {
+        "key": "azureApiKey",
+        "title": "Azure 翻译 API Key",
+        "description": "Azure AI Translator 的订阅密钥。在 Azure 门户的 Translator 资源「密钥和终结点」里获取。只保存在本机插件配置，界面不回显。",
+        "type": "string",
+        "secret": true
+      },
+      {
+        "key": "azureRegion",
+        "title": "Azure 翻译区域（Region）",
+        "description": "Azure AI Translator 资源所在的区域（Region），例如 eastasia、westus2；必填，全局单服务资源也需填写对应区域。",
+        "type": "string"
       }
     ]
   }
