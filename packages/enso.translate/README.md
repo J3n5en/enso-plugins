@@ -15,7 +15,7 @@
 | 翻译模型 | Index-Translate 35B / 9B / 2B，仅 B 站使用 | 35B |
 | Google 翻译 API Key | Google Cloud Translation v2 的 API Key | 空 |
 | Azure 翻译 API Key | Azure AI Translator 的订阅密钥 | 空 |
-| Azure 翻译区域（Region） | Azure 资源所在区域，例如 `eastasia` | 空 |
+| Azure 翻译区域（Region） | Azure 资源所在区域，例如 `eastasia`，必填（全局单服务资源也需填写） | 空 |
 
 回复正文为「自动」时默认显示译文，为「手动」时默认不显示。回复下方的「翻译 / 显示原文」只作用于这一条消息。「关闭」时不显示按钮，也不追加译文。整段按与思考过程相同的规则判定后没有任何可译段落时，也不显示按钮。只有正文定稿后才翻译，流式输出中不请求。
 

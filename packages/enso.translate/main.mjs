@@ -409,17 +409,20 @@ async function request(enso, provider, requestInit, { timeoutMs, delays, deadlin
   const limiter = LIMITERS[provider.id];
   for (let attempt = 0; ; attempt += 1) {
     if (signal?.aborted) throw aborted();
-    const remaining = deadlineMs - (Date.now() - start);
     let res = null;
     try {
       res = await limiter(
-        () =>
-          guard(
+        () => {
+          // 排队等并发名额也花总预算；拿到名额后再算剩余时间，用完就超时且不发请求
+          const remaining = deadlineMs - (Date.now() - start);
+          if (remaining <= 0) throw new Error(provider.timeoutMessage);
+          return guard(
             enso.net.fetch(requestInit.url, requestInit.init),
             Math.min(timeoutMs, remaining),
             signal,
             () => new Error(provider.timeoutMessage),
-          ),
+          );
+        },
         signal,
       );
     } catch (error) {

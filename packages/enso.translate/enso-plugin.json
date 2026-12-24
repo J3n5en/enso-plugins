@@ -79,7 +79,7 @@
       {
         "key": "azureRegion",
         "title": "Azure 翻译区域（Region）",
-        "description": "Azure AI Translator 资源所在的区域（Region），例如 eastasia、westus2；多服务或区域资源必填。",
+        "description": "Azure AI Translator 资源所在的区域（Region），例如 eastasia、westus2；必填，全局单服务资源也需填写对应区域。",
         "type": "string"
       }
     ]
