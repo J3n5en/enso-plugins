@@ -37,17 +37,44 @@ test.afterEach(() => {
 function boot(call) {
   let stopped = false;
   const nodes = new Map();
+  const created = [];
+  const appended = [];
+  const listeners = new Map();
   const byId = (id) => nodes.get(id) ?? nodes.set(id, fakeNode(id)).get(id);
-  const document = fakeNode('document');
+  const mk = (id = '') => {
+    const n = fakeNode(id);
+    n.remove = () => {
+      if (n.id) nodes.delete(n.id);
+      const i = appended.indexOf(n);
+      if (i >= 0) appended.splice(i, 1);
+    };
+    return n;
+  };
+  const document = mk('document');
+  const body = mk('body');
+  body.append = (node) => {
+    appended.push(node);
+    if (node?.id) nodes.set(node.id, node);
+  };
   Object.assign(document, {
     getElementById: byId,
     querySelector: () => null,
     querySelectorAll: () => [],
-    createElement: () => fakeNode(),
-    body: fakeNode('body'),
-    documentElement: fakeNode('html'),
+    createElement: () => {
+      const n = mk();
+      created.push(n);
+      return n;
+    },
+    body,
+    documentElement: mk('html'),
     visibilityState: 'visible',
     hasFocus: () => true,
+    addEventListener: (type, fn) => {
+      const arr = listeners.get(type) ?? [];
+      arr.push(fn);
+      listeners.set(type, arr);
+    },
+    removeEventListener() {},
   });
   const mem = new Map();
   const ctx = {
@@ -61,17 +88,25 @@ function boot(call) {
     clearTimeout,
     setInterval: () => 0,
     clearInterval() {},
-    addEventListener() {},
+    addEventListener: document.addEventListener,
     removeEventListener() {},
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     navigator: { userAgent: 'test' },
+    getSelection: () => '',
+    innerWidth: 800,
+    innerHeight: 600,
+    IntersectionObserver: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
     console,
   };
   ctx.window = ctx;
   ctx.window.enso = { call: (...a) => (stopped ? new Promise(() => {}) : call(...a)) };
   createContext(ctx);
   runInContext(script, ctx);
-  const app = { $: byId, stop: () => (stopped = true) };
+  const app = { $: byId, stop: () => (stopped = true), ctx, created, appended, listeners };
   running.add(app);
   return app;
 }
@@ -159,4 +194,116 @@ test('会话列表连续失败：自动重试有上限，最后显示原因和�
   await sleep(100);
   assert.equal(tries, 4);
   assert.match($('dialogs').innerHTML, /data-act="dialogs"/);
+});
+
+test('Mini App 按钮有标识，点击提示后走系统浏览器；右键菜单新增转发/置顶/复制链接/投票', async () => {
+  const calls = [];
+  const me = { id: '42', name: 'Me', phone: '', username: '', photo: false, premium: false };
+  const webapp = { t: '打开小程序', k: 'web_app', u: 'https://t.me/bot/app?startapp=1', webApp: true };
+  const simple = { t: '打开网页', k: 'simple_web_view', u: 'https://example.com/page', simpleWebView: true };
+  const msgs = [
+    { id: 1, date: 1_700_000_001, out: false, from: '7', name: 'U7', text: 'hi', kb: [[webapp, simple]] },
+    { id: 2, date: 1_700_000_002, out: false, from: '7', name: 'U7', text: '投票', media: { type: 'other', poll: true, question: '选哪个', label: '📊 投票：选哪个' } },
+  ];
+  const { $, ctx, appended, created, listeners } = boot(async (method, args) => {
+    calls.push({ method, args });
+    if (method === 'state') return { ...base, status: 'ready', me };
+    if (method === 'poll') return idle();
+    if (method === 'watches') return { items: [] };
+    if (method === 'dialogs') return { items: [{ id: '7', title: '测试群', kind: 'group', unread: 0, mentions: 0, date: 1_700_000_000, last: 'hi', canSend: true, muted: false, pinned: false }], more: false, folders: [] };
+    if (method === 'history') return { items: msgs, more: false };
+    if (method === 'avatars') return {};
+    if (method === 'read') return { ok: true };
+    if (method === 'open') return { ok: true, kind: 'url' };
+    if (method === 'mute') return { ok: true, muted: true };
+    if (method === 'pinDialog') return { ok: true, pinned: true };
+    if (method === 'markUnread') return { ok: true, unread: true };
+    if (method === 'pollResults') return { poll: { question: '选哪个', closed: false, multiple: false, totalVoters: 2, options: [{ i: 0, text: '火锅', voters: 1, percent: 50 }, { i: 1, text: '寿司', voters: 1, percent: 50 }] } };
+    throw new Error(`未预期的调用 ${method}`);
+  });
+  await until(() => /测试群/.test($('dialogs').innerHTML));
+  await ctx.openChat('7');
+  const html = $('msgs').innerHTML;
+  assert.match(html, /Mini App/);
+  assert.match(html, /data-act="press"/);
+
+  await ctx.press({ dataset: { id: '1', r: '0', c: '0' }, classList: { add() {}, remove() {} } });
+  assert.equal(calls.find((c) => c.method === 'open')?.args.url, 'https://t.me/bot/app?startapp=1');
+  assert.ok(created.some((n) => /Mini App/.test(n.textContent ?? '')));
+
+  await ctx.openCtx(2, 10, 10);
+  const pollMenu = appended.find((n) => n.id === 'ctx');
+  assert.match(pollMenu.innerHTML, /查看投票/);
+  assert.match(pollMenu.innerHTML, /转发/);
+  assert.match(pollMenu.innerHTML, /置顶/);
+  assert.match(pollMenu.innerHTML, /复制链接/);
+
+  await ctx.openCtx(1, 10, 10);
+  const normalMenu = appended.find((n) => n.id === 'ctx');
+  assert.doesNotMatch(normalMenu.innerHTML, /查看投票/);
+  assert.match(normalMenu.innerHTML, /转发/);
+
+  await ctx.openDialogCtx('7', 10, 10);
+  const dlgMenu = appended.find((n) => n.id === 'ctx');
+  assert.match(dlgMenu.innerHTML, /静音/);
+  assert.match(dlgMenu.innerHTML, /置顶/);
+  assert.match(dlgMenu.innerHTML, /标为未读/);
+
+  // 点会话右键菜单里的「标为未读」会调用后端并更新本地状态
+  const clickListener = (listeners.get('click') ?? []).find((fn) => String(fn).includes('markunread'));
+  const t = fakeNode();
+  t.dataset = { act: 'markunread', chat: '7' };
+  t.closest = (sel) => (sel.startsWith('[data-href]') ? t : null);
+  const target = { closest: (sel) => (sel.startsWith('[data-href]') ? t : null) };
+  await clickListener({ target });
+  await sleep(20);
+  assert.ok(calls.some((c) => c.method === 'markUnread' && c.args.chat === '7'));
+
+  await ctx.openPoll(2);
+  await sleep(20);
+  assert.ok(calls.some((c) => c.method === 'pollResults' && c.args.id === 2));
+  const pollBox = appended.find((n) => n.id === 'ctx');
+  assert.match(pollBox.innerHTML, /火锅/);
+  assert.match(pollBox.innerHTML, /寿司/);
+});
+
+test('入群深链先弹确认框，确认后才带 confirm 重新调用 open', async () => {
+  const calls = [];
+  const me = { id: '42', name: 'Me', phone: '', username: '', photo: false, premium: false };
+  let opens = 0;
+  const { ctx, appended, listeners } = boot(async (method, args) => {
+    calls.push({ method, args });
+    if (method === 'state') return { ...base, status: 'ready', me };
+    if (method === 'poll') return idle();
+    if (method === 'watches') return { items: [] };
+    if (method === 'dialogs') return { items: [], more: false, folders: [] };
+    if (method === 'avatars') return { items: [] };
+    if (method === 'open') {
+      opens++;
+      if (args.confirm === true) return { ok: true, kind: 'join', joined: true };
+      return { ok: true, kind: 'join', requiresConfirm: true, invite: 'InviteHash', title: '邀请群', participants: 12, megagroup: true };
+    }
+    throw new Error(`未预期的调用 ${method}`);
+  });
+  await until(() => calls.some((c) => c.method === 'dialogs'));
+  await ctx.openLink('https://t.me/+InviteHash');
+  const box = appended.find((n) => n.id === 'ctx');
+  assert.ok(box, '应弹出确认框');
+  assert.match(box.innerHTML, /确认后将加入/);
+  assert.match(box.innerHTML, /邀请群/);
+  assert.match(box.innerHTML, /data-act="joinok"/);
+  assert.equal(opens, 1, '首次只请求 open，不应入群');
+  assert.ok(!calls.some((c) => c.method === 'open' && c.args.confirm), '首次不应带 confirm');
+
+  const click = (listeners.get('click') ?? []).find((fn) => String(fn).includes("case 'joinok'"));
+  assert.ok(click, '点击处理里应有 joinok 分支');
+  const btn = fakeNode();
+  btn.dataset = { act: 'joinok', url: 'https://t.me/+InviteHash' };
+  btn.closest = (sel) => (sel.startsWith('[data-href]') ? btn : null);
+  await click({ target: { closest: (sel) => (sel.startsWith('[data-href]') ? btn : null) } });
+  await until(() => calls.some((c) => c.method === 'open' && c.args.confirm === true));
+  assert.ok(
+    calls.some((c) => c.method === 'open' && c.args.confirm === true && c.args.url === 'https://t.me/+InviteHash'),
+    '确认后应带 confirm 重新调用',
+  );
 });
