@@ -2195,3 +2195,28 @@ test('菜单按钮：默认关不调用 setChatMenuButton；开启 commands/web_
   await runPoll(t);
   assert.equal(t.of('setChatMenuButton').length, count, '恢复默认后不再调用');
 });
+
+test('web_app 按钮只能在私聊打开：群聊目标提前拒绝，私聊照常', async () => {
+  const t = await setup();
+  await t.pair();
+  await runPoll(t);
+  const view = await t.handlers.renderer.pair({}, { sessionId: 's1' });
+  const chat = { id: -100, type: 'supergroup', title: 'G' };
+  t.message(`/start@enso_bot ${view.pairing.code}`, { chat });
+  await runPoll(t);
+  assert.ok(t.of('sendMessage').some((c) => /已绑定/.test(c.body.text ?? '')), '群已绑定');
+  const markup = { inline_keyboard: [[{ text: 'App', web_app: { url: 'https://app.example.com' } }]] };
+  const sent = t.of('sendMessage').length;
+  // Telegram 只允许 InlineKeyboardButton.web_app 出现在私聊里：群/频道目标必须提前拒绝，不能发出去等 400
+  await assert.rejects(
+    t.handlers.tools.telegram_reply({ text: '打开控制台', target: '-100', reply_markup: markup }, { sessionId: 's1' }),
+    /web_app.*私聊/
+  );
+  assert.equal(t.of('sendMessage').length, sent, '被拒绝时不发半条消息');
+  // 同样的按钮发到私聊照常
+  const r = await t.handlers.tools.telegram_reply({ text: '打开控制台', target: '42', reply_markup: markup }, { sessionId: 's1' });
+  assert.match(r, /含按钮/);
+  const last = t.of('sendMessage').at(-1).body;
+  assert.equal(last.chat_id, 42);
+  assert.equal(last.reply_markup.inline_keyboard[0][0].web_app.url, 'https://app.example.com');
+});
