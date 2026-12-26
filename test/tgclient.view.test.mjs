@@ -266,3 +266,44 @@ test('Mini App 按钮有标识，点击提示后走系统浏览器；右键菜�
   assert.match(pollBox.innerHTML, /火锅/);
   assert.match(pollBox.innerHTML, /寿司/);
 });
+
+test('入群深链先弹确认框，确认后才带 confirm 重新调用 open', async () => {
+  const calls = [];
+  const me = { id: '42', name: 'Me', phone: '', username: '', photo: false, premium: false };
+  let opens = 0;
+  const { ctx, appended, listeners } = boot(async (method, args) => {
+    calls.push({ method, args });
+    if (method === 'state') return { ...base, status: 'ready', me };
+    if (method === 'poll') return idle();
+    if (method === 'watches') return { items: [] };
+    if (method === 'dialogs') return { items: [], more: false, folders: [] };
+    if (method === 'avatars') return { items: [] };
+    if (method === 'open') {
+      opens++;
+      if (args.confirm === true) return { ok: true, kind: 'join', joined: true };
+      return { ok: true, kind: 'join', requiresConfirm: true, invite: 'InviteHash', title: '邀请群', participants: 12, megagroup: true };
+    }
+    throw new Error(`未预期的调用 ${method}`);
+  });
+  await until(() => calls.some((c) => c.method === 'dialogs'));
+  await ctx.openLink('https://t.me/+InviteHash');
+  const box = appended.find((n) => n.id === 'ctx');
+  assert.ok(box, '应弹出确认框');
+  assert.match(box.innerHTML, /确认后将加入/);
+  assert.match(box.innerHTML, /邀请群/);
+  assert.match(box.innerHTML, /data-act="joinok"/);
+  assert.equal(opens, 1, '首次只请求 open，不应入群');
+  assert.ok(!calls.some((c) => c.method === 'open' && c.args.confirm), '首次不应带 confirm');
+
+  const click = (listeners.get('click') ?? []).find((fn) => String(fn).includes("case 'joinok'"));
+  assert.ok(click, '点击处理里应有 joinok 分支');
+  const btn = fakeNode();
+  btn.dataset = { act: 'joinok', url: 'https://t.me/+InviteHash' };
+  btn.closest = (sel) => (sel.startsWith('[data-href]') ? btn : null);
+  await click({ target: { closest: (sel) => (sel.startsWith('[data-href]') ? btn : null) } });
+  await until(() => calls.some((c) => c.method === 'open' && c.args.confirm === true));
+  assert.ok(
+    calls.some((c) => c.method === 'open' && c.args.confirm === true && c.args.url === 'https://t.me/+InviteHash'),
+    '确认后应带 confirm 重新调用',
+  );
+});

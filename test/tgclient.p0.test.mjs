@@ -140,7 +140,9 @@ async function setup(seed) {
         return new Api.Updates({ updates: [], users: [], chats: [new Api.Channel({ id: 777n, accessHash: 1n, title: '邀请群', megagroup: true })], date: 1, seq: 1 });
       }
       if (cn === 'messages.CheckChatInvite') {
-        return new Api.ChatInviteAlready({ chat: new Api.Channel({ id: 777n, accessHash: 1n, title: '邀请群', megagroup: true }) });
+        if (req.hash === 'AlreadyHash')
+          return new Api.ChatInviteAlready({ chat: new Api.Channel({ id: 777n, accessHash: 1n, title: '邀请群', megagroup: true }) });
+        return new Api.ChatInvite({ title: '邀请群', about: '测试群', participantsCount: 5, megagroup: true });
       }
       return {};
     },
@@ -298,7 +300,17 @@ test('agent 工具：按按钮、编辑、删除、表情、转发、置顶（�
     env.put(42, 30, { out: true, text: '我的消息' });
     env.put(42, 31, { out: false, text: '别人的消息' });
   }, async (t) => {
-    const pressed = await t.tool('tg_press_button', { chat: '42', id: 10, row: 0, col: 0 });
+    await assert.rejects(t.tool('tg_press_button', { chat: '42', id: 10, row: 0, col: 0 }), (e) => {
+      assert.match(e.message, /回调/);
+      assert.match(e.message, /付款|入群|授权/);
+      assert.match(e.message, /confirm: true/);
+      return true;
+    });
+    assert.ok(
+      !t.calls.some((c) => c.kind === 'invoke' && c.req.className === 'messages.GetBotCallbackAnswer'),
+      '缺 confirm 不应触发回调',
+    );
+    const pressed = await t.tool('tg_press_button', { chat: '42', id: 10, row: 0, col: 0, confirm: true });
     assert.equal(pressed.text, '按下成功');
     const cb = t.calls.find((c) => c.kind === 'invoke' && c.req.className === 'messages.GetBotCallbackAnswer');
     assert.deepEqual(Buffer.from(cb.req.data), Buffer.from('cb'));
@@ -409,11 +421,33 @@ test('open 深链：resolve / openmessage / join / t.me/c / startapp', () =>
     assert.equal(priv.chat.id, '-100123');
     assert.equal(priv.messageId, 45);
 
-    const join = await t.call('open', { url: 'https://t.me/+InviteHash' });
+    const askJoin = await t.call('open', { url: 'https://t.me/+InviteHash' });
+    assert.equal(askJoin.kind, 'join');
+    assert.equal(askJoin.requiresConfirm, true);
+    assert.equal(askJoin.title, '邀请群');
+    assert.equal(askJoin.participants, 5);
+    assert.ok(
+      !t.calls.some((c) => c.kind === 'invoke' && c.req.className === 'messages.ImportChatInvite'),
+      '首次 open 不应入群',
+    );
+    const join = await t.call('open', { url: 'https://t.me/+InviteHash', confirm: true });
     assert.equal(join.kind, 'join');
+    assert.equal(join.joined, true);
     assert.equal(join.chat.title, '邀请群');
     const imp = t.calls.find((c) => c.kind === 'invoke' && c.req.className === 'messages.ImportChatInvite');
     assert.equal(imp.req.hash, 'InviteHash');
+
+    // t.me/joinchat 和 tg://join 也是先确认再入群
+    for (const u of ['https://t.me/joinchat/JoinHash', 'tg://join?invite=JoinHash']) {
+      const r = await t.call('open', { url: u });
+      assert.equal(r.requiresConfirm, true, u);
+      assert.equal(r.invite, 'JoinHash', u);
+    }
+    // 已经在群里时直接返回，不重复提示
+    const already = await t.call('open', { url: 'https://t.me/+AlreadyHash' });
+    assert.equal(already.kind, 'join');
+    assert.equal(already.already, true);
+    assert.equal(already.chat.title, '邀请群');
 
     await assert.rejects(t.call('open', { url: 'tg://unknown?x=1' }), /不支持/);
     await assert.rejects(t.call('open', { url: 'file:///etc/passwd' }), /只能打开/);
