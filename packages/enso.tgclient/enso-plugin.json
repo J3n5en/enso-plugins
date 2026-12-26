@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "enso.tgclient",
   "name": "Telegram 客户端",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "icon": "icon.svg",
   "description": "在侧栏里用手机号登录自己的 Telegram 账号，像官方客户端一样聊天：会话列表与聊天分组、论坛话题、实时收发、相册、边下边播视频、表情与贴纸面板、编辑、回复、表情回应、转发、置顶、投票、已读详情、切换发言身份、机器人按钮与键盘（含 Mini App / 简易网页按钮与回传数据）、会话静音与未读标记、t.me 深链、新消息系统通知；附带 Agent 工具，可查聊天、读写消息、发图片、按按钮、编辑、转发、置顶、投票等操作、订阅新消息。支持 socks5 与 MTProxy 代理。",
   "engines": {
@@ -580,7 +580,7 @@
       },
       {
         "name": "tg_press_button",
-        "description": "Press an inline callback button on a Telegram message as the user's own account. Use tg_get_messages to see the message's kb buttons (row/col are 0-based). Only callback buttons are supported; URL and Mini App buttons should be opened from the sidebar.",
+        "description": "Press an inline callback button on a Telegram message as the user's own account. Use tg_get_messages to see the message's kb buttons (row/col are 0-based). Only callback buttons are supported; URL and Mini App buttons should be opened from the sidebar. Pressing a callback can trigger real side effects (payment, joining, authorization), so it requires confirm: true; without it the tool returns the button text/type and does nothing.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -599,6 +599,10 @@
             "col": {
               "type": "integer",
               "description": "Zero-based button column"
+            },
+            "confirm": {
+              "type": "boolean",
+              "description": "Must be true to actually press the button; omit it to preview the button text/type without triggering the callback"
             }
           },
           "required": ["id", "row", "col"]

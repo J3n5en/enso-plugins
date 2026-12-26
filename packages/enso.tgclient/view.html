@@ -1568,9 +1568,30 @@
       async function openLink(url, kind) {
         try {
           const r = await call('open', { url, ...(kind ? { kind } : {}) });
+          if (r?.requiresConfirm) return openJoinConfirm(url, kind, r);
           if (r?.chat) return await navigateChat(r.chat, r.messageId);
           return r;
         } catch (e) { fail(e); }
+      }
+      // 入群深链有真实副作用，先弹一次确认，用户点确认后才带 confirm 重新请求
+      function openJoinConfirm(url, kind, info) {
+        closeCtx();
+        closePicker();
+        const box = document.createElement('div');
+        box.id = 'ctx';
+        box.className = 'pop wide';
+        box.dataset.kind = 'join';
+        const title = info.title ? `「${esc(info.title)}」` : '该群组/频道';
+        const meta = [
+          info.broadcast ? '频道' : info.megagroup ? '群组' : null,
+          info.participants != null ? `${info.participants} 位成员` : null,
+        ].filter(Boolean).join(' · ');
+        box.innerHTML = `<div class="rd">确认后将加入${title}${meta ? `（${esc(meta)}）` : ''}，加入后可能会收到该群的消息。</div>
+          <div class="rlist">
+            <button class="mi" data-act="joinok" data-url="${esc(url)}" data-kind="${esc(kind ?? '')}">确认加入</button>
+            <button class="mi" data-act="joincancel">取消</button>
+          </div>`;
+        popAt(box, 12, 12);
       }
       async function press(t) {
         const id = Number(t.dataset.id), row = Number(t.dataset.r), col = Number(t.dataset.c);
@@ -2113,6 +2134,16 @@
           case 'poll': return openPoll(id);
           case 'pollpick': return pickPollOption(t.closest('#ctx'), Number(t.dataset.i));
           case 'pollsubmit': return submitPoll(t.closest('#ctx'));
+          case 'joinok': {
+            closeCtx();
+            return call('open', { url: t.dataset.url, ...(t.dataset.kind ? { kind: t.dataset.kind } : {}), confirm: true })
+              .then((r) => {
+                if (r?.chat) return navigateChat(r.chat, r.messageId);
+                toast(r?.already ? '你已经在这个群/频道里' : '已加入');
+              })
+              .catch(fail);
+          }
+          case 'joincancel': return closeCtx();
           case 'mute':
           case 'unmute': {
             const cid = t.dataset.chat, muted = t.dataset.act === 'mute';

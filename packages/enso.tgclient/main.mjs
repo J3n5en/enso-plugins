@@ -1647,6 +1647,10 @@ function createApp(enso, opts = {}) {
     if (!b) throw new Error('按钮已失效');
     if (BUTTONS[b.className] !== 'cb') throw new Error('暂不支持这种按钮，请在官方客户端操作');
     if (b.requiresPassword) throw new Error('这个按钮需要两步验证密码，请在官方客户端操作');
+    if (args.requireConfirm && args.confirm !== true) {
+      const type = b.className === 'KeyboardButtonGame' ? '游戏按钮' : '回调按钮';
+      throw new Error(`这会给消息按下一个${type}「${b.text ?? ''}」（${b.className}），可能触发付款、入群、授权等真实副作用；确认后请重试并传 confirm: true`);
+    }
     const game = b.className === 'KeyboardButtonGame';
     const r = await c.invoke(new Api.messages.GetBotCallbackAnswer({ peer: peer(chat), msgId: m.id, ...(game ? { game: true } : { data: b.data }) }));
     if (r.url && /^https?:\/\//i.test(r.url)) await enso.ui.openExternal(r.url).catch(() => {});
@@ -2310,7 +2314,7 @@ function createApp(enso, opts = {}) {
     if (!e) throw new Error(`找不到 @${u}`);
     return e;
   }
-  async function openDeepLink(c, link) {
+  async function openDeepLink(c, link, opts = {}) {
     if (link.kind === 'resolve') {
       const e = await entityByRef(c, link.username);
       return { ok: true, kind: 'resolve', chat: chatRefOf(e) };
@@ -2348,6 +2352,27 @@ function createApp(enso, opts = {}) {
       return { ok: true, kind: 'openmessage', chat, messageId };
     }
     if (link.kind === 'join') {
+      const preview = await c.invoke(new Api.messages.CheckChatInvite({ hash: link.invite }));
+      if (preview instanceof Api.ChatInviteAlready) {
+        const chat = keep(preview.chat);
+        return { ok: true, kind: 'join', already: true, joined: false, chat: chatRefOf(chat) };
+      }
+      const peekChat = preview instanceof Api.ChatInvitePeek ? keep(preview.chat) : null;
+      const title = preview.title ?? peekChat?.title ?? '';
+      if (opts.confirm !== true) {
+        return {
+          ok: true,
+          kind: 'join',
+          requiresConfirm: true,
+          invite: link.invite,
+          title,
+          about: preview.about ?? '',
+          participants: preview.participantsCount ?? null,
+          broadcast: !!preview.broadcast,
+          megagroup: !!preview.megagroup,
+          requestNeeded: !!preview.requestNeeded,
+        };
+      }
       let chat = null;
       try {
         const res = await c.invoke(new Api.messages.ImportChatInvite({ hash: link.invite }));
@@ -2355,8 +2380,8 @@ function createApp(enso, opts = {}) {
         chat = chats[0] ? keep(chats[0]) : null;
       } catch (e) {
         if (e?.errorMessage !== 'USER_ALREADY_PARTICIPANT') throw e;
-        const info = await c.invoke(new Api.messages.CheckChatInvite({ hash: link.invite }));
-        const invited = info?.chat;
+        const again = await c.invoke(new Api.messages.CheckChatInvite({ hash: link.invite }));
+        const invited = again?.chat;
         if (invited) chat = keep(invited);
         else throw e;
       }
@@ -2379,7 +2404,7 @@ function createApp(enso, opts = {}) {
     if (connecting) await Promise.race([connecting.catch(() => {}), sleep(12_000)]);
     const c = need();
     try {
-      return await openDeepLink(c, link);
+      return await openDeepLink(c, link, { confirm: args.confirm === true });
     } catch (e) {
       throw new Error(errText(e));
     }
@@ -2643,7 +2668,7 @@ function createApp(enso, opts = {}) {
   tool('tg_press_button', async (args) => {
     const c = await agentClient();
     const chat = await chatOf(c, args.chat);
-    const r = await pressButton(c, { ...args, chat: chat.id });
+    const r = await pressButton(c, { ...args, chat: chat.id, requireConfirm: true });
     return { ok: true, chat: { id: chat.id, title: chat.title }, text: r.text, alert: r.alert };
   });
 
