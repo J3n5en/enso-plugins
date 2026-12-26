@@ -96,6 +96,14 @@
 
 会话里 Agent 提问时，绑定的路由会收到带按钮的提问卡片：点按钮直接作答（★ 为推荐项），或回复卡片消息输入自定义答案。在桌面端或其他路由作答后，卡片会原位更新并清掉按钮。
 
+## 按钮、Web App 与菜单按钮
+
+- Agent 工具 `telegram_reply` 支持可选 `reply_markup`（目前只支持 `inline_keyboard`），按钮可以是 `url`、`web_app`（必须 https://，且只能发到私聊；Telegram 不支持群聊里的 Web App 按钮，群聊目标会被提前拒绝）或 `callback_data`。每次最多 100 个按钮，按钮文字截断到 64 字。
+- `callback_data` 不会原样发给 Telegram：插件把它存进本地状态并换成一个随机的 `cb:<token>`，token 30 天内有效、最多保留最近 500 条。点击回调时按 token 查回原始数据，并校验聊天/话题与路由一致、路由未静音、点击者是管理员或白名单成员（群聊；私聊路由本身已绑定）；不通过就只弹提示、不投递。通过后按外部内容投递回绑定会话（即使点击者是管理员也不可信），并保留点击者的 sender 身份。
+- `web_app_data` 入站消息会解析 `data` 与 `button_text`，要求 `data` 为非空字符串且不超过 4096 字节；结构不对或超限直接忽略。合法数据带来源按钮文字与字节数，始终按外部内容（不可信）投递到会话/秘书流程，即使发送者是管理员；`fromId` / `fromName` 照常带上，秘书会话仍可据此识别绑定的主人。
+- 聊天菜单按钮默认关闭：只有配置里 `menuButtonEnabled` 为 true 时才会调用 `setChatMenuButton`。`menuButtonType` 可选 `commands`（MenuButtonCommands）或 `web_app`（MenuButtonWebApp，需 `menuButtonUrl` 为 https:// 链接，`menuButtonText` 最多 64 字）。在侧栏「路由绑定」页或 设置 → 插件 → Telegram Bot 都可以开关；关闭时若之前应用过会恢复默认菜单。默认关闭状态下插件不会改动用户可见的菜单。
+- `answerWebAppQuery` 本批未实现：插件目前没有处理 `web_app_query` 入站，也没有校验 InlineQueryResult 的路径，留待后续批次。
+
 ## 群内命令
 
 `/help` `/status` `/id` `/session` `/steer` `/stop` `/sync` `/allow` `/deny` `/admin` `/unadmin` `/context` `/bind` `/unbind` —— 回发都会正确落到对应话题。
@@ -110,4 +118,4 @@
 
 ## 迁移
 
-从 0.4.0 升级时，旧的绑定、排队消息与上下文自动迁移为按路由存储，不会丢绑定。从 1.0 升级只新增空的管理员名单。从 1.2 升级时「信任本群匿名管理员」一律为关，可信发言频道名单为空。
+从 0.4.0 升级时，旧的绑定、排队消息与上下文自动迁移为按路由存储，不会丢绑定。从 1.0 升级只新增空的管理员名单。从 1.2 升级时「信任本群匿名管理员」一律为关，可信发言频道名单为空。从 1.4 升级新增空的按钮回调映射，菜单按钮默认关闭且不会在升级后自动改动用户菜单。

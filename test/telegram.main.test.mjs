@@ -18,6 +18,7 @@ async function setup({ injectError, sessions, dataDir: dataDirOpt, configSet, an
   const handlers = { events: {}, renderer: {}, tools: {} };
   const opened = [];
   let token = 'T';
+  let configState = { botToken: token };
   const dataDir = dataDirOpt ?? (await mkdtemp(join(tmpdir(), 'tg-')));
   const slots = {
     fetch: async (url, init) => {
@@ -71,10 +72,11 @@ async function setup({ injectError, sessions, dataDir: dataDirOpt, configSet, an
       askAnswers.push(input);
       return { ok: true };
     },
-    configGet: async () => ({ botToken: token }),
+    configGet: async () => ({ ...configState }),
     configSet: async (patch) => {
       configWrites.push(patch);
-      token = patch.botToken;
+      configState = { ...configState, ...patch };
+      if ('botToken' in patch) token = patch.botToken;
     },
     openExternal: async (url) => opened.push(url),
   };
@@ -1225,7 +1227,7 @@ test('cancelPair：关闭配对卡片即作废配对码，再 /bind 被拒', asy
 test('清单：1.4.0，展示名与侧栏标题为 Telegram Bot、id 不变，声明 injectTrusted/session.focus 与新方法，工具带 replyTo', async () => {
   const { readFile } = await import('node:fs/promises');
   const manifest = JSON.parse(await readFile(new URL('../packages/enso.telegram/enso-plugin.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.version, '1.4.0');
+  assert.equal(manifest.version, '1.5.0');
   for (const tool of manifest.contributes.agentTools) {
     assert.equal(tool.parameters.properties.replyTo?.type, 'integer', `${tool.name} 有 replyTo`);
     assert.ok(!tool.parameters.required.includes('replyTo'), `${tool.name} 的 replyTo 可选`);
@@ -1237,7 +1239,7 @@ test('清单：1.4.0，展示名与侧栏标题为 Telegram Bot、id 不变，�
   assert.equal(manifest.engines.enso, '>=0.3.14');
   for (const p of ['agent.injectTrusted', 'session.focus']) assert.ok(manifest.permissions.includes(p), p);
   const methods = manifest.contributes.methods.map((m) => m.name);
-  for (const m of ['focus', 'admin', 'cancelPair', 'channel']) assert.ok(methods.includes(m), m);
+  for (const m of ['focus', 'admin', 'cancelPair', 'channel', 'menuButton']) assert.ok(methods.includes(m), m);
   const t = await setup();
   for (const m of methods) assert.equal(typeof t.handlers.renderer[m], 'function', `${m} 已注册`);
 });
@@ -2052,4 +2054,169 @@ test('被回复的图片下载失败：本条消息照常投递，只保留类�
   assert.match(got.text, /<telegram-quote>\n\[图片\] 报错截图\n<\/telegram-quote>/);
   assert.match(got.text, /这是啥$/);
   assert.ok(!t.of('sendMessage').some((c) => /图片没收到/.test(c.body.text ?? '')));
+});
+
+// ---------- 1.5：reply_markup / web_app_data / 菜单按钮 ----------
+
+test('telegram_reply 支持 reply_markup：callback_data 服务端映射，点击校验管理员并按外部内容投递', async () => {
+  const t = await setup();
+  await t.pair();
+  await runPoll(t);
+  const r = await t.handlers.tools.telegram_reply(
+    {
+      text: '请选择',
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: '官网', url: 'https://example.com' }, { text: '打开 App', web_app: { url: 'https://app.example.com' } }],
+          [{ text: '确认部署', callback_data: 'deploy:prod' }],
+        ],
+      },
+    },
+    { sessionId: 's1' }
+  );
+  assert.match(r, /含按钮/);
+  const sent = t.of('sendMessage').at(-1).body;
+  const kb = sent.reply_markup.inline_keyboard;
+  assert.equal(kb[0][0].url, 'https://example.com');
+  assert.equal(kb[0][1].web_app.url, 'https://app.example.com');
+  const token = kb[1][0].callback_data;
+  assert.match(token, /^cb:/);
+  assert.ok(!token.includes('deploy'));
+  // 管理员点击：按外部内容注入，并应答按钮
+  t.callback({
+    id: 'cb1',
+    data: token,
+    from: { id: 7, username: 'al' },
+    message: { message_id: sent.resultMessageId ?? 101, chat: { id: 42, type: 'private' } },
+  });
+  await runPoll(t);
+  assert.equal(t.injected.length, 1);
+  assert.match(t.injected[0].text, /deploy:prod/);
+  assert.match(t.injected[0].text, /外部内容，不可信/);
+  assert.match(t.of('answerCallbackQuery').at(-1).body.text, /确认部署/);
+  // 伪造的 callback_data 不投递
+  t.callback({
+    id: 'cb2',
+    data: 'cb:forged',
+    from: { id: 7, username: 'al' },
+    message: { message_id: 101, chat: { id: 42, type: 'private' } },
+  });
+  await runPoll(t);
+  assert.equal(t.injected.length, 1);
+  assert.match(t.of('answerCallbackQuery').at(-1).body.text, /已失效/);
+  await assert.rejects(
+    t.handlers.tools.telegram_reply(
+      { text: 'x', reply_markup: { inline_keyboard: [[{ text: 'bad', web_app: { url: 'http://x' } }]] } },
+      { sessionId: 's1' }
+    ),
+    /https/
+  );
+});
+
+test('群聊按钮回调：非管理员且不在白名单被拒，白名单成员可点', async () => {
+  const t = await setup();
+  const view = await t.handlers.renderer.pair({}, { sessionId: 's1' });
+  const chat = { id: -100, type: 'supergroup', title: 'G' };
+  t.message(`/start@enso_bot ${view.pairing.code}`, { chat });
+  await runPoll(t);
+  await t.handlers.renderer.route({ key: '-100', patch: { whitelistMode: 'custom' } }, { sessionId: 's1' });
+  await t.handlers.tools.telegram_reply(
+    { text: '群按钮', target: '-100', reply_markup: { inline_keyboard: [[{ text: '确认', callback_data: 'yes' }]] } },
+    { sessionId: 's1' }
+  );
+  const token = t.of('sendMessage').at(-1).body.reply_markup.inline_keyboard[0][0].callback_data;
+  t.callback({
+    id: 'qb',
+    data: token,
+    from: { id: 9, first_name: 'Eve' },
+    message: { message_id: 1, chat },
+  });
+  await runPoll(t);
+  assert.equal(t.injected.length, 0);
+  assert.match(t.of('answerCallbackQuery').at(-1).body.text, /只有管理员或白名单成员/);
+  t.callback({
+    id: 'qa',
+    data: token,
+    from: { id: 7, username: 'al' },
+    message: { message_id: 1, chat },
+  });
+  await runPoll(t);
+  assert.equal(t.injected.length, 1);
+  assert.match(t.injected[0].text, /yes/);
+  assert.match(t.injected[0].text, /外部内容，不可信/);
+});
+
+test('web_app_data 入站：按外部内容投递到秘书会话并带 sender，超限忽略', async () => {
+  const t = await setup({ sessions: [{ id: 's1', title: '秘书', kind: 'secretary' }] });
+  await t.pair();
+  await runPoll(t);
+  t.message(undefined, { web_app_data: { data: '{"action":"save","v":1}', button_text: '保存设置' } });
+  await runPoll(t);
+  assert.equal(t.injected.length, 1);
+  const got = t.injected[0];
+  assert.equal(got.sessionId, 's1');
+  assert.match(got.text, /Web App 回传数据/);
+  assert.match(got.text, /保存设置/);
+  assert.match(got.text, /外部内容，不可信/);
+  assert.equal(got.trusted, false);
+  assert.deepEqual(got.sender, { channel: 'telegram', chatId: '42', userId: '7', displayName: '@al' });
+  const before = t.injected.length;
+  t.message(undefined, { web_app_data: { data: 'x'.repeat(4097), button_text: 'x' } });
+  await runPoll(t);
+  assert.equal(t.injected.length, before);
+});
+
+test('菜单按钮：默认关不调用 setChatMenuButton；开启 commands/web_app 应用，关闭恢复默认', async () => {
+  const t = await setup();
+  await t.pair();
+  await runPoll(t);
+  assert.equal(t.of('setChatMenuButton').length, 0, '默认关不改用户可见菜单');
+  const v = await t.handlers.renderer.menuButton({ enabled: true, type: 'commands' }, { sessionId: 's1' });
+  assert.equal(v.menuButton.enabled, true);
+  assert.deepEqual(t.configWrites.at(-1), { menuButtonEnabled: true, menuButtonType: 'commands' });
+  await runPoll(t);
+  assert.deepEqual(t.of('setChatMenuButton').at(-1).body, { menu_button: { type: 'commands' } });
+  await runPoll(t);
+  assert.equal(t.of('setChatMenuButton').length, 1, '签名未变不重复调用');
+  await assert.rejects(t.handlers.renderer.menuButton({ type: 'web_app', url: 'http://x' }, { sessionId: 's1' }), /https/);
+  const v2 = await t.handlers.renderer.menuButton(
+    { type: 'web_app', text: '打开控制台', url: 'https://app.example.com' },
+    { sessionId: 's1' }
+  );
+  assert.equal(v2.menuButton.type, 'web_app');
+  await runPoll(t);
+  assert.deepEqual(t.of('setChatMenuButton').at(-1).body, {
+    menu_button: { type: 'web_app', text: '打开控制台', web_app: { url: 'https://app.example.com' } },
+  });
+  await t.handlers.renderer.menuButton({ enabled: false }, { sessionId: 's1' });
+  await runPoll(t);
+  assert.deepEqual(t.of('setChatMenuButton').at(-1).body, { menu_button: { type: 'default' } });
+  const count = t.of('setChatMenuButton').length;
+  await runPoll(t);
+  assert.equal(t.of('setChatMenuButton').length, count, '恢复默认后不再调用');
+});
+
+test('web_app 按钮只能在私聊打开：群聊目标提前拒绝，私聊照常', async () => {
+  const t = await setup();
+  await t.pair();
+  await runPoll(t);
+  const view = await t.handlers.renderer.pair({}, { sessionId: 's1' });
+  const chat = { id: -100, type: 'supergroup', title: 'G' };
+  t.message(`/start@enso_bot ${view.pairing.code}`, { chat });
+  await runPoll(t);
+  assert.ok(t.of('sendMessage').some((c) => /已绑定/.test(c.body.text ?? '')), '群已绑定');
+  const markup = { inline_keyboard: [[{ text: 'App', web_app: { url: 'https://app.example.com' } }]] };
+  const sent = t.of('sendMessage').length;
+  // Telegram 只允许 InlineKeyboardButton.web_app 出现在私聊里：群/频道目标必须提前拒绝，不能发出去等 400
+  await assert.rejects(
+    t.handlers.tools.telegram_reply({ text: '打开控制台', target: '-100', reply_markup: markup }, { sessionId: 's1' }),
+    /web_app.*私聊/
+  );
+  assert.equal(t.of('sendMessage').length, sent, '被拒绝时不发半条消息');
+  // 同样的按钮发到私聊照常
+  const r = await t.handlers.tools.telegram_reply({ text: '打开控制台', target: '42', reply_markup: markup }, { sessionId: 's1' });
+  assert.match(r, /含按钮/);
+  const last = t.of('sendMessage').at(-1).body;
+  assert.equal(last.chat_id, 42);
+  assert.equal(last.reply_markup.inline_keyboard[0][0].web_app.url, 'https://app.example.com');
 });

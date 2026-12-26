@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 // enso.telegram 1.1 —— 纯函数核心：路由、迁移、富文本、限速、白名单与管理员判定。
 // 不碰宿主与网络，main.mjs 负责 IO。state 形状见 migrate()。
 
-export const STATE_VERSION = 3;
+export const STATE_VERSION = 4;
 export const MAX_CONTEXT = 50;
 export const MAX_PREFIX = 2000;
 export const MAX_DEBOUNCE = 3600;
@@ -13,6 +13,15 @@ const CONTEXT_CHARS = 500;
 const QUOTE_CHARS = 1000;
 /** Telegram 下载单张图片的上限（宿主单次响应 5MB） */
 export const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+/** 通用 callback_data 映射在服务端保留的时长与数量上限 */
+export const CALLBACK_TTL_MS = 30 * 24 * 3600_000;
+const MAX_CALLBACKS = 500;
+/** Telegram Web App sendData 的上限 */
+export const WEB_APP_DATA_MAX_BYTES = 4096;
+const MAX_BUTTONS = 100;
+const BUTTON_TEXT_MAX = 64;
+const URL_MAX = 2048;
+const CALLBACK_PAYLOAD_MAX = 1024;
 const IMAGE_MIME = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 const MEDIA_LABELS = { document: '文件', voice: '语音', video: '视频', audio: '音频' };
 const MEDIA_KEYS = Object.keys(MEDIA_LABELS);
@@ -98,6 +107,8 @@ export const emptyState = () => ({
   queue: {},
   asks: {},
   commandsVersion: 0,
+  callbacks: {}, // 通用 inline keyboard callback_data：token -> { key, sessionId, payload, label, createdAt }
+  menuButtonApplied: null, // 上次通过 setChatMenuButton 应用到 Telegram 的签名；null 表示没有改过用户菜单
 });
 
 export const routeKeyOf = (chatId, topicId) => {
@@ -192,6 +203,8 @@ export function migrate(raw) {
   state.queue ??= {};
   state.asks ??= {};
   state.offset = Number(state.offset) || 0;
+  state.callbacks = state.callbacks && typeof state.callbacks === 'object' && !Array.isArray(state.callbacks) ? state.callbacks : {};
+  if (typeof state.menuButtonApplied !== 'string') state.menuButtonApplied = null;
 
   if (Array.isArray(state.bindings)) {
     for (const b of state.bindings) {
@@ -563,6 +576,10 @@ export function unbindRoute(state, key) {
   delete state.routes[key];
   delete state.history[key];
   delete state.menus[key];
+  const { chatId, topicId } = splitRouteKey(key);
+  for (const [token, cb] of Object.entries(state.callbacks ?? {})) {
+    if (cb?.key === key || (!topicId && String(cb?.key ?? '').startsWith(`${chatId}:`))) delete state.callbacks[token];
+  }
   // 解绑整群时，顺带清掉该群下没有单独绑定的话题历史
   if (!splitRouteKey(key).topicId) {
     const prefix = `${splitRouteKey(key).chatId}:`;
@@ -598,7 +615,8 @@ const fromOf = (m) => {
 };
 
 function summarize(m) {
-  const text = String(m.text ?? m.caption ?? '').trim();
+  const webApp = parseWebAppData(m);
+  const text = webApp?.ok ? `[Web App 回传数据] ${webApp.data}` : String(m.text ?? m.caption ?? '').trim();
   const media = m.photo ? '[图片]' : unsupportedMedia(m) ? '[文件/语音等]' : '';
   const body = [media, text.length > CONTEXT_CHARS ? `${text.slice(0, CONTEXT_CHARS)}…` : text].filter(Boolean).join(' ');
   return body && { from: fromOf(m), text: body };
@@ -781,7 +799,7 @@ export function route(state, update, now, bot = {}, members) {
 }
 
 function decide(state, update, now, bot, members) {
-  if (update?.callback_query) return routeCallback(state, update.callback_query);
+  if (update?.callback_query) return routeCallback(state, update.callback_query, now);
   const m = update?.message;
   const chatId = m?.chat?.id;
   if (typeof chatId !== 'number') return { kind: 'ignore' };
@@ -792,7 +810,12 @@ function decide(state, update, now, bot, members) {
   const chatKey = routeKeyOf(chatId);
   const reply = (text) => ({ kind: 'reply', key, chatId, topicId, text });
   let text = String(m.text ?? m.caption ?? '').trim();
-  if (!text && isSticker(m)) return { kind: 'ignore' };
+  const webAppRaw = m.web_app_data;
+  const webAppParsed = parseWebAppData(m);
+  const webApp = webAppParsed?.ok ? webAppParsed : null;
+  // web_app_data 结构不对或超限：不注入、不回显，直接忽略
+  if (!text && webAppRaw !== undefined && !webApp) return { kind: 'ignore' };
+  if (!text && !webApp && isSticker(m)) return { kind: 'ignore' };
 
   const hit = findRoute(state, chatId, topicId);
   const who = identify(state, m, hit, members);
@@ -879,14 +902,15 @@ function decide(state, update, now, bot, members) {
   const reply2 = (t) => ({ kind: 'reply', key: key2, chatId, topicId, text: t });
 
   // 认得出的人按白名单过滤；认不出是谁的匿名管理员（本群管理员）与频道身份不按人过滤
+  const triggeredNow = command || mention?.test(text) || repliedToBot || live.directTrigger || webApp;
   if (isGroup && who.user && !isAllowed(state, live, who.user.id)) {
-    if (!(command || mention?.test(text) || repliedToBot || live.directTrigger)) return { kind: 'ignore' };
+    if (!triggeredNow) return { kind: 'ignore' };
     noteRequest(live, who.user);
     return reply2(`${who.user.name} 不在白名单里。请白名单成员回复 TA 的消息发 /allow，或在 EnsoCode 侧栏批准。`);
   }
   // 频道身份谁都能建：不在可信名单里只有全群开放的路由放行
   if (isGroup && who.kind === 'channel' && !admin && live.whitelistMode !== 'open') {
-    if (!(command || mention?.test(text) || repliedToBot || live.directTrigger)) return { kind: 'ignore' };
+    if (!triggeredNow) return { kind: 'ignore' };
     return reply2(
       `${who.name} 不能触发机器人：以频道身份发言认不出是谁，不按白名单放行。如是机主，请在 EnsoCode「Telegram Bot」面板「权限」页把它加入「可信发言频道」，或改用个人身份发言。`
     );
@@ -983,6 +1007,13 @@ function decide(state, update, now, bot, members) {
     return { kind: 'ignore' };
   }
 
+  if (webApp) {
+    // Web App 回传的数据来自客户端，即使发送者是管理员也按外部内容投递，只保留来源与 sender 身份
+    const action = inject(live, key2, webAppText(webApp), who, m, 'followUp', bot);
+    action.admin = false;
+    action.source = 'web_app_data';
+    return action;
+  }
   if (isGroup) {
     const triggered = mention?.test(text) || repliedToBot || live.directTrigger;
     if (!triggered) return { kind: 'ignore' };
@@ -1007,7 +1038,7 @@ function decide(state, update, now, bot, members) {
   return action;
 }
 
-function routeCallback(state, q) {
+function routeCallback(state, q, now = Date.now()) {
   const chatId = q.message?.chat?.id;
   const answer = (text = '') => ({ kind: 'answer', callbackId: q.id, text });
   if (typeof chatId !== 'number') return answer();
@@ -1039,7 +1070,44 @@ function routeCallback(state, q) {
     };
   }
 
-  const sessHit = /^sess:(\d+)$/.exec(q.data ?? '');
+  const data = String(q.data ?? '');
+  if (data.startsWith('cb:')) {
+    pruneCallbacks(state, now);
+    const mapping = state.callbacks?.[data];
+    if (!mapping || !hit || mapping.key !== hit.key || !hit.sessionId) return answer('按钮已失效');
+    const fromId = q.from?.id;
+    const fromUser = q.from && !q.from.is_bot && fromId !== ANONYMOUS_ADMIN && Number.isInteger(fromId) ? q.from : null;
+    if (!fromUser) return answer('⛔ 只有管理员或白名单成员可以点击');
+    // 私聊路由本身已绑定到用户；群聊里必须管理员或在白名单里
+    const permitted = isAdmin(state, fromId) || !isGroupChat(q.message.chat) || isAllowed(state, hit, fromId);
+    if (!permitted) {
+      const live = state.routes[hit.key];
+      if (live) noteRequest(live, userOf(fromUser));
+      return answer('⛔ 只有管理员或白名单成员可以点击');
+    }
+    const userName = userOf(fromUser).name;
+    const label = String(mapping.label ?? '按钮').slice(0, 64);
+    return {
+      kind: 'inject',
+      key: hit.key,
+      chatId,
+      chatType: q.message.chat.type,
+      topicId,
+      sessionId: hit.sessionId,
+      text: `[Telegram 按钮点击 · 按钮「${label}」]\n${String(mapping.payload ?? '')}`,
+      from: userName,
+      fromId: String(fromId),
+      fromName: fromNameOf(userName),
+      messageId: q.message?.message_id,
+      deliverAs: 'followUp',
+      admin: false,
+      callbackId: q.id,
+      callbackAnswer: `✓ ${label}`.slice(0, 180),
+      source: 'callback_data',
+    };
+  }
+
+  const sessHit = /^sess:(\d+)$/.exec(data);
   if (!hit || !sessHit) return answer();
   if (!isAdmin(state, q.from?.id)) return answer('⛔ 只有管理员可以切换会话');
   return {
@@ -1188,6 +1256,174 @@ export function chunkMarkdown(md, size = 3500) {
   }
   flush();
   return parts;
+}
+
+// ---------- 通用 reply_markup 与 Web App 数据 ----------
+
+export const isHttpsUrl = (value) => {
+  if (typeof value !== 'string') return false;
+  const s = value.trim();
+  if (!s || s.length > URL_MAX || /\s/.test(s)) return false;
+  try {
+    return new URL(s).protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+const isButtonUrl = (value) => {
+  if (typeof value !== 'string') return false;
+  const s = value.trim();
+  if (!s || s.length > URL_MAX || /\s/.test(s)) return false;
+  try {
+    return ['https:', 'http:', 'tg:'].includes(new URL(s).protocol);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * 校验并规范化 Agent 传入的 reply_markup。当前只支持 inline_keyboard；
+ * callback_data 不原样下发，内部 plan 里保留为 callback，由 encodeReplyMarkup 换成服务端 token。
+ */
+export function parseReplyMarkup(markup) {
+  if (markup == null) return null;
+  let raw = markup;
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      throw new Error('reply_markup 不是合法 JSON');
+    }
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('reply_markup 必须是对象');
+  if (Object.keys(raw).some((k) => k !== 'inline_keyboard')) throw new Error('reply_markup 目前只支持 inline_keyboard');
+  const rows = raw.inline_keyboard;
+  if (!Array.isArray(rows) || rows.length === 0) throw new Error('inline_keyboard 需要至少一行按钮');
+  if (rows.length > MAX_BUTTONS) throw new Error(`inline_keyboard 最多 ${MAX_BUTTONS} 行`);
+  let total = 0;
+  const out = [];
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length === 0) throw new Error('inline_keyboard 每一行都要是非空按钮数组');
+    const outRow = [];
+    for (const btn of row) {
+      if (!btn || typeof btn !== 'object' || Array.isArray(btn)) throw new Error('inline_keyboard 按钮必须是对象');
+      for (const k of Object.keys(btn)) {
+        if (!['text', 'url', 'callback_data', 'web_app'].includes(k)) throw new Error(`不支持的按钮字段：${k}`);
+      }
+      if (typeof btn.text !== 'string' || !btn.text.trim()) throw new Error('inline_keyboard 按钮缺少 text');
+      const text = btn.text.trim().slice(0, BUTTON_TEXT_MAX);
+      const kinds = ['url', 'callback_data', 'web_app'].filter((k) => btn[k] !== undefined);
+      if (kinds.length !== 1) throw new Error('每个按钮必须且只能有 url、callback_data 或 web_app 之一');
+      total += 1;
+      if (total > MAX_BUTTONS) throw new Error(`inline_keyboard 最多 ${MAX_BUTTONS} 个按钮`);
+      if (kinds[0] === 'url') {
+        if (!isButtonUrl(btn.url)) throw new Error('按钮 url 必须是 http(s):// 或 tg:// 链接');
+        outRow.push({ text, url: btn.url.trim() });
+      } else if (kinds[0] === 'web_app') {
+        if (!btn.web_app || typeof btn.web_app !== 'object' || Array.isArray(btn.web_app)) throw new Error('web_app 按钮需要 web_app: { url }');
+        if (!isHttpsUrl(btn.web_app.url)) throw new Error('web_app 按钮的 url 必须是 https:// 链接');
+        outRow.push({ text, web_app: { url: btn.web_app.url.trim() } });
+      } else {
+        if (typeof btn.callback_data !== 'string' || !btn.callback_data.trim()) throw new Error('callback_data 按钮需要非空字符串');
+        if (Buffer.byteLength(btn.callback_data, 'utf8') > CALLBACK_PAYLOAD_MAX) throw new Error(`callback_data 过长（映射前最多 ${CALLBACK_PAYLOAD_MAX} 字节）`);
+        outRow.push({ text, callback: btn.callback_data });
+      }
+    }
+    out.push(outRow);
+  }
+  return { inline_keyboard: out };
+}
+
+function trimCallbacks(state) {
+  const entries = Object.entries(state.callbacks ?? {});
+  if (entries.length <= MAX_CALLBACKS) return;
+  entries.sort((a, b) => (b[1]?.createdAt ?? 0) - (a[1]?.createdAt ?? 0));
+  state.callbacks = Object.fromEntries(entries.slice(0, MAX_CALLBACKS));
+}
+
+/** 清掉过期或结构损坏的 callback 映射，保留最近 MAX_CALLBACKS 条 */
+export function pruneCallbacks(state, now = Date.now()) {
+  const live = Object.entries(state.callbacks ?? {}).filter(
+    ([, cb]) => cb && typeof cb.payload === 'string' && Number.isFinite(cb.createdAt) && now - cb.createdAt <= CALLBACK_TTL_MS
+  );
+  state.callbacks = Object.fromEntries(live);
+  trimCallbacks(state);
+}
+
+/**
+ * 把内部 plan 编成 Telegram 可下发的 reply_markup：callback_data 换成随机服务端 token，
+ * 原始 payload 只留在 state.callbacks，点击时再按 token 查回。
+ */
+export function encodeReplyMarkup(state, plan, { key, sessionId } = {}, now = Date.now(), random = () => randomBytes(12).toString('hex')) {
+  if (!plan) return null;
+  pruneCallbacks(state, now);
+  state.callbacks ??= {};
+  const rows = plan.inline_keyboard.map((row) =>
+    row.map((btn) => {
+      if (!btn.callback) return { ...btn };
+      let token;
+      do {
+        token = `cb:${random()}`;
+      } while (state.callbacks[token]);
+      if (Buffer.byteLength(token, 'utf8') > 64) throw new Error('callback token 超过 64 字节');
+      state.callbacks[token] = {
+        key,
+        sessionId: sessionId ? rootSession(sessionId) : undefined,
+        payload: btn.callback,
+        label: btn.text,
+        createdAt: now,
+      };
+      return { text: btn.text, callback_data: token };
+    })
+  );
+  trimCallbacks(state);
+  return { inline_keyboard: rows };
+}
+
+/** 计划里有没有 web_app 按钮：Telegram 只允许它在私聊里打开 */
+export const hasWebAppButton = (plan) => Boolean(plan?.inline_keyboard?.some((row) => row.some((btn) => btn?.web_app)));
+
+/** 私聊路由：绑定时的 chatType，或路由 key 里的 chat id（Telegram 用户 id 恒为正，群与频道为负） */
+export const isPrivateRoute = (route, key) => route?.chatType === 'private' || routeChatId(key) > 0;
+
+/** 解析 web_app_data：不是这类消息返回 null；结构/大小不合法返回 { ok:false, reason } */
+export function parseWebAppData(m) {
+  const raw = m?.web_app_data;
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, reason: 'web_app_data 不是对象' };
+  if (typeof raw.data !== 'string') return { ok: false, reason: 'web_app_data.data 不是字符串' };
+  if (!raw.data.length) return { ok: false, reason: 'web_app_data.data 为空' };
+  const bytes = Buffer.byteLength(raw.data, 'utf8');
+  if (bytes > WEB_APP_DATA_MAX_BYTES) return { ok: false, reason: `web_app_data.data 超过 ${WEB_APP_DATA_MAX_BYTES} 字节（${bytes} 字节）` };
+  const buttonText = typeof raw.button_text === 'string' ? raw.button_text.trim().slice(0, 200) : '';
+  return { ok: true, data: raw.data, buttonText, bytes };
+}
+
+/** Web App 回传数据在注入文本里的来源标注；外层仍由 inboundText 按外部内容包裹 */
+export const webAppText = ({ data, buttonText, bytes }) =>
+  `[Web App 回传数据 · 来源：${buttonText ? `按钮「${buttonText}」` : '未提供按钮文字'} · ${bytes ?? Buffer.byteLength(String(data), 'utf8')} 字节]\n${data}`;
+
+// ---------- 聊天菜单按钮 ----------
+
+/** 配置 -> setChatMenuButton 参数；默认关闭，关闭时不返回 desired */
+export function menuButtonOf(config) {
+  const c = config ?? {};
+  const enabled = c.menuButtonEnabled === true;
+  const type = c.menuButtonType === 'web_app' ? 'web_app' : 'commands';
+  const text = String(c.menuButtonText ?? '打开 Web App').trim().slice(0, BUTTON_TEXT_MAX) || '打开 Web App';
+  const url = String(c.menuButtonUrl ?? '').trim();
+  if (!enabled) return { enabled: false, type, text, url, desired: null, signature: null, error: null };
+  if (type === 'commands') return { enabled: true, type, text, url, desired: { type: 'commands' }, signature: 'commands', error: null };
+  if (!isHttpsUrl(url)) return { enabled: true, type, text, url, desired: null, signature: null, error: 'Web App 菜单按钮的地址必须是 https:// 链接' };
+  return {
+    enabled: true,
+    type,
+    text,
+    url,
+    desired: { type: 'web_app', text, web_app: { url } },
+    signature: `web_app:${url}:${text}`,
+    error: null,
+  };
 }
 
 // ---------- ask_user ----------
