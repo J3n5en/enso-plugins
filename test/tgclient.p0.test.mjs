@@ -134,7 +134,8 @@ async function setup(seed) {
       if (cn === 'account.UpdateNotifySettings') return true;
       if (cn === 'messages.ToggleDialogPin') return true;
       if (cn === 'messages.MarkDialogUnread') return true;
-      if (cn === 'messages.RequestAppWebView') return new Api.WebViewResultUrl({ url: 'https://mini.example/app?start=abc' });
+      if (cn === 'messages.RequestAppWebView')
+        return new Api.WebViewResultUrl({ url: req.app?.shortName === 'insecure' ? 'http://insecure.example/x' : 'https://mini.example/app?start=abc' });
       if (cn === 'messages.ImportChatInvite') {
         return new Api.Updates({ updates: [], users: [], chats: [new Api.Channel({ id: 777n, accessHash: 1n, title: '邀请群', megagroup: true })], date: 1, seq: 1 });
       }
@@ -423,11 +424,29 @@ test('open 深链：resolve / openmessage / join / t.me/c / startapp', () =>
     const rw = t.calls.find((c) => c.kind === 'invoke' && c.req.className === 'messages.RequestAppWebView');
     assert.equal(rw.req.app instanceof Api.InputBotAppShortName, true);
     assert.equal(rw.req.app.shortName, 'myapp');
+    assert.equal(rw.req.app.botId instanceof Api.InputUser, true, 'bot_id 必须是 InputUser，InputPeerUser 会被服务端拒绝');
     assert.equal(rw.req.startParam, 'go1');
     assert.equal(rw.req.peer instanceof Api.InputPeerUser, true);
     assert.ok(t.opened.every((u) => /^https?:\/\//i.test(u)));
 
     const plain = await t.call('open', { url: 'https://example.com/x' });
+    assert.equal(plain.kind, 'url');
+    assert.equal(t.opened.at(-1), 'https://example.com/x');
+  }));
+
+test('Mini App / 网页按钮的 URL 在交给系统浏览器前只放行 https', () =>
+  run(null, async (t) => {
+    // startapp 从 RequestAppWebView 拿到 http 链接时拒绝，不交给 openExternal
+    await assert.rejects(t.call('open', { url: 'https://t.me/bot/insecure' }), /https/i);
+    assert.equal(t.opened.length, 0, '不应把 http 链接交给系统浏览器');
+
+    // web_app / simple_web_view 按钮的 http 链接同样拒绝
+    await assert.rejects(t.call('open', { url: 'http://example.com/x', kind: 'web_app' }), /https/i);
+    await assert.rejects(t.call('open', { url: 'http://example.com/x', kind: 'simple_web_view' }), /https/i);
+    assert.equal(t.opened.length, 0);
+
+    // 普通链接与 https 的 Mini App 链接照常打开
+    const plain = await t.call('open', { url: 'https://example.com/x', kind: 'web_app' });
     assert.equal(plain.kind, 'url');
     assert.equal(t.opened.at(-1), 'https://example.com/x');
   }));
