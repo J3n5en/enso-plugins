@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "id": "enso.telegram",
   "name": "Telegram Bot",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "icon": "icon.svg",
-  "description": "用 Telegram Bot 远程使用 EnsoCode 会话：面板直填 Token 即连；私聊、群聊与论坛话题各自绑定任意会话（含秘书），面板一键跳到目标会话；管理员消息在普通会话可信直达，发给秘书时按绑定的 Telegram 主人识别，普通用户按外部数据隔离，能认出匿名管理员，可信发言频道可配；两层白名单与全群开放模式、逐话题免 @ 直发；上下文条数、限速攒批与提示词前置按路由配置；双向图片与相册；ask_user 按钮直接在群里作答。",
+  "description": "用 Telegram Bot 远程使用 EnsoCode 会话：面板直填 Token 即连；私聊、群聊与论坛话题各自绑定任意会话（含秘书），面板一键跳到目标会话；管理员消息在普通会话可信直达，发给秘书时按绑定的 Telegram 主人识别，普通用户按外部数据隔离，能认出匿名管理员，可信发言频道可配；两层白名单与全群开放模式、逐话题免 @ 直发；上下文条数、限速攒批与提示词前置按路由配置；双向图片与相册；ask_user 按钮直接在群里作答；Agent 可发 inline keyboard（url / web_app / 服务端映射的 callback_data），Web App 回传数据按外部内容入站，聊天菜单按钮默认关闭可按需开启。",
   "engines": {
     "enso": ">=0.3.14"
   },
@@ -48,6 +48,54 @@
             "replyTo": {
               "type": "integer",
               "description": "可选：要引用的 Telegram 消息 id（注入消息头里的 message_id）。本会话绑定了多个聊天时须同时给 target；原消息已删除时照常发送、不带引用"
+            },
+            "reply_markup": {
+              "type": "object",
+              "description": "可选：Telegram reply_markup，目前只支持 inline_keyboard。按钮支持 url、web_app（https://）和 callback_data（服务端映射签名，点击后校验管理员/白名单并按外部内容投递回会话）。",
+              "properties": {
+                "inline_keyboard": {
+                  "type": "array",
+                  "description": "按钮行数组；每行是按钮数组，最多 100 个按钮",
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string",
+                          "description": "按钮文字（最多 64 字）"
+                        },
+                        "url": {
+                          "type": "string",
+                          "description": "http(s):// 或 tg:// 链接"
+                        },
+                        "callback_data": {
+                          "type": "string",
+                          "description": "点击后回传的业务数据（插件保存并映射成随机 token，不原样下发）"
+                        },
+                        "web_app": {
+                          "type": "object",
+                          "description": "打开 https:// Web App",
+                          "properties": {
+                            "url": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "url"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  }
+                }
+              },
+              "required": [
+                "inline_keyboard"
+              ]
             }
           },
           "required": [
@@ -114,6 +162,38 @@
         "title": "Bot Token",
         "description": "从 @BotFather 获取",
         "secret": true
+      },
+      {
+        "key": "menuButtonEnabled",
+        "type": "boolean",
+        "title": "启用自定义聊天菜单按钮（默认关）",
+        "description": "关闭时不调用 setChatMenuButton，不改动用户可见的机器人菜单。打开后按下方配置设置命令菜单或 Web App 按钮；关闭时若之前改过会恢复默认菜单。",
+        "default": false
+      },
+      {
+        "key": "menuButtonType",
+        "type": "enum",
+        "title": "聊天菜单按钮类型",
+        "description": "commands：MenuButtonCommands（命令菜单）；web_app：MenuButtonWebApp（需要 https:// 地址）。仅在启用自定义聊天菜单按钮后生效。",
+        "options": [
+          "commands",
+          "web_app"
+        ],
+        "default": "commands"
+      },
+      {
+        "key": "menuButtonText",
+        "type": "string",
+        "title": "Web App 菜单按钮文字",
+        "description": "仅 menuButtonType=web_app 时使用，最多 64 字。",
+        "default": "打开 Web App"
+      },
+      {
+        "key": "menuButtonUrl",
+        "type": "string",
+        "title": "Web App 菜单按钮地址",
+        "description": "仅 menuButtonType=web_app 时使用，必须是 https:// 链接。",
+        "default": ""
       }
     ],
     "views": [
@@ -183,6 +263,10 @@
       },
       {
         "name": "channel",
+        "timeoutMs": 15000
+      },
+      {
+        "name": "menuButton",
         "timeoutMs": 15000
       }
     ]
