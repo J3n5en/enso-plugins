@@ -27,11 +27,13 @@ import {
   pruneAsks,
   markdownToHtml,
   menuButtonOf,
+  hasWebAppButton,
   mergeBuffered,
   migrate,
   mirrorTargets,
   openAsksForSession,
   parseReplyMarkup,
+  isPrivateRoute,
   quotesSource,
   registerAsk,
   replyParams,
@@ -1239,6 +1241,19 @@ test('reply_markup：解析 url/web_app/callback_data；callback_data 只下发�
   assert.throws(() => parseReplyMarkup({ inline_keyboard: [[{ text: 'x', url: 'javascript:alert(1)' }]] }), /url/);
   assert.throws(() => parseReplyMarkup({ inline_keyboard: [[{ text: 'x', callback_data: 'a', url: 'https://x' }]] }), /只能/);
   assert.throws(() => parseReplyMarkup({ inline_keyboard: [[{ text: 'x', callback_data: 'a', foo: 1 }]] }), /不支持/);
+});
+
+test('web_app 按钮只在私聊可用：hasWebAppButton / isPrivateRoute 判定', () => {
+  assert.equal(hasWebAppButton(parseReplyMarkup({ inline_keyboard: [[{ text: 'x', web_app: { url: 'https://x.y' } }]] })), true);
+  assert.equal(hasWebAppButton(parseReplyMarkup({ inline_keyboard: [[{ text: 'x', url: 'https://x.y' }], [{ text: 'c', callback_data: 'p' }]] })), false);
+  assert.equal(hasWebAppButton(null), false);
+  assert.equal(isPrivateRoute({ chatType: 'private' }, '42'), true);
+  assert.equal(isPrivateRoute({ chatType: 'supergroup' }, '-100'), false);
+  assert.equal(isPrivateRoute({ chatType: 'channel' }, '-1001234567890'), false);
+  // 老路由没有 chatType 时按 key 里的 chat id 判定：Telegram 用户 id 恒为正，群与频道为负
+  assert.equal(isPrivateRoute({}, '42'), true);
+  assert.equal(isPrivateRoute({}, '-100'), false);
+  assert.equal(isPrivateRoute({ chatType: 'private' }, '-100'), true);
 });
 
 test('通用按钮回调：服务端映射并校验路由/管理员/白名单，按外部内容投递', () => {

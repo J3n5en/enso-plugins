@@ -51,7 +51,7 @@
             },
             "reply_markup": {
               "type": "object",
-              "description": "可选：Telegram reply_markup，目前只支持 inline_keyboard。按钮支持 url、web_app（https://）和 callback_data（服务端映射签名，点击后校验管理员/白名单并按外部内容投递回会话）。",
+              "description": "可选：Telegram reply_markup，目前只支持 inline_keyboard。按钮支持 url、web_app（https://，只能发到私聊）和 callback_data（服务端映射签名，点击后校验管理员/白名单并按外部内容投递回会话）。",
               "properties": {
                 "inline_keyboard": {
                   "type": "array",
@@ -75,7 +75,7 @@
                         },
                         "web_app": {
                           "type": "object",
-                          "description": "打开 https:// Web App",
+                          "description": "打开 https:// Web App（仅私聊；群聊目标会被拒绝）",
                           "properties": {
                             "url": {
                               "type": "string"

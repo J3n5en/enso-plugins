@@ -1380,6 +1380,12 @@ export function encodeReplyMarkup(state, plan, { key, sessionId } = {}, now = Da
   return { inline_keyboard: rows };
 }
 
+/** 计划里有没有 web_app 按钮：Telegram 只允许它在私聊里打开 */
+export const hasWebAppButton = (plan) => Boolean(plan?.inline_keyboard?.some((row) => row.some((btn) => btn?.web_app)));
+
+/** 私聊路由：绑定时的 chatType，或路由 key 里的 chat id（Telegram 用户 id 恒为正，群与频道为负） */
+export const isPrivateRoute = (route, key) => route?.chatType === 'private' || routeChatId(key) > 0;
+
 /** 解析 web_app_data：不是这类消息返回 null；结构/大小不合法返回 { ok:false, reason } */
 export function parseWebAppData(m) {
   const raw = m?.web_app_data;

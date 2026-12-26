@@ -17,9 +17,11 @@ import {
   encodeAskCallback,
   encodeReplyMarkup,
   findRoute,
+  hasWebAppButton,
   inboundText,
   isAdmin,
   isHttpsUrl,
+  isPrivateRoute,
   isRouteEnabled,
   isTopicRootReply,
   isTrustedChannel,
@@ -1871,8 +1873,17 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
     if (!ctx.sessionId) throw new Error('调用不属于任何会话');
     const sessionId = rootSession(ctx.sessionId);
     const plan = parseReplyMarkup(args?.reply_markup ?? args?.replyMarkup);
-    const { targets, skipped } = toolTargets(await load(), sessionId, args?.target);
+    const snapshot = await load();
+    const { targets, skipped } = toolTargets(snapshot, sessionId, args?.target);
     const replyTo = toolReplyTo(args, targets);
+    // web_app 按钮只在私聊里可用（Bot API InlineKeyboardButton.web_app）：群/频道目标提前拒绝，别等 Telegram 400
+    if (plan && hasWebAppButton(plan)) {
+      const bad = targets.filter((key) => !isPrivateRoute(snapshot.routes[key], key));
+      if (bad.length)
+        throw new Error(
+          `web_app 按钮只能在私聊里打开（Telegram 限制）：${bad.join('、')} 不是私聊。请把这个按钮改成 url，或只发到私聊。`
+        );
+    }
     const markups = {};
     if (plan) {
       const encoded = await update((state) => {
