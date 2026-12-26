@@ -16,17 +16,19 @@
 - 会话列表：置顶、未读数、@ 提醒、静音、在线状态、搜索
 - 聊天分组：同步手机端建好的分组（文件夹），顶部标签切换，带未读数，另有「已归档」
 - 会话列表滚动到底部自动加载更多
-- 右键消息：快捷表情回应、回复、复制、编辑、删除；自己发的消息可看谁已读及已读时间（私聊、100 人以内的群、7 天内）
+- 右键消息：快捷表情回应、回复、复制文字、编辑、删除、转发、置顶、复制链接、查看投票并投票；自己发的消息可看谁已读及已读时间（私聊、100 人以内的群、7 天内）
+- 右键会话列表：静音 / 取消静音、置顶 / 取消置顶、标为未读
 - 视频边下边播（50MB 以内；少数索引在文件末尾的视频要下完才能播）
 - 相册：收到的多图合成一组显示，大图里左右切换；选多张图片或视频发送时自动合成相册
 - 话题（论坛群）：先显示话题列表（置顶、未读、已关闭），点进话题收发消息；聊天顶部有话题标签栏随时切换，「全部」把所有话题的消息合在一起看；各话题草稿分开
 - 群里切换发言身份：以个人或自己管理的频道身份发言
 - 聊天：实时收发、回复、编辑（↑ 键编辑上一条）、删除自己的消息、表情回应、富文本、链接预览、已读回执、上滑加载历史
 - 表情与贴纸面板：常用表情、已安装贴纸包、最近与收藏的贴纸
-- 机器人：内联按钮（回调、链接、切换内联、复制）、回复键盘、空聊天一键「开始」
+- 机器人：内联按钮（回调、链接、Mini App / 简易网页、切换内联、复制）、回复键盘、空聊天一键「开始」。Mini App 与简易网页按钮会明确标识；点击仍在系统浏览器打开并提示这是 Mini App 链接，不做内嵌 WebView；Mini App 回传的 text/data 作为不可信外部内容展示
+- 深链：`open` 解析 `t.me` / `tg://` 的 resolve、openmessage、join、startapp 与 `t.me/c/...`；`startapp` 调 `messages.RequestAppWebView` 取 URL 后用系统浏览器打开
 - 媒体：图片、贴纸、动图、语音、视频（≤50MB 侧栏内播放）、文件下载到「下载」文件夹
 - 发送图片和文件（≤20MB），支持粘贴图片
-- Agent 工具：`tg_current_chat` 获取侧栏当前打开的对话和最近消息、`tg_list_chats` 列出聊天、`tg_search_chats` 搜索聊天/联系人/公开群和频道、`tg_list_topics` 列出论坛群的话题、`tg_get_messages` 查看聊天记录、`tg_search_messages` 搜索消息（单个聊天或全部）、`tg_send_message` 以本人身份发消息、`tg_send_media` 以本人身份发本地图片（单张或相册）、`tg_mark_read` 标为已读、`tg_wait_messages` 等新消息（长轮询，带 cursor 不漏消息）、`tg_watch` / `tg_unwatch` 订阅新消息（攒几秒投递到会话并自动开始新一轮；`keywords` 只投递含关键词或 @我、回复我的消息，`tg_wait_messages` 同样支持；`topic` 只订阅论坛群里的一个话题，id 来自 `tg_list_topics`，General 为 1，必须同时指定这一个聊天；多群订阅时改用 `chats: ["群A", { chat: "群B", topic: 55 }]` 把话题约束绑到单个群上，没写 topic 的群收该群全部话题；不填则该聊天的每个话题都投递；需在插件设置里打开「允许向任意运行中的会话发送消息」；侧栏顶部的眼睛图标列出所有订阅，可查看投递情况并取消）；聊天可用 id、@用户名或名称指定，不填则用侧栏当前打开的对话（论坛群里还会沿用当前话题），需先在侧栏登录
+- Agent 工具：`tg_current_chat` 获取侧栏当前打开的对话和最近消息、`tg_list_chats` 列出聊天、`tg_search_chats` 搜索聊天/联系人/公开群和频道、`tg_list_topics` 列出论坛群的话题、`tg_get_messages` 查看聊天记录（含消息按钮 kb/rk 信息）、`tg_search_messages` 搜索消息（单个聊天或全部）、`tg_send_message` 以本人身份发消息、`tg_send_media` 以本人身份发本地图片（单张或相册）、`tg_mark_read` 标为已读、`tg_press_button` 按回调按钮、`tg_edit_message` 编辑自己的消息、`tg_delete_message` 删除自己的消息、`tg_react` 表情回应、`tg_forward_message` 转发消息、`tg_pin_message` 置顶或取消置顶、`tg_wait_messages` 等新消息（长轮询，带 cursor 不漏消息）、`tg_watch` / `tg_unwatch` 订阅新消息（攒几秒投递到会话并自动开始新一轮；`keywords` 只投递含关键词或 @我、回复我的消息，`tg_wait_messages` 同样支持；`topic` 只订阅论坛群里的一个话题，id 来自 `tg_list_topics`，General 为 1，必须同时指定这一个聊天；多群订阅时改用 `chats: ["群A", { chat: "群B", topic: 55 }]` 把话题约束绑到单个群上，没写 topic 的群收该群全部话题；不填则该聊天的每个话题都投递；需在插件设置里打开「允许向任意运行中的会话发送消息」；侧栏顶部的眼睛图标列出所有订阅，可查看投递情况并取消）；聊天可用 id、@用户名或名称指定，不填则用侧栏当前打开的对话（论坛群里还会沿用当前话题），需先在侧栏登录。删除、转发、置顶/取消置顶必须显式传 `confirm: true`；编辑和删除只允许自己发的消息
 - 订阅只在 `tg_unwatch` 或取消订阅时结束：投递失败（会话没在跑、没开跨会话授权、限流）不会删除订阅，消息留在队列里按 5 秒 → 5 分钟指数退避重试，连续失败 5 次才弹一次系统通知，侧栏订阅列表里能看到最后的失败原因
 - 投递细节：处理期间在该聊天显示「正在输入」（每 4 秒刷新，发出回复、会话回合结束或满 90 秒即停）；@我或回复我的消息跳过安静期立即投递，队列里攒着的普通消息并进同一批只投一次；自己发出去的消息同样会投递（手机上手打也算），只有本插件自己发出的消息会被跳过，避免回复把自己再唤醒一次；图片会随消息一起转达，最多 4 张，几张同时下载、共用 45 秒时限（盖过 GramJS 在文件所在 DC 连接卡住时 30 秒后的重连重发），超时的在正文标注「下载失败未转达」
 - `tg_watch` 投递附带结构化 `sender`（`channel` 为 `telegram`，另有 `chatId`、`userId`、`displayName`），供宿主判断是不是 owner，以及外部投递的边界。防抖批里混有多个发送者时按发送者拆开投递。频道和匿名身份不填 `userId`
@@ -35,6 +37,7 @@
 - 0.7.0：宿主有认领接口时，多个会话监听同一群，一条消息只投给认领它的会话（键 `tg:<chatId>:<被回复的消息 id 或本条 id>`，回复归到原消息）；没有该接口的旧宿主仍投给每个监听。`tg_unwatch` 或替换监听时释放本会话的 `tg:` 认领
 - `tg_track_demand` 把认定为需求的群消息登记成需求线程（发起人取自消息本身）。之后 PR 开出、CI 失败、合并、需要人这些里程碑由 EnsoCode 自动回复原消息。不要自己把 PR 评论或 CI 结果转发回群
 - 0.8.0：`tg_send_media` 以本人身份发 1 到 10 张本地图片。参数 `chat`（规则同 `tg_send_message`）、`files`（绝对路径）、`caption`（挂在第一张或整个相册上）、`asAlbum`（默认 true，多张合成相册；false 逐张发）、`topic`、`replyTo`；返回每条消息的 `ids`，相册一张图一个 id。png、jpg 按图片发，gif、webp 按文件发；相册里有 gif 或 webp 时整组按文件发（Telegram 的规则）。逐张发送中途失败时，报错里列出已经发出的 id，重试时只发剩下的
+- 0.9.0：第一批 P0 能力（插件侧自闭环，不依赖宿主新增 API）。新增 `tg_press_button`、`tg_edit_message`、`tg_delete_message`、`tg_react`、`tg_forward_message`、`tg_pin_message`；`tg_get_messages` 等返回的每条消息带 `kb`/`rk` 按钮信息。`markupOf` 把 Mini App 与简易网页按钮分别标为 `web_app` / `simple_web_view`，不再和普通 `url` 混为一类；服务消息展示 `MessageActionWebViewDataSent` / `MessageActionWebViewDataSentMe` 的 text/data，明确标注为不可信外部内容。`open` 支持 `t.me` / `tg://` 深链（resolve、openmessage、join、startapp、`t.me/c/...`），`startapp` 通过 `messages.RequestAppWebView` 取 URL 后交给系统浏览器。新增投票查看与投票（`GetPollResults` / `SendVote`）、转发与置顶（`ForwardMessages` / `UpdatePinnedMessage`）、会话静音/置顶/标未读（`UpdateNotifySettings` / `ToggleDialogPin` / `MarkDialogUnread`）以及对应侧栏右键菜单。Mini App 走分步路线：系统浏览器打开 + 数据回传展示，不做内嵌 WebView
 
 ## `tg_send_media` 能读哪些文件
 
