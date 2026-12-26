@@ -2319,7 +2319,12 @@ function createApp(enso, opts = {}) {
       const e = await entityByRef(c, link.username);
       const chat = chatRefOf(e);
       const input = await inputPeer(c, chat.id);
-      const app = new Api.InputBotAppShortName({ botId: input, shortName: link.app });
+      // RequestAppWebView 的 app.bot_id 是 InputUser；把 InputPeerUser 原样塞进去会被服务端按构造器拒绝
+      const botUser = e instanceof Api.User
+        ? new Api.InputUser({ userId: e.id, accessHash: e.accessHash ?? returnBigInt(0) })
+        : null;
+      if (!botUser) throw new Error('startapp 链接必须指向机器人账号');
+      const app = new Api.InputBotAppShortName({ botId: botUser, shortName: link.app });
       const res = await c.invoke(new Api.messages.RequestAppWebView({
         peer: input,
         app,
@@ -2327,7 +2332,7 @@ function createApp(enso, opts = {}) {
         platform: 'ios',
       }));
       const url = res?.url;
-      if (!url || !/^https?:\/\//i.test(url)) throw new Error('Mini App 没有返回可打开的链接');
+      if (!url || !/^https:\/\//i.test(url)) throw new Error('Mini App 没有返回 https 链接');
       await enso.ui.openExternal(url);
       return { ok: true, kind: 'startapp', url, chat };
     }
@@ -2365,7 +2370,9 @@ function createApp(enso, opts = {}) {
     if (!raw) throw new Error('缺少链接');
     const link = parseDeepLink(raw);
     if (link.kind === 'url') {
-      if (!/^https?:\/\//i.test(raw)) throw new Error('只能打开 http(s) 链接');
+      const httpsOnly = args.kind === 'web_app' || args.kind === 'simple_web_view';
+      if (httpsOnly ? !/^https:\/\//i.test(raw) : !/^https?:\/\//i.test(raw))
+        throw new Error(httpsOnly ? 'Mini App / 网页按钮只支持 https 链接' : '只能打开 http(s) 链接');
       await enso.ui.openExternal(raw);
       return { ok: true, kind: 'url' };
     }

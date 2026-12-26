@@ -1565,9 +1565,9 @@
       }
 
       // ---------- 机器人按钮 ----------
-      async function openLink(url) {
+      async function openLink(url, kind) {
         try {
-          const r = await call('open', { url });
+          const r = await call('open', { url, ...(kind ? { kind } : {}) });
           if (r?.chat) return await navigateChat(r.chat, r.messageId);
           return r;
         } catch (e) { fail(e); }
@@ -1578,7 +1578,7 @@
         if (!b) return;
         if (b.k === 'web_app' || b.k === 'simple_web_view') {
           toast(b.k === 'web_app' ? '这是 Mini App 链接，将在系统浏览器打开' : '这是网页按钮，将在系统浏览器打开');
-          return openLink(b.u);
+          return openLink(b.u, b.k);
         }
         if (b.k === 'url') return openLink(b.u);
         if (b.k === 'inline') return fillInput(b.u);
