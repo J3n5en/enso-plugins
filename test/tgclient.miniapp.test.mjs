@@ -91,6 +91,9 @@ async function setup(seed) {
     fullUserError: false,
     webViewResult: null,
     failOpen: false,
+    gestureRequired: false,
+    openError: null,
+    callbackUrl: null,
   };
 
   const client = {
@@ -157,7 +160,8 @@ async function setup(seed) {
       if (cn === 'bots.GetBotMenuButton') {
         return new Api.BotMenuButton({ text: '兜底菜单', url: 'https://bot.example/fallback' });
       }
-      if (cn === 'messages.GetBotCallbackAnswer') return { message: '按下成功', alert: false };
+      if (cn === 'messages.GetBotCallbackAnswer')
+        return { message: '按下成功', alert: false, ...(state.callbackUrl ? { url: state.callbackUrl } : {}) };
       return {};
     },
   };
@@ -195,6 +199,12 @@ async function setup(seed) {
     config: { notify: false },
     host: {
       'ui.openExternal': async (url) => {
+        if (state.gestureRequired) {
+          const err = new Error('只能在用户操作触发的调用里打开链接');
+          err.code = 'GESTURE_REQUIRED';
+          throw err;
+        }
+        if (state.openError) throw new Error(String(state.openError).replaceAll('{url}', url));
         if (state.failOpen) throw new Error('OPEN_FAILED');
         opened.push(url);
         return { ok: true };
@@ -421,4 +431,61 @@ test('入口提取工具与打开菜单/Main Mini App（含 GetBotMenuButton 兜
     const uiPress = await t.call('press', { chat: '99', id: 10, row: 0, col: 0 });
     assert.equal(uiPress.kind, 'web_app');
     assert.equal(uiPress.opened, true);
+  }));
+
+test('agent 工具拿不到用户手势时返回待点击的签名链接，不抛宿主错误', () =>
+  run((env) => {
+    env.put(99, 10, { replyMarkup: inlineWebAppMarkup() });
+  }, async (t) => {
+    t.state.gestureRequired = true;
+    const press = await t.tool('tg_press_button', { chat: '99', id: 10, row: 0, col: 0 });
+    assert.equal(press.opened, false);
+    assert.equal(press.needsUserGesture, true);
+    assert.match(press.url, /#tgWebAppData=/);
+    assert.match(press.hint, /侧栏/);
+    assert.equal(t.opened.length, 0);
+
+    const main = await t.tool('tg_open_miniapp', { chat: '99', kind: 'main' });
+    assert.equal(main.opened, false);
+    assert.equal(main.needsUserGesture, true);
+    assert.match(main.url, /#tgWebAppData=/);
+    assert.equal(t.opened.length, 0);
+
+    const link = await t.tool('tg_press_button', { chat: '99', id: 10, row: 0, col: 2 });
+    assert.equal(link.opened, false);
+    assert.equal(link.url, 'https://example.com/site');
+    assert.equal(t.opened.length, 0);
+  }));
+
+test('打开浏览器失败时不把签名 URL 的 hash / query_id 写进错误信息', () =>
+  run((env) => {
+    env.put(99, 10, { replyMarkup: inlineWebAppMarkup() });
+  }, async (t) => {
+    t.state.openError = '系统拒绝打开 {url}';
+    await assert.rejects(
+      t.tool('tg_press_button', { chat: '99', id: 10, row: 0, col: 0 }),
+      (e) => {
+        assert.match(e.message, /打开系统浏览器失败/);
+        assert.doesNotMatch(e.message, /tgWebAppData/);
+        assert.doesNotMatch(e.message, /query_id/);
+        return true;
+      },
+    );
+  }));
+
+test('回调按钮返回的链接带进工具结果，不静默丢弃', () =>
+  run((env) => {
+    env.put(99, 30, {
+      replyMarkup: new Api.ReplyInlineMarkup({
+        rows: [new Api.KeyboardButtonRow({ buttons: [new Api.KeyboardButtonCallback({ text: '回调', data: Buffer.from('cb') })] })],
+      }),
+    });
+  }, async (t) => {
+    t.state.callbackUrl = 'https://example.com/after-callback';
+    t.state.gestureRequired = true;
+    const r = await t.tool('tg_press_button', { chat: '99', id: 30, row: 0, col: 0, confirm: true });
+    assert.equal(r.text, '按下成功');
+    assert.equal(r.url, 'https://example.com/after-callback');
+    assert.equal(r.opened, false);
+    assert.equal(r.needsUserGesture, true);
   }));
