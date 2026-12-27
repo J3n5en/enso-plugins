@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -82,10 +82,11 @@ function incoming(id, chatId, text, extra = {}) {
   };
 }
 
-async function withAccounts(t, { accounts, activeAccountId, opts = {}, host = {}, config = { notify: false } } = {}) {
+async function withAccounts(t, { accounts, activeAccountId, opts = {}, host = {}, config = { notify: false }, meGates = {}, accountsMode = 0o600 } = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'tgacc-'));
   const clients = [];
   const behavior = { failMe: new Set(), meGate: new Map(), dialogs: new Map() };
+  for (const [key, gate] of Object.entries(meGates)) behavior.meGate.set(Number(key), gate);
   const handlers = new Map();
   const tools = new Map();
   t.after(async () => {
@@ -97,7 +98,7 @@ async function withAccounts(t, { accounts, activeAccountId, opts = {}, host = {}
     await writeFile(
       join(dataDir, 'accounts.json'),
       JSON.stringify({ version: 1, activeAccountId, accounts }),
-      { mode: 0o600 },
+      { mode: accountsMode },
     );
   }
   class FakeClient {
@@ -121,7 +122,7 @@ async function withAccounts(t, { accounts, activeAccountId, opts = {}, host = {}
         e.errorMessage = 'AUTH_KEY_UNREGISTERED';
         throw e;
       }
-      return userOf(this.key);
+      return userOf(this.key || 1);
     }
     async getDialogs() {
       return behavior.dialogs.get(this.key) ?? [];
@@ -149,6 +150,11 @@ async function withAccounts(t, { accounts, activeAccountId, opts = {}, host = {}
     }
     async invoke(req) {
       this.invokes.push(req);
+      if (req instanceof Api.auth.SendCode) return new Api.auth.SentCode({ type: new Api.auth.SentCodeTypeSms({ length: 5 }), phoneCodeHash: 'h1', timeout: 60 });
+      if (req instanceof Api.auth.ResendCode) return new Api.auth.SentCode({ type: new Api.auth.SentCodeTypeSms({ length: 5 }), phoneCodeHash: 'h2', timeout: 60 });
+      if (req instanceof Api.auth.SignIn) return { user: userOf(this.key || 1) };
+      if (req instanceof Api.account.GetPassword) return { hint: '' };
+      if (req instanceof Api.auth.CheckPassword) return { user: userOf(this.key || 1) };
       if (req instanceof Api.account.GetNotifySettings) return { muteUntil: 0 };
       if (req instanceof Api.messages.GetDialogFilters) return { filters: [] };
       return {};
@@ -514,7 +520,7 @@ test('手机登录：验证码类型展示、ResendCode、CancelCode、forceSMS�
     useTelegramClient(null);
     await rm(dataDir, { recursive: true, force: true });
   });
-  const sentCode = (type, hash = 'h1') => new Api.auth.SentCode({ type, phoneCodeHash: hash, timeout: 60 });
+  const sentCode = (type, hash = 'h1', nextType) => new Api.auth.SentCode({ type, phoneCodeHash: hash, timeout: 60, ...(nextType ? { nextType } : {}) });
   class FakeLoginClient {
     constructor() {
       this.invokes = [];
@@ -558,11 +564,13 @@ test('手机登录：验证码类型展示、ResendCode、CancelCode、forceSMS�
   );
   const call = (name, args = {}) => handlers.get(name)(args);
 
-  behavior.sendCode = () => sentCode(new Api.auth.SentCodeTypeCall({ length: 5 }), 'h1');
+  behavior.sendCode = () => sentCode(new Api.auth.SentCodeTypeCall({ length: 5 }), 'h1', new Api.auth.SentCodeTypeSms());
   const phone = '+1001000001';
   let v = await call('login', { phone });
   assert.equal(v.status, 'code');
   assert.equal(v.codeVia, 'call');
+  // nextType 也归一成界面认识的类型，不能把 SentCodeTypeSms 这种类名直接给用户
+  assert.equal(v.codeNextType, 'sms');
   const loginClient = clients[0];
 
   behavior.resendCode = () => sentCode(new Api.auth.SentCodeTypeFlashCall({ pattern: '555' }), 'h2');
@@ -573,6 +581,16 @@ test('手机登录：验证码类型展示、ResendCode、CancelCode、forceSMS�
   assert.equal(resendReq.phoneNumber, phone);
   assert.equal(resendReq.phoneCodeHash, 'h1');
 
+  // forceSMS 的布尔写法 1 与 true 等价：先收到 App 的码，再强制改用短信
+  let resendPhase = 0;
+  behavior.resendCode = () => (++resendPhase === 1
+    ? sentCode(new Api.auth.SentCodeTypeApp({ length: 5 }), 'h3a')
+    : sentCode(new Api.auth.SentCodeTypeSms(), 'h3b'));
+  v = await call('resendCode', { forceSMS: 1 });
+  assert.equal(v.status, 'code');
+  assert.equal(v.codeVia, 'sms');
+  assert.equal(loginClient.invokes.filter((r) => r instanceof Api.auth.ResendCode).length, 3);
+
   behavior.signIn = () => { const e = new Error('PHONE_CODE_INVALID'); e.errorMessage = 'PHONE_CODE_INVALID'; throw e; };
   v = await call('code', { code: '1' });
   assert.equal(v.error, '验证码不对');
@@ -582,12 +600,16 @@ test('手机登录：验证码类型展示、ResendCode、CancelCode、forceSMS�
   behavior.signIn = () => { const e = new Error('FLOOD'); e.errorMessage = 'FLOOD_WAIT_7'; e.seconds = 7; throw e; };
   v = await call('code', { code: '1' });
   assert.equal(v.error, '操作太频繁，请 7 秒后再试');
+  // 没带秒数的 FLOOD_WAIT 不能拼出「NaN 秒」
+  behavior.signIn = () => { const e = new Error('FLOOD'); e.errorMessage = 'FLOOD_WAIT'; throw e; };
+  v = await call('code', { code: '1' });
+  assert.equal(v.error, '操作太频繁，请稍后再试');
 
   v = await call('cancel');
   assert.equal(v.status, 'setup');
   const cancelReq = loginClient.invokes.find((r) => r instanceof Api.auth.CancelCode);
   assert.equal(cancelReq.phoneNumber, phone);
-  assert.equal(cancelReq.phoneCodeHash, 'h2');
+  assert.equal(cancelReq.phoneCodeHash, 'h3b');
   assert.equal(loginClient.destroyed, true);
 
   // forceSMS：先 SendCode 返回 App，客户端再调 ResendCode 要求短信，成功后登录
@@ -610,4 +632,149 @@ test('手机登录：验证码类型展示、ResendCode、CancelCode、forceSMS�
   assert.equal(store.activeAccountId, store.accounts[0].id);
   assert.equal(store.accounts[0].phone, phone);
   assert.equal(!!store.accounts[0].session, true);
+
+  // 两步验证：进入密码步骤，取消只清掉临时登录流程，不产生半成品账号，也不踢掉已登录账号
+  const activeClient = clients.at(-1);
+  behavior.sendCode = () => sentCode(new Api.auth.SentCodeTypeApp({ length: 5 }), 'h2fa');
+  behavior.signIn = () => { const e = new Error('SESSION_PASSWORD_NEEDED'); e.errorMessage = 'SESSION_PASSWORD_NEEDED'; throw e; };
+  behavior.getPassword = () => ({ hint: '宠物名' });
+  v = await call('login', { phone: '+1999000111' });
+  assert.equal(v.status, 'code');
+  v = await call('code', { code: '12345' });
+  assert.equal(v.status, 'password');
+  assert.equal(v.hint, '宠物名');
+  const pwdClient = clients.at(-1);
+  v = await call('cancel');
+  assert.equal(v.status, 'ready');
+  assert.equal(v.me.name, 'Alice');
+  assert.equal(pwdClient.invokes.some((r) => r instanceof Api.auth.CancelCode), false);
+  assert.equal(pwdClient.destroyed, true);
+  assert.equal(activeClient.destroyed, false);
+  assert.equal(activeClient.invokes.some((r) => r instanceof Api.auth.LogOut), false);
+  const after2fa = await readStore(dataDir);
+  assert.equal(after2fa.accounts.length, 1);
+  assert.equal(after2fa.accounts[0].phone, phone);
+});
+
+test('accounts.json 每次保存都原子替换成 0600 的新文件：已有宽权限被收紧，不留临时文件', async (t) => {
+  const ctx = await withAccounts(t, {
+    accounts: [accountRecord('a', 1)],
+    activeAccountId: 'a',
+    accountsMode: 0o644,
+  });
+  await until(async () => (await ctx.call('state')).status === 'ready');
+  const file = join(ctx.dataDir, 'accounts.json');
+  const before = await stat(file);
+  // 旧文件是 0644：连接成功后那次保存必须把权限收紧，session 是凭据
+  assert.equal(before.mode & 0o777, 0o600);
+  // 再存一次（tg_watch 会写 watches）：换 inode 才是原子替换，原地截断会让并发读拿到半截 JSON
+  await ctx.tools.get('tg_watch')({ chat: '100' }, { sessionId: 's1' });
+  const after = await stat(file);
+  assert.equal(after.mode & 0o777, 0o600);
+  assert.notEqual(after.ino, before.ino);
+  assert.deepEqual((await readdir(ctx.dataDir)).filter((n) => n.endsWith('.tmp')), []);
+  assert.equal((await readStore(ctx.dataDir)).accounts[0].watches.length, 1);
+});
+
+test('agent 的账号解析报错列出可用账号但不泄露完整手机号', async (t) => {
+  const ctx = await withAccounts(t, {
+    accounts: [accountRecord('a', 1), { ...accountRecord('b', 2), label: '+1002', me: null }],
+    activeAccountId: 'a',
+  });
+  await until(async () => (await ctx.call('state')).status === 'ready');
+  await assert.rejects(
+    () => ctx.tools.get('tg_list_chats')({ account: 'nobody' }),
+    (e) => {
+      assert.match(e.message, /找不到账号「nobody」/);
+      assert.match(e.message, /可用账号/);
+      assert.match(e.message, /Alice/);
+      assert.doesNotMatch(e.message, /\+1001/);
+      assert.doesNotMatch(e.message, /\+1002/);
+      assert.match(e.message, /\*\*\*02/);
+      return true;
+    },
+  );
+});
+
+test('旧连接超时不会杀掉重新登录后接上的新 client', async (t) => {
+  const gate = new Promise(() => {});
+  const phone = '+1001000001';
+  const recA = { ...accountRecord('a', 1), phone };
+  const ctx = await withAccounts(t, {
+    accounts: [recA],
+    activeAccountId: 'a',
+    meGates: { 1: gate },
+    opts: { connectTimeoutMs: 120, retryMs: [60_000] },
+  });
+  await until(async () => {
+    const s = await ctx.call('state');
+    return s.status === 'offline' && !s.connecting;
+  });
+  // 重连的连接也卡在 getMe，登录完成后它才超时
+  const reconnecting = ctx.call('reconnect').catch(() => {});
+  await until(() => ctx.clients.length === 2);
+  let v = await ctx.call('login', { phone });
+  assert.equal(v.status, 'code');
+  v = await ctx.call('code', { code: '12345' });
+  assert.equal(v.status, 'ready');
+  const loginClient = ctx.clients.at(-1);
+  await reconnecting;
+  await sleep(150);
+  const after = await ctx.call('state');
+  assert.equal(after.status, 'ready');
+  assert.equal(loginClient.destroyed, false);
+});
+
+test('tg_unwatch 指定了别的账号时拒绝，不误停当前监听', async (t) => {
+  const ctx = await withAccounts(t, { accounts: [accountRecord('a', 1), accountRecord('b', 2)], activeAccountId: 'a' });
+  ctx.behavior.dialogs.set(2, [dialog(100, 'B群')]);
+  await until(async () => (await ctx.call('state')).status === 'ready');
+  await ctx.tools.get('tg_watch')({ account: 'b', chat: '100' }, { sessionId: 's1' });
+  await assert.rejects(() => ctx.tools.get('tg_unwatch')({ account: 'a' }, { sessionId: 's1' }), /监听在账号/);
+  assert.equal((await ctx.call('watches')).items.length, 1);
+  const stopped = await ctx.tools.get('tg_unwatch')({}, { sessionId: 's1' });
+  assert.equal(stopped.ok, true);
+  assert.deepEqual((await ctx.call('watches')).items, []);
+});
+
+test('登录流程里点其他账号：先放弃临时登录再切换，不注销任何账号', async (t) => {
+  const ctx = await withAccounts(t, { accounts: [accountRecord('a', 1), accountRecord('b', 2)], activeAccountId: 'a' });
+  await until(async () => (await ctx.call('state')).status === 'ready');
+  let v = await ctx.call('login', { phone: '+1999000111' });
+  assert.equal(v.status, 'code');
+  const loginClient = ctx.clients.at(-1);
+  v = await ctx.call('switchAccount', { id: 'b' });
+  assert.equal(v.accountId, 'b');
+  assert.equal(loginClient.destroyed, true);
+  await until(async () => (await ctx.call('state')).status === 'ready');
+  assert.equal((await ctx.call('state')).me.name, 'Bob');
+  const store = await readStore(ctx.dataDir);
+  assert.deepEqual(store.accounts.map((a) => a.id), ['a', 'b']);
+  assert.equal(store.activeAccountId, 'b');
+  assert.equal(ctx.clients.some((c) => c.invokes.some((r) => r instanceof Api.auth.LogOut)), false);
+});
+
+test('后台账号的新消息通知带账号名，正在看的活动账号聊天不提醒', async (t) => {
+  const notices = [];
+  const host = { 'ui.notify': async (title, body) => { notices.push({ title, body }); return { status: 'sent' }; } };
+  const recB = { ...accountRecord('b', 2), watches: [{ sessionId: 'sbg', accountId: 'b', chat: '100', title: '群', debounceSec: 3, minIntervalSec: 0, since: 1, delivered: 0 }] };
+  const ctx = await withAccounts(t, {
+    accounts: [accountRecord('a', 1), recB],
+    activeAccountId: 'a',
+    host,
+    config: { notify: true },
+  });
+  await until(async () => (await ctx.call('state')).status === 'ready');
+  await until(() => ctx.clientOf(2)?.handlers.length);
+  await ctx.call('focus', { active: '100', visible: true });
+  // A 的消息：侧栏正开着这个聊天，不弹通知
+  await ctx.clientOf(1).handlers[0]({ message: incoming(1, 100, 'A 正在看') });
+  await sleep(50);
+  assert.equal(notices.length, 0);
+  // B 的后台消息：照常提醒，标题带 B 的账号名
+  await ctx.clientOf(2).handlers[0]({ message: incoming(2, 100, 'B 后台消息') });
+  await sleep(50);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0].title, /Bob/);
+  assert.match(notices[0].body, /B 后台消息/);
 });

@@ -1,4 +1,4 @@
-import { mkdir, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, platform, release, tmpdir } from 'node:os';
 import { basename, delimiter, extname, isAbsolute, join, relative } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -265,8 +265,8 @@ const errText = (e) => {
   const code = e?.errorMessage ?? '';
   if (ERRORS[code]) return ERRORS[code];
   if (/^FLOOD_(?:PREMIUM_)?WAIT/.test(code) || e?.seconds) {
-    const seconds = e.seconds ?? Number(code.match(/_(\d+)$/)?.[1]) ?? '稍后';
-    return `操作太频繁，请 ${seconds} 秒后再试`;
+    const seconds = Number(e.seconds) > 0 ? Number(e.seconds) : Number(code.match(/_(\d+)$/)?.[1]);
+    return Number.isFinite(seconds) && seconds > 0 ? `操作太频繁，请 ${seconds} 秒后再试` : '操作太频繁，请稍后再试';
   }
   return code || e?.message || String(e);
 };
@@ -317,6 +317,8 @@ const clampSec = (v, lo, hi, fallback) => {
   const n = Number(v);
   return Number.isFinite(n) && String(v ?? '').trim() !== '' ? Math.min(Math.max(Math.round(n), lo), hi) : fallback;
 };
+/** 勾选框的 on、JSON 的 true、1 或字符串都算开了 */
+const flagOf = (v) => v === true || v === 1 || v === '1' || v === 'true' || v === 'on';
 
 /**
  * 下一次投递还要等多久：安静期（debounceSec）与两次投递的最小间隔（minIntervalSec）
@@ -696,6 +698,20 @@ function createApp(enso, opts = {}) {
     if (!acc) return '';
     return acc.label || acc.me?.name || (acc.me?.username ? `@${acc.me.username}` : '') || acc.phone || acc.id || '';
   };
+  // 报错给 agent 看时不能带完整手机号：label 本身就是号码的话只留后两位
+  const maskPhone = (p) => {
+    const s = String(p ?? '').replace(/[\s-]/g, '');
+    const digits = s.replace(/\D/g, '');
+    return digits.length >= 4 ? `${s.startsWith('+') ? '+' : ''}***${digits.slice(-2)}` : s;
+  };
+  const publicLabel = (acctOrRec) => {
+    const acc = acctOrRec?.account ?? acctOrRec;
+    if (!acc) return '';
+    const label = accountLabelOf(acc);
+    const phone = normalizePhone(acc.phone);
+    return label && (!phone || normalizePhone(label) !== phone) ? label : maskPhone(acc.phone) || acc.id || '';
+  };
+  const accountChoice = (a) => `${a.id}（${publicLabel(a)}${a.me?.username ? ` @${a.me.username}` : ''}）`;
   const runtimeOf = (id) => runtimes.get(String(id)) || null;
   const activeRuntime = () => (store.activeAccountId ? runtimeOf(store.activeAccountId) : null);
   const stateForAccount = (rec) => {
@@ -765,8 +781,8 @@ function createApp(enso, opts = {}) {
     if (!hits.length) hits = matches((a) => a.phone && normalizePhone(a.phone) === phone);
     if (!hits.length) hits = matches((a) => a.userId && String(a.userId) === s);
     if (hits.length === 1) return hits[0];
-    if (hits.length > 1) throw new Error(`账号「${s}」匹配到多个，请改用账号 id：${hits.map((a) => `${a.id}（${accountLabelOf(a)}）`).join('；')}`);
-    const choices = store.accounts.map((a) => `${a.id}（${accountLabelOf(a)}${a.phone ? ` ${a.phone}` : ''}${a.me?.username ? ` @${a.me.username}` : ''}）`).join('；');
+    if (hits.length > 1) throw new Error(`账号「${s}」匹配到多个，请改用账号 id：${hits.map(accountChoice).join('；')}`);
+    const choices = store.accounts.map(accountChoice).join('；');
     throw new Error(`找不到账号「${s}」${choices ? `。可用账号：${choices}` : ''}`);
   };
 
@@ -788,7 +804,16 @@ function createApp(enso, opts = {}) {
     });
     saveChain = saveChain.catch(() => {}).then(async () => {
       await mkdir(enso.dataDir, { recursive: true });
-      await writeFile(accountsFile, snapshot, { mode: 0o600 });
+      // 先写临时文件再原子改名：中途崩溃不会留下半截账号文件（session 全在里面），
+      // 并发读也只会看到完整的旧文件或新文件；改名还会把已有文件的权限一并收紧到 0600
+      const tmp = `${accountsFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+      try {
+        await writeFile(tmp, snapshot, { mode: 0o600 });
+        await rename(tmp, accountsFile);
+      } catch (e) {
+        await rm(tmp, { force: true }).catch(() => {});
+        throw e;
+      }
     });
     return saveChain;
   };
@@ -1069,8 +1094,9 @@ function createApp(enso, opts = {}) {
 
   async function online(acct, c) {
     const me = keep(acct, await c.getMe());
-    await loadDefaults(acct, c);
+    // getMe 回来时这条连接可能已经被更新的连接（或重新登录）取代，后面的状态一律不能写
     if (c !== acct.client) throw new Error('连接已被替换');
+    await loadDefaults(acct, c);
     acct.state.me = { id: idOf(me.id), name: nameOf(me), phone: me.phone ?? acct.account.phone ?? '', username: me.username ?? '', photo: !!me.photo?.photoId, premium: !!me.premium };
     acct.selfCache = undefined;
     bindHandlers(acct, c);
@@ -1118,8 +1144,9 @@ function createApp(enso, opts = {}) {
     acct.retryTimer = null;
     if (stopped) return;
     setStatus(acct, acct.state.status === 'ready' || acct.state.me ? 'offline' : 'connecting', { error: acct.state.error });
+    let client = null;
     try {
-      const c = acct.client ?? (await makeClient(acct, acct.account.session));
+      const c = (client = acct.client ?? (await makeClient(acct, acct.account.session)));
       if (acct.removed || stopped) {
         await Promise.resolve(c.destroy?.()).catch(() => {});
         return;
@@ -1135,6 +1162,8 @@ function createApp(enso, opts = {}) {
       );
     } catch (e) {
       if (stopped || acct.removed) return;
+      // 这条连接已经被新的连接（或重新登录）取代：晚到的失败不能再改状态，更不能把新 client 关掉
+      if (acct.client !== client) return;
       const code = e?.errorMessage;
       if (code === 'AUTH_KEY_UNREGISTERED' || code === 'SESSION_REVOKED' || code === 'USER_DEACTIVATED' || code === 'AUTH_KEY_INVALID' || code === 'SESSION_EXPIRED' || code === 'AUTH_KEY_PERM_EMPTY') {
         await dropClient(acct);
@@ -1336,7 +1365,8 @@ function createApp(enso, opts = {}) {
   function applySentCode(flow, r) {
     flow.hash = r?.phoneCodeHash ?? flow.hash;
     flow.codeVia = classifySentCode(r?.type);
-    flow.codeNextType = String(r?.nextType?.className ?? r?.nextType?.constructor?.name ?? '').replace(/^auth\./, '') || '';
+    // nextType 也归一成界面认识的类型，别把 SentCodeTypeSms 这种类名直接显示给用户
+    flow.codeNextType = r?.nextType ? classifySentCode(r.nextType) : '';
     flow.codeTimeout = Number(r?.timeout) || 0;
   }
   async function sendCodeRequest(c, phone, forceSMS) {
@@ -1443,7 +1473,7 @@ function createApp(enso, opts = {}) {
   handle('login', async (args) => {
     const phone = normalizePhone(args.phone);
     if (!/^\+?\d{6,16}$/.test(phone)) throw new Error('请填写带国家区号的手机号，如 +8613800000000');
-    const forceSMS = args.forceSMS === true || args.forceSMS === 'true' || args.forceSMS === 'on' || args.forceSMS === 1 || args.forceSMS === '1';
+    const forceSMS = flagOf(args.forceSMS);
     await cancelLoginFlow();
     const flow = {
       method: 'phone',
@@ -1499,7 +1529,7 @@ function createApp(enso, opts = {}) {
     try {
       let r = await flow.client.invoke(new Api.auth.ResendCode({ phoneNumber: flow.phone, phoneCodeHash: flow.hash }));
       if (r instanceof Api.auth.SentCodeSuccess) throw new Error('登录状态已恢复，请稍候');
-      const forceSMS = args.forceSMS === true || args.forceSMS === 'true' || args.forceSMS === 'on';
+      const forceSMS = flagOf(args.forceSMS);
       if (forceSMS && classifySentCode(r?.type) !== 'sms') {
         r = await flow.client.invoke(new Api.auth.ResendCode({ phoneNumber: flow.phone, phoneCodeHash: r.phoneCodeHash ?? flow.hash }));
         if (r instanceof Api.auth.SentCodeSuccess) throw new Error('登录状态已恢复，请稍候');
@@ -1678,6 +1708,8 @@ function createApp(enso, opts = {}) {
     if (!id) throw new Error('缺少账号 id');
     const rec = store.accounts.find((a) => a.id === id);
     if (!rec) throw new Error(`找不到账号 ${id}`);
+    // 选别的账号就是放弃这次临时登录，否则 view() 还是登录页，点了像没反应
+    if (loginFlow) await cancelLoginFlow();
     await setActiveAccount(rec.id);
     push({ type: 'accounts' });
     return view();
@@ -2640,7 +2672,7 @@ function createApp(enso, opts = {}) {
   function requireChatForInactive(acct, args) {
     if (acct.id === store.activeAccountId) return;
     const hasChat = (args?.chat != null && !isCurrent(args.chat)) || (Array.isArray(args?.chats) && args.chats.length > 0);
-    if (!hasChat) throw new Error(`指定非活动账号时必须提供 chat（账号：${accountLabelOf(acct)}）`);
+    if (!hasChat) throw new Error(`指定非活动账号时必须提供 chat（账号：${publicLabel(acct.account)}）`);
   }
   function listAccounts() {
     return {
@@ -3488,7 +3520,15 @@ function createApp(enso, opts = {}) {
     return w;
   }
 
-  tool('tg_unwatch', async (_args, ctx) => {
+  tool('tg_unwatch', async (args, ctx) => {
+    const current = ctx?.sessionId ? watches.get(ctx.sessionId) : null;
+    if (current && args?.account != null && String(args.account).trim() !== '') {
+      const rec = accountByRef(args.account);
+      if (rec.id !== current.accountId) {
+        const owner = store.accounts.find((a) => a.id === current.accountId);
+        throw new Error(`本会话的监听在账号「${owner ? publicLabel(owner) : current.accountId}」上，要停止它请不要传 account`);
+      }
+    }
     const w = await unwatch(ctx?.sessionId);
     return w ? { ok: true, stopped: watchOf(w) } : { ok: true, watching: null };
   });

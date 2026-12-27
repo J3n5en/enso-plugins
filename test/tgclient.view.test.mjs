@@ -163,7 +163,7 @@ test('会话列表连续失败：自动重试有上限，最后显示原因和�
 
 test('验证码登录页展示发送方式和重发/短信入口', async () => {
   const { $ } = boot(async (method) => {
-    if (method === 'state') return { ...base, status: 'code', phone: '+8613800000000', codeVia: 'flashcall', codeNextType: 'SentCodeTypeSms' };
+    if (method === 'state') return { ...base, status: 'code', phone: '+8613800000000', codeVia: 'flashcall', codeNextType: 'sms' };
     if (method === 'accounts') return { activeAccountId: null, accounts: [] };
     if (method === 'poll') return idle();
     throw new Error(`未预期的调用 ${method}`);
@@ -171,7 +171,9 @@ test('验证码登录页展示发送方式和重发/短信入口', async () => {
   const auth = await until(() => /闪信/.test($('auth').innerHTML) && $('auth').innerHTML);
   assert.match(auth, /data-act="resendCode"/);
   assert.match(auth, /data-act="forceSMS"/);
-  assert.match(auth, /接下来可能会改用/);
+  // 下一步的投递方式要翻成人话，不能把 SentCodeTypeSms 这类类名塞给用户
+  assert.match(auth, /接下来可能会改用你的手机短信/);
+  assert.doesNotMatch(auth, /SentCodeType/);
 });
 
 test('账号菜单列出账号、异常状态、添加/管理/退出/移除入口', async () => {
