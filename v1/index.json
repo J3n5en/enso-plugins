@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-24T09:29:52.837Z",
-  "sequence": 189,
+  "generatedAt": "2026-12-27T07:52:10.222Z",
+  "sequence": 190,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -3142,7 +3142,7 @@
     {
       "id": "enso.telegram",
       "name": "Telegram Bot",
-      "description": "用 Telegram Bot 远程使用 EnsoCode 会话：面板直填 Token 即连；私聊、群聊与论坛话题各自绑定任意会话（含秘书），面板一键跳到目标会话；管理员消息在普通会话可信直达，发给秘书时按绑定的 Telegram 主人识别，普通用户按外部数据隔离，能认出匿名管理员，可信发言频道可配；两层白名单与全群开放模式、逐话题免 @ 直发；上下文条数、限速攒批与提示词前置按路由配置；双向图片与相册；ask_user 按钮直接在群里作答。",
+      "description": "用 Telegram Bot 远程使用 EnsoCode 会话：面板直填 Token 即连；私聊、群聊与论坛话题各自绑定任意会话（含秘书），面板一键跳到目标会话；管理员消息在普通会话可信直达，发给秘书时按绑定的 Telegram 主人识别，普通用户按外部数据隔离，能认出匿名管理员，可信发言频道可配；两层白名单与全群开放模式、逐话题免 @ 直发；上下文条数、限速攒批与提示词前置按路由配置；双向图片与相册；ask_user 按钮直接在群里作答；Agent 可发 inline keyboard（url / web_app / 服务端映射的 callback_data），Web App 回传数据按外部内容入站，聊天菜单按钮默认关闭可按需开启。",
       "tier": "official",
       "tags": [
         "remote",
@@ -3151,11 +3151,11 @@
       "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.telegram.svg",
       "category": "integrations",
       "readme": {
-        "path": "packages/enso.telegram/1.4.0.readme.md",
-        "sha256": "f960deef94a3c4969c96180e73406c031b9ac613d809d6d41b1d9c1e0703f197",
-        "size": 13240
+        "path": "packages/enso.telegram/1.5.0.readme.md",
+        "sha256": "a3bf6f8f2a36c09d0bae843ebcca4607879138149173d6d9eb49bfcc34d5601f",
+        "size": 15311
       },
-      "latest": "1.4.0",
+      "latest": "1.5.0",
       "versions": [
         {
           "version": "0.2.0",
@@ -3559,6 +3559,30 @@
           "sha256": "277b1e79cf31f7cbce21eaa44bbe978f6109df62076e82f18598b65dda824144",
           "size": 218791,
           "publishedAt": "2026-12-02T14:57:48.955Z"
+        },
+        {
+          "version": "1.5.0",
+          "engines": {
+            "enso": ">=0.3.14"
+          },
+          "permissions": [
+            "process.background",
+            "agent.inject",
+            "agent.injectTrusted",
+            "agent.observe",
+            "agent.tool",
+            "net.fetch",
+            "session.create",
+            "session.focus",
+            "session.read",
+            "session.readAll",
+            "ui.openExternal",
+            "ui.view"
+          ],
+          "path": "packages/enso.telegram/1.5.0.zip",
+          "sha256": "b711484df242f2253669cce91968a54ac42913ca3e446d09dec43ce99330f3cc",
+          "size": 242324,
+          "publishedAt": "2026-12-27T07:52:10.222Z"
         }
       ]
     },
