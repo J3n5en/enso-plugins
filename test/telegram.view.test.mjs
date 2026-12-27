@@ -376,3 +376,21 @@ test('权限页「可信发言频道」：名单可移除，最近见到的频�
   await settle();
   assert.deepEqual(ui.calls.at(-1), { method: 'channel', args: { channelId: -1001, on: false } });
 });
+
+test('聊天菜单按钮卡片：默认关，切换发 menuButton 方法', async () => {
+  let current = baseView({
+    menuButton: { enabled: false, type: 'commands', text: '打开 Web App', url: '', canSet: true, applied: null },
+  });
+  const ui = await mount(async (method, args) => {
+    if (method === 'menuButton') current = baseView({ menuButton: { ...current.menuButton, ...args } });
+    return current;
+  });
+  assert.match(ui.nodes.body.html, /<h3>聊天菜单按钮<\/h3>/);
+  assert.match(ui.nodes.body.html, /data-menu="enabled"/);
+  assert.match(ui.nodes.body.html, /默认关/);
+  ui.nodes.app.listeners.change.forEach((fn) =>
+    fn({ target: { dataset: { menu: 'enabled' }, type: 'checkbox', checked: true } })
+  );
+  await settle();
+  assert.deepEqual(ui.calls.at(-1), { method: 'menuButton', args: { enabled: true } });
+});
