@@ -662,7 +662,7 @@
       },
       {
         "name": "tg_press_button",
-        "description": "Press a button on a Telegram message as the user's own account. Use tg_get_messages to see the message's kb/rk buttons (row/col are 0-based). Callback buttons require confirm: true because they can trigger real side effects (payment, joining, authorization); without it the tool returns the button text/type and does nothing. URL buttons open in the system browser. Mini App (web_app) and simple_web_view buttons request a Telegram-signed URL with fresh initData via messages.RequestWebView / RequestSimpleWebView and open it in the system browser. The result reports opened, kind, url and text (or the failure reason).",
+        "description": "Press a button on a Telegram message as the user's own account. Use tg_get_messages to see the message's kb/rk buttons (row/col are 0-based). Callback buttons require confirm: true because they can trigger real side effects (payment, joining, authorization); without it the tool returns the button text/type and does nothing. URL buttons, Mini App (web_app) and simple_web_view buttons resolve a Telegram-signed URL with fresh initData (RequestWebView / RequestSimpleWebView) and open it in the system browser when the host has a user gesture. An agent call has no gesture, so those results come back with opened:false, needsUserGesture:true and the signed url; treat that url as a credential (never log or store it yourself) and ask the user to click the button in the sidebar or open the url. The result reports opened, kind, url and text (or the failure reason). Signed links expire, pressing again fetches a fresh one.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -716,7 +716,7 @@
       },
       {
         "name": "tg_open_miniapp",
-        "description": "Open a bot's menu button or Main Mini App in the system browser with a Telegram-signed URL. Use tg_miniapp_entries to see whether the bot has a menu button or Main Mini App.",
+        "description": "Resolve a Telegram-signed URL for a bot's menu button (RequestWebView with fromBotMenu) or Main Mini App (RequestMainWebView). Use tg_miniapp_entries to see whether the bot has a menu button or Main Mini App. Agent calls have no user gesture, so the host does not open the browser for you: the result carries opened:false, needsUserGesture:true and the signed url (a credential, never log or store it), and the user opens it by clicking the Mini App button in the bot chat header or by opening that url. Signed links expire, clicking again fetches a fresh one.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -730,8 +730,8 @@
             },
             "kind": {
               "type": "string",
-              "enum": ["menu", "main"],
-              "description": "menu opens the bot menu button via messages.RequestWebView (fromBotMenu); main opens the Main Mini App via messages.RequestMainWebView"
+              "enum": ["auto", "menu", "main"],
+              "description": "auto opens the Main Mini App when the bot has one and falls back to the menu button; menu opens the bot menu button via messages.RequestWebView (fromBotMenu); main opens the Main Mini App via messages.RequestMainWebView"
             }
           },
           "required": ["kind"]

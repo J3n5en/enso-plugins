@@ -413,6 +413,14 @@ test('入口提取工具与打开菜单/Main Mini App（含 GetBotMenuButton 兜
     assert.equal(rw.req.peer instanceof Api.InputPeerUser, true);
     assert.equal(rw.req.bot instanceof Api.InputUser, true);
 
+    // auto：有 Main Mini App 就用它，没有就退回菜单按钮
+    const autoMain = await t.tool('tg_open_miniapp', { chat: '99', kind: 'auto' });
+    assert.equal(autoMain.kind, 'main_mini_app');
+    const autoMenu = await t.tool('tg_open_miniapp', { chat: '97', kind: 'auto' });
+    assert.equal(autoMenu.kind, 'menu_button');
+    const autoMenuReq = t.calls.filter((c) => c.kind === 'invoke' && c.req.className === 'messages.RequestWebView').at(-1);
+    assert.equal(autoMenuReq.req.fromBotMenu, true);
+
     await assert.rejects(t.tool('tg_open_miniapp', { chat: '98', kind: 'main' }), /不是机器人/);
     await assert.rejects(t.tool('tg_open_miniapp', { chat: '97', kind: 'main' }), /没有设置 Main Mini App/);
 

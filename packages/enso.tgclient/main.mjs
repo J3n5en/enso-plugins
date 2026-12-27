@@ -2436,14 +2436,24 @@ function createApp(enso, opts = {}) {
     // res.queryId 是 WebViewResultUrl 的 query_id：官方客户端会定期用 messages.ProlongWebView 续期。
     // 这里把链接交给系统浏览器后无法知道用户何时关闭，所以不做保活；过期后服务端可能返回
     // QUERY_ID_INVALID（影响 postEvent/数据回传），但签名 initData 的 HMAC 校验不依赖 prolong。
-    return { url, ...(res?.queryId != null ? { queryId: idOf(res.queryId) } : {}) };
+    // 每次点按钮都会重新请求一个新链接，过期后重新点一次即可。
+    return { url };
   };
 
-  async function openExternalOrThrow(url) {
+  // 宿主只允许用户手势（侧栏点击）调用 ui.openExternal。agent 工具调用 gesture:false，
+  // 硬调只会拿到 GESTURE_REQUIRED，所以把签名 URL 原样交回调用方，由用户在侧栏点一次打开。
+  const NO_GESTURE_HINT = '宿主只允许用户点击后打开链接：请让用户在侧栏点这个按钮，或直接打开返回的 url';
+  const needsUserGesture = (e) =>
+    e?.code === 'GESTURE_REQUIRED' || /GESTURE_REQUIRED|只能在用户操作触发的调用里打开链接/.test(`${e?.message ?? ''}`);
+  // 签名 URL 的 hash / query_id 是凭据：宿主错误里若回显了地址，抹掉再上报
+  const hideUrl = (text, url) => (url && text.includes(url) ? text.split(url).join('（链接已隐藏）') : text);
+  async function openInBrowser(url) {
     try {
       await enso.ui.openExternal(url);
+      return { opened: true };
     } catch (e) {
-      throw new Error(`打开系统浏览器失败：${errText(e)}`);
+      if (needsUserGesture(e)) return { opened: false, needsUserGesture: true, hint: NO_GESTURE_HINT };
+      throw new Error(`打开系统浏览器失败：${hideUrl(errText(e), url)}`);
     }
   }
 
@@ -2578,24 +2588,26 @@ function createApp(enso, opts = {}) {
 
   async function openMiniAppEntry(acct, c, chat, kind) {
     const k = String(kind ?? '').trim();
-    const main = k === 'main' || k === 'main_mini_app';
-    const menu = k === 'menu' || k === 'menu_button';
-    if (!main && !menu) throw new Error('kind 只支持 menu 或 main');
+    const auto = k === 'auto' || k === 'default';
+    const main = auto || k === 'main' || k === 'main_mini_app';
+    const menu = auto || k === 'menu' || k === 'menu_button';
+    if (!main && !menu) throw new Error('kind 只支持 menu、main 或 auto');
     if (!(chat.entity instanceof Api.User && chat.entity.bot))
       throw new Error(`「${chat.title}」不是机器人私聊，无法打开机器人菜单或 Main Mini App`);
     const bot = keep(acct, chat.entity);
-    if (main) {
+    // auto：有 Main Mini App 就开它，否则退回网页菜单按钮，侧栏头部入口一次点击只取一个链接
+    if (main && (!auto || bot.botHasMainApp)) {
       if (!bot.botHasMainApp) throw new Error('这个机器人没有设置 Main Mini App');
       const r = await requestMainWebViewUrl(acct, c, { chat: chat.id, bot });
-      await openExternalOrThrow(r.url);
-      return { text: 'Main Mini App', opened: true, kind: 'main_mini_app', url: r.url };
+      const o = await openInBrowser(r.url);
+      return { text: 'Main Mini App', kind: 'main_mini_app', url: r.url, ...o };
     }
     const profile = await botProfileOf(acct, c, bot);
     const btn = profile.menuButton;
-    if (!btn?.url) throw new Error('这个机器人没有网页菜单按钮');
+    if (!btn?.url) throw new Error(auto ? '这个机器人没有 Mini App 或网页菜单' : '这个机器人没有网页菜单按钮');
     const r = await requestWebViewUrl(acct, c, { chat: chat.id, bot, url: btn.url, fromBotMenu: true });
-    await openExternalOrThrow(r.url);
-    return { text: btn.text || '菜单', opened: true, kind: 'menu_button', url: r.url };
+    const o = await openInBrowser(r.url);
+    return { text: btn.text || '菜单', kind: 'menu_button', url: r.url, ...o };
   }
 
   async function pressButton(acct, c, args) {
@@ -2612,8 +2624,8 @@ function createApp(enso, opts = {}) {
     if (kind === 'url') {
       const url = String(b.url ?? '');
       if (!/^https?:\/\//i.test(url)) throw new Error('链接按钮不是 http(s) 链接');
-      await openExternalOrThrow(url);
-      return { text, alert: false, opened: true, kind: 'url', url };
+      const o = await openInBrowser(url);
+      return { text, alert: false, kind: 'url', url, ...o };
     }
     if (kind === 'web_app' || kind === 'simple_web_view') {
       const bot = await resolveButtonBot(acct, c, chat, m);
@@ -2622,8 +2634,8 @@ function createApp(enso, opts = {}) {
         kind === 'simple_web_view'
           ? await requestSimpleWebViewUrl(acct, c, { bot, url: b.url, platform: args.platform })
           : await requestWebViewUrl(acct, c, { chat, bot, url: b.url, platform: args.platform });
-      await openExternalOrThrow(r.url);
-      return { text, alert: false, opened: true, kind, url: r.url };
+      const o = await openInBrowser(r.url);
+      return { text, alert: false, kind, url: r.url, ...o };
     }
     if (kind !== 'cb') throw new Error('暂不支持这种按钮，请在官方客户端操作');
     if (b.requiresPassword) throw new Error('这个按钮需要两步验证密码，请在官方客户端操作');
@@ -2634,8 +2646,10 @@ function createApp(enso, opts = {}) {
     try {
       const game = b.className === 'KeyboardButtonGame';
       const r = await c.invoke(new Api.messages.GetBotCallbackAnswer({ peer: peer(acct, chat), msgId: m.id, ...(game ? { game: true } : { data: b.data }) }));
-      if (r.url && /^https?:\/\//i.test(r.url)) await enso.ui.openExternal(r.url).catch(() => {});
-      return { text: r.message ?? '', alert: !!r.alert, kind: 'cb' };
+      const answerUrl = r.url && /^https?:\/\//i.test(r.url) ? r.url : null;
+      // 回调已经发生，打开附带链接只是顺手动作：失败不能把按按钮整体报成失败，否则用户重试会造成二次副作用
+      const o = answerUrl ? await openInBrowser(answerUrl).catch((e) => ({ opened: false, openError: e.message })) : {};
+      return { text: r.message ?? '', alert: !!r.alert, kind: 'cb', ...(answerUrl ? { url: answerUrl, ...o } : {}) };
     } catch (e) {
       throw new Error(errText(e));
     }
@@ -3356,8 +3370,8 @@ function createApp(enso, opts = {}) {
         platform: 'ios',
       }));
       const { url } = webViewResult(res);
-      await openExternalOrThrow(url);
-      return { ok: true, kind: 'startapp', url, chat };
+      const o = await openInBrowser(url);
+      return { ok: true, kind: 'startapp', url, chat, ...o };
     }
     if (link.kind === 'openmessage') {
       const e = link.username ? await entityByRef(acct, c, link.username) : await entityByRef(acct, c, link.chatId);
@@ -3417,8 +3431,8 @@ function createApp(enso, opts = {}) {
       const httpsOnly = args.kind === 'web_app' || args.kind === 'simple_web_view';
       if (httpsOnly ? !/^https:\/\//i.test(raw) : !/^https?:\/\//i.test(raw))
         throw new Error(httpsOnly ? 'Mini App / 网页按钮只支持 https 链接' : '只能打开 http(s) 链接');
-      await enso.ui.openExternal(raw);
-      return { ok: true, kind: 'url' };
+      const o = await openInBrowser(raw);
+      return { ok: true, kind: 'url', ...o };
     }
     const acct = await resolveToolAccount(args);
     const c = await agentClient(acct);

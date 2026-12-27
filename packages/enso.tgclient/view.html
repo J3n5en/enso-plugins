@@ -963,8 +963,9 @@
           ? `<button class="ui-btn ui-btn--icon ui-btn--sm tback" data-act="topics" data-tooltip="话题列表">${ICON.back}</button>`
           : `<button class="ui-btn ui-btn--icon ui-btn--sm back" data-act="back">${ICON.back}</button>`;
         const canSend = d.canSend && !(t?.closed);
+        const miniApp = !t && d.kind === 'bot' ? `<button class="ui-btn ui-btn--icon ui-btn--sm" data-act="miniapp" data-tooltip="Mini App">${ICON.link}</button>` : '';
         $('chat').innerHTML = `<div class="bar">${back}${av}
-          <div class="grow"><div class="chat-title ellipsis">${esc(t ? t.title : d.title)}</div>${sub ? `<div class="m">${sub}</div>` : ''}</div>${watchBtn()}</div>
+          <div class="grow"><div class="chat-title ellipsis">${esc(t ? t.title : d.title)}</div>${sub ? `<div class="m">${sub}</div>` : ''}</div>${miniApp}${watchBtn()}</div>
           ${d.forum ? '<div id="ttabs" class="ftabs ttabs"></div>' : ''}
           <div id="msgs"><div class="ui-empty" style="margin:auto"><div class="ui-spin"></div></div></div>
           <div id="tray" class="tray" hidden></div>
@@ -989,6 +990,16 @@
           if (matchMedia('(min-width: 640px)').matches) input.focus();
         }
         renderPanel();
+      }
+
+      // 机器人聊天头部的 Mini App 入口：一次调用里按 auto 选 Main Mini App 或菜单按钮并打开。
+      // 打开链接必须由用户点击触发（宿主手势限制），所以入口放在头部按钮里。
+      async function openMiniAppFromHeader() {
+        if (!S.chat) return;
+        try {
+          const r = await call('openMiniApp', { chat: S.chat.id, kind: 'auto' });
+          if (r?.opened === false) toast('链接已生成但没有打开，请再点一次');
+        } catch (e) { fail(e); }
       }
       // 当前打开的对话（给 agent 工具 tg_current_chat 用）：变化后立刻告诉插件，不等下一次 poll
       const focusInfo = () => {
@@ -1775,7 +1786,8 @@
         t.classList.add('busy');
         try {
           const r = await call('press', { chat: S.chat.id, id, row, col });
-          if (r?.text) toast(r.text, r.alert ? 8000 : 3200);
+          if (r?.opened === false) toast('链接已生成但没有打开，请再点一次这个按钮');
+          else if (r?.text) toast(r.text, r.alert ? 8000 : 3200);
         } catch (e) { fail(e); }
         finally { t.classList.remove('busy'); }
       }
@@ -2456,6 +2468,7 @@
           case 'react': return react(id, t.dataset.e, t.dataset.c);
           case 'press': return press(t);
           case 'start': return sendText(S.chat.id, '/start').catch(fail);
+          case 'miniapp': return openMiniAppFromHeader();
           case 'kbd': {
             const k = currentKbd();
             if (!k) return;
@@ -2472,7 +2485,8 @@
               if (b.k === 'url' || b.k === 'web_app' || b.k === 'simple_web_view') {
                 try {
                   const r = await call('press', { chat: S.chat.id, id: k.id, row: Number(t.dataset.r), col: Number(t.dataset.c) });
-                  if (r?.text) toast(r.text);
+                  if (r?.opened === false) toast('链接已生成但没有打开，请再点一次这个按钮');
+                  else if (r?.text) toast(r.text);
                 } catch (e) { fail(e); }
                 return;
               }
