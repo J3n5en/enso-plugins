@@ -1224,10 +1224,10 @@ test('cancelPair：关闭配对卡片即作废配对码，再 /bind 被拒', asy
   assert.equal((await t.handlers.renderer.state({}, { sessionId: 's1' })).pairing, undefined);
 });
 
-test('清单：1.4.0，展示名与侧栏标题为 Telegram Bot、id 不变，声明 injectTrusted/session.focus 与新方法，工具带 replyTo', async () => {
+test('清单：1.5.1，展示名与侧栏标题为 Telegram Bot、id 不变，声明 injectTrusted/session.focus 与新方法，工具带 replyTo', async () => {
   const { readFile } = await import('node:fs/promises');
   const manifest = JSON.parse(await readFile(new URL('../packages/enso.telegram/enso-plugin.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.version, '1.5.0');
+  assert.equal(manifest.version, '1.5.1');
   for (const tool of manifest.contributes.agentTools) {
     assert.equal(tool.parameters.properties.replyTo?.type, 'integer', `${tool.name} 有 replyTo`);
     assert.ok(!tool.parameters.required.includes('replyTo'), `${tool.name} 的 replyTo 可选`);
@@ -1242,6 +1242,28 @@ test('清单：1.4.0，展示名与侧栏标题为 Telegram Bot、id 不变，�
   for (const m of ['focus', 'admin', 'cancelPair', 'channel', 'menuButton']) assert.ok(methods.includes(m), m);
   const t = await setup();
   for (const m of methods) assert.equal(typeof t.handlers.renderer[m], 'function', `${m} 已注册`);
+});
+
+test('清单：配置项默认值符合 EnsoCode 校验，menuButtonUrl 不声明空字符串默认值', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const manifest = JSON.parse(await readFile(new URL('../packages/enso.telegram/enso-plugin.json', import.meta.url), 'utf8'));
+  for (const field of manifest.contributes.configuration) {
+    if (field.default === undefined) continue;
+    const type = field.type ?? 'string';
+    if (type === 'string') {
+      assert.equal(typeof field.default, 'string', `${field.key} default 必须是字符串`);
+      assert.ok(
+        field.default.trim().length > 0 && field.default.length <= 4096,
+        `${field.key} default 必须是非空字符串，最长 4096`
+      );
+    } else if (type === 'boolean') {
+      assert.equal(typeof field.default, 'boolean', `${field.key} default 必须是布尔值`);
+    } else if (type === 'enum') {
+      assert.ok(field.options.includes(field.default), `${field.key} default 必须是 options 里的一项`);
+    }
+  }
+  const url = manifest.contributes.configuration.find((c) => c.key === 'menuButtonUrl');
+  assert.equal(url.default, undefined);
 });
 
 // ---------- 1.1：路由开关（静音） ----------
