@@ -1767,17 +1767,15 @@
         const b = S.msgs.find((x) => x.id === id)?.kb?.[row]?.[col];
         if (!b) return;
         if (b.k === 'web_app' || b.k === 'simple_web_view') {
-          toast(b.k === 'web_app' ? '这是 Mini App 链接，将在系统浏览器打开' : '这是网页按钮，将在系统浏览器打开');
-          return openLink(b.u, b.k);
+          toast(b.k === 'web_app' ? '正在打开 Mini App 链接…' : '正在打开网页按钮…');
         }
-        if (b.k === 'url') return openLink(b.u);
         if (b.k === 'inline') return fillInput(b.u);
         if (b.k === 'copy') return copyText(b.u);
-        if (b.k !== 'cb') return toast('暂不支持这种按钮，请在官方客户端操作');
+        if (!['cb', 'web_app', 'simple_web_view', 'url'].includes(b.k)) return toast('暂不支持这种按钮，请在官方客户端操作');
         t.classList.add('busy');
         try {
           const r = await call('press', { chat: S.chat.id, id, row, col });
-          if (r.text) toast(r.text, r.alert ? 8000 : 3200);
+          if (r?.text) toast(r.text, r.alert ? 8000 : 3200);
         } catch (e) { fail(e); }
         finally { t.classList.remove('busy'); }
       }
@@ -1799,7 +1797,20 @@
         btn.classList.toggle('on', show);
         box.hidden = !show;
         if (input) input.placeholder = k?.ph || '发消息…';
-        if (show) box.innerHTML = k.rows.map((row, r) => `<div class="kb-row">${row.map((t, c) => `<button type="button" class="kbb" data-act="rk" data-r="${r}" data-c="${c}">${esc(t)}</button>`).join('')}</div>`).join('');
+        if (show) {
+          const rows = k.buttons ?? k.rows.map((row) => row.map((t) => ({ t, k: 'text' })));
+          box.innerHTML = rows
+            .map(
+              (row, r) =>
+                `<div class="kb-row">${row
+                  .map((b, c) => {
+                    const mark = b.k === 'url' ? '<i>↗</i>' : b.k === 'web_app' ? '<i>Mini App</i>' : b.k === 'simple_web_view' ? '<i>网页</i>' : '';
+                    return `<button type="button" class="kbb" data-act="rk" data-r="${r}" data-c="${c}" title="${esc(b.t)}">${esc(b.t)}${mark}</button>`;
+                  })
+                  .join('')}</div>`,
+            )
+            .join('');
+        }
       }
 
       // ---------- 表情与贴纸面板 ----------
@@ -2455,6 +2466,18 @@
           }
           case 'rk': {
             const k = currentKbd();
+            const b = k?.buttons?.[Number(t.dataset.r)]?.[Number(t.dataset.c)];
+            if (b && b.k !== 'text') {
+              if (k.once) S.rkClosed.add(`${S.chat.id}:${k.id}`);
+              if (b.k === 'url' || b.k === 'web_app' || b.k === 'simple_web_view') {
+                try {
+                  const r = await call('press', { chat: S.chat.id, id: k.id, row: Number(t.dataset.r), col: Number(t.dataset.c) });
+                  if (r?.text) toast(r.text);
+                } catch (e) { fail(e); }
+                return;
+              }
+              return toast('暂不支持这种按钮，请在官方客户端操作');
+            }
             const text = k?.rows[Number(t.dataset.r)]?.[Number(t.dataset.c)];
             if (!text) return;
             if (k.once) S.rkClosed.add(`${S.chat.id}:${k.id}`);

@@ -215,6 +215,7 @@ test('Mini App 按钮有标识，点击提示后走系统浏览器；右键菜�
     if (method === 'avatars') return {};
     if (method === 'read') return { ok: true };
     if (method === 'open') return { ok: true, kind: 'url' };
+    if (method === 'press') return { ok: true, opened: true, kind: 'web_app', url: 'https://signed.example/app#tgWebAppData=abc' };
     if (method === 'mute') return { ok: true, muted: true };
     if (method === 'pinDialog') return { ok: true, pinned: true };
     if (method === 'markUnread') return { ok: true, unread: true };
@@ -228,7 +229,11 @@ test('Mini App 按钮有标识，点击提示后走系统浏览器；右键菜�
   assert.match(html, /data-act="press"/);
 
   await ctx.press({ dataset: { id: '1', r: '0', c: '0' }, classList: { add() {}, remove() {} } });
-  assert.equal(calls.find((c) => c.method === 'open')?.args.url, 'https://t.me/bot/app?startapp=1');
+  const pressed = calls.find((c) => c.method === 'press');
+  assert.equal(pressed?.args.chat, '7');
+  assert.equal(pressed?.args.id, 1);
+  assert.equal(pressed?.args.row, 0);
+  assert.equal(pressed?.args.col, 0);
   assert.ok(created.some((n) => /Mini App/.test(n.textContent ?? '')));
 
   await ctx.openCtx(2, 10, 10);

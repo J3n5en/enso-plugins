@@ -137,9 +137,9 @@ test('关键词过滤：命中关键词或被提及', () => {
   assert.equal(keywordHit({ message: '随便聊' }, undefined), true);
 });
 
-test('版本 0.9.2 与根 README 索引、包内更新日志三处同步', async () => {
+test('版本 0.9.3 与根 README 索引、包内更新日志三处同步', async () => {
   const manifest = JSON.parse(await readFile(new URL('../packages/enso.tgclient/enso-plugin.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.version, '0.9.2');
+  assert.equal(manifest.version, '0.9.3');
   const v = manifest.version.replaceAll('.', '\\.');
   const pkg = await readFile(new URL('../packages/enso.tgclient/README.md', import.meta.url), 'utf8');
   assert.match(pkg, new RegExp(`^- ${v}：`, 'm'), '包内 README 缺少当前版本的更新日志');
