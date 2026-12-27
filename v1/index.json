@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-27T07:52:10.222Z",
-  "sequence": 190,
+  "generatedAt": "2026-12-27T07:59:30.737Z",
+  "sequence": 191,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -3589,7 +3589,7 @@
     {
       "id": "enso.tgclient",
       "name": "Telegram 客户端",
-      "description": "在侧栏里用手机号登录自己的 Telegram 账号，像官方客户端一样聊天：会话列表与聊天分组、论坛话题、实时收发、相册、边下边播视频、表情与贴纸面板、编辑、回复、表情回应、已读详情、切换发言身份、机器人按钮与键盘、新消息系统通知；附带 Agent 工具，可查聊天、读写消息、发图片、订阅新消息。支持 socks5 与 MTProxy 代理。",
+      "description": "支持多个 Telegram 账号在侧栏里聊天：账号切换与独立 session、手机号登录、会话列表与聊天分组、论坛话题、实时收发、相册、边下边播视频、表情与贴纸面板、编辑、回复、表情回应、已读详情、切换发言身份、机器人按钮与键盘、新消息系统通知；附带 Agent 工具，可查聊天、读写消息、发图片、订阅新消息。支持 socks5 与 MTProxy 代理。",
       "tier": "official",
       "tags": [
         "chat",
@@ -3598,11 +3598,11 @@
       "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.tgclient.svg",
       "category": "integrations",
       "readme": {
-        "path": "packages/enso.tgclient/0.8.0.readme.md",
-        "sha256": "700781ff006abd3ab7f6d872a2ff1601dc20265df99229b81c52bc1198fbe209",
-        "size": 7639
+        "path": "packages/enso.tgclient/0.9.0.readme.md",
+        "sha256": "a57291e6d5353443d7a440f15af97a5b798b57b7ce79fb877fad1227d6bc79dc",
+        "size": 10374
       },
-      "latest": "0.8.0",
+      "latest": "0.9.0",
       "versions": [
         {
           "version": "0.1.0",
@@ -3972,6 +3972,25 @@
           "sha256": "ad52d12f625b3fa22ff3a4cd5d1d39373b31d26d89f70ac16eb88ac8e240c593",
           "size": 1363608,
           "publishedAt": "2026-11-24T10:16:00.619Z"
+        },
+        {
+          "version": "0.9.0",
+          "engines": {
+            "enso": ">=0.3.14"
+          },
+          "permissions": [
+            "agent.tool",
+            "agent.inject",
+            "ui.view",
+            "ui.notify",
+            "ui.openExternal",
+            "process.background",
+            "session.read"
+          ],
+          "path": "packages/enso.tgclient/0.9.0.zip",
+          "sha256": "1319562490c57618af0cce1a96fb57dd9c3d745abfc70e204b67858b21080410",
+          "size": 1417453,
+          "publishedAt": "2026-12-27T07:59:30.737Z"
         }
       ]
     },
