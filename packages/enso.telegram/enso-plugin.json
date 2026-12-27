@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "enso.telegram",
   "name": "Telegram Bot",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "icon": "icon.svg",
   "description": "用 Telegram Bot 远程使用 EnsoCode 会话：面板直填 Token 即连；私聊、群聊与论坛话题各自绑定任意会话（含秘书），面板一键跳到目标会话；管理员消息在普通会话可信直达，发给秘书时按绑定的 Telegram 主人识别，普通用户按外部数据隔离，能认出匿名管理员，可信发言频道可配；两层白名单与全群开放模式、逐话题免 @ 直发；上下文条数、限速攒批与提示词前置按路由配置；双向图片与相册；ask_user 按钮直接在群里作答；Agent 可发 inline keyboard（url / web_app / 服务端映射的 callback_data），Web App 回传数据按外部内容入站，聊天菜单按钮默认关闭可按需开启。",
   "engines": {
@@ -192,8 +192,7 @@
         "key": "menuButtonUrl",
         "type": "string",
         "title": "Web App 菜单按钮地址",
-        "description": "仅 menuButtonType=web_app 时使用，必须是 https:// 链接。",
-        "default": ""
+        "description": "仅 menuButtonType=web_app 时使用，必须是 https:// 链接。"
       }
     ],
     "views": [
