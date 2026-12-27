@@ -215,7 +215,8 @@ test('Mini App 按钮有标识，点击提示后走系统浏览器；右键菜�
     if (method === 'avatars') return {};
     if (method === 'read') return { ok: true };
     if (method === 'open') return { ok: true, kind: 'url' };
-    if (method === 'press') return { ok: true, opened: true, kind: 'web_app', url: 'https://signed.example/app#tgWebAppData=abc' };
+    if (method === 'press')
+      return { ok: true, opened: false, needsUserGesture: true, kind: 'web_app', url: 'https://signed.example/app#tgWebAppData=abc' };
     if (method === 'mute') return { ok: true, muted: true };
     if (method === 'pinDialog') return { ok: true, pinned: true };
     if (method === 'markUnread') return { ok: true, unread: true };
@@ -235,6 +236,7 @@ test('Mini App 按钮有标识，点击提示后走系统浏览器；右键菜�
   assert.equal(pressed?.args.row, 0);
   assert.equal(pressed?.args.col, 0);
   assert.ok(created.some((n) => /Mini App/.test(n.textContent ?? '')));
+  assert.ok(created.some((n) => /请再点一次/.test(n.textContent ?? '')), '链接没打开时要提示再点一次');
 
   await ctx.openCtx(2, 10, 10);
   const pollMenu = appended.find((n) => n.id === 'ctx');
@@ -419,4 +421,29 @@ test('侧栏 Mini App 入口没有可用入口时提示中文原因', async () =
   await ctx.openChat('99');
   await ctx.openMiniAppFromHeader();
   assert.ok(created.some((n) => /没有 Mini App 或网页菜单/.test(n.textContent ?? '')));
+});
+
+test('旧缓存里的回复键盘只有 rows 文本数组也能渲染，不出现 undefined', async () => {
+  const me = { id: '42', name: 'Me', phone: '', username: '', photo: false, premium: false };
+  const { $, ctx } = boot(async (method) => {
+    if (method === 'state') return { ...base, status: 'ready', me };
+    if (method === 'poll') return idle();
+    if (method === 'watches') return { items: [] };
+    if (method === 'dialogs')
+      return {
+        items: [{ id: '7', title: 'Bot', kind: 'bot', unread: 0, mentions: 0, date: 1_700_000_000, last: 'hi', canSend: true }],
+        more: false,
+        folders: [],
+      };
+    if (method === 'avatars') return {};
+    if (method === 'history')
+      return { items: [{ id: 5, date: 1_700_000_001, out: false, from: '7', name: 'U7', text: 'hi', rk: { rows: [['甲', '乙']], once: false } }], more: false };
+    if (method === 'read') return { ok: true };
+    throw new Error(`未预期的调用 ${method}`);
+  });
+  await until(() => /Bot/.test($('dialogs').innerHTML));
+  await ctx.openChat('7');
+  await until(() => /甲/.test($('rkbd').innerHTML));
+  assert.match($('rkbd').innerHTML, /乙/);
+  assert.doesNotMatch($('rkbd').innerHTML, /undefined/);
 });
