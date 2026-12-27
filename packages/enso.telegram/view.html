@@ -211,6 +211,27 @@
         return `<div class="${cls}">${head}${body}</div>`;
       }
 
+      function menuButtonCard() {
+        const mb = view.menuButton ?? { enabled: false, type: 'commands', text: '打开 Web App', url: '', canSet: view.canSetToken };
+        const type = mb.type === 'web_app' ? 'web_app' : 'commands';
+        return `<div class="ui-card card"><h3>聊天菜单按钮</h3>
+          <div class="m">默认关闭，不改动用户看到的机器人菜单。打开后按所选类型调用 setChatMenuButton；关闭时如果之前改过会恢复默认菜单。</div>
+          <label class="switch" data-tip="默认关；打开后才会调用 setChatMenuButton 修改用户可见菜单"><input type="checkbox" class="ui-switch" data-menu="enabled" ${mb.enabled ? 'checked' : ''}/>启用自定义菜单按钮（默认关）</label>
+          <div class="field-row"><span class="lbl">类型</span>
+            <select class="ui-input" data-menu="type">
+              <option value="commands" ${type === 'commands' ? 'selected' : ''}>命令菜单（MenuButtonCommands）</option>
+              <option value="web_app" ${type === 'web_app' ? 'selected' : ''}>Web App 按钮（MenuButtonWebApp）</option>
+            </select></div>
+          <div class="grid">
+            <label>按钮文字（Web App）<input class="ui-input" type="text" data-menu="text" value="${esc(mb.text ?? '')}" maxlength="64"/></label>
+            <label>Web App 地址（https://）<input class="ui-input" type="text" data-menu="url" value="${esc(mb.url ?? '')}"/></label>
+          </div>
+          ${mb.error ? `<div class="m err">${esc(mb.error)}</div>` : ''}
+          ${mb.canSet === false ? '<div class="m">当前 EnsoCode 版本不支持从面板保存配置：请到 设置 → 插件 → Telegram Bot 修改。</div>' : ''}
+          ${mb.enabled && mb.applied ? `<div class="m">已应用：${esc(mb.applied)}</div>` : ''}
+        </div>`;
+      }
+
       function routesTab() {
         const routes = view.routes ?? [];
         const list = routes.length
@@ -247,6 +268,7 @@
           : '';
         return `<div class="ui-card card"><h3>路由绑定</h3>${idle}${list}</div>
           <div class="ui-card card">${pairing}</div>
+          ${menuButtonCard()}
           ${unbound.length ? `<div class="ui-card card"><h3>已发现的群与话题（一键绑定到本会话）</h3><div class="chat">${unbound.join('')}</div></div>` : ''}`;
       }
 
@@ -416,6 +438,12 @@
 
       const patchRoute = (key, patch) => run('route', { key, patch });
       app.addEventListener('change', (e) => {
+        const menuField = e.target.dataset?.menu;
+        if (menuField) {
+          const value = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+          run('menuButton', { [menuField]: value });
+          return;
+        }
         const { route: field, key, num } = e.target.dataset ?? {};
         if (!field || !key) return;
         let value;

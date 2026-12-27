@@ -15,20 +15,26 @@ import {
   closeAsksFor,
   createPairing,
   encodeAskCallback,
+  encodeReplyMarkup,
   findRoute,
+  hasWebAppButton,
   inboundText,
   isAdmin,
+  isHttpsUrl,
+  isPrivateRoute,
   isRouteEnabled,
   isTopicRootReply,
   isTrustedChannel,
   markPending,
   markdownToHtml,
+  menuButtonOf,
   mergeBuffered,
   migrate,
   mirrorTargets,
   normalizeRoute,
   noteRequest,
   openAsksForSession,
+  parseReplyMarkup,
   pendingTargets,
   quotesSource,
   registerAsk,
@@ -142,7 +148,14 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
   let bot = null;
   let botTokenUsed = null;
   // 只信配置中心：用户在 设置 → 插件 里改/清 Token 立即生效，不做内存阴影缓存
-  const tokenOf = async () => (await enso.config.get())?.botToken ?? null;
+  const configOf = async () => {
+    try {
+      return (await enso.config.get()) ?? {};
+    } catch {
+      return {};
+    }
+  };
+  const tokenOf = async () => (await configOf()).botToken ?? null;
   const api = async (method, body, retry = true, tokenOverride) => {
     const token = tokenOverride ?? (await tokenOf());
     if (!token) throw new Error('还没有 Bot Token：在右侧「Telegram Bot」面板直接填写，或到 设置 → 插件 → Telegram Bot。');
@@ -229,11 +242,11 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
       return api('sendMessage', body);
     }
   };
-  /** editId：改写这条占位（它发出时已带引用）；replyTo：新发消息时引用的原消息 */
-  const deliver = async (key, text, { editId, replyTo } = {}) => {
+  /** editId：改写这条占位（它发出时已带引用）；replyTo：新发消息时引用的原消息；reply_markup：Telegram 回复键盘（只挂在第一片） */
+  const deliver = async (key, text, { editId, replyTo, reply_markup } = {}) => {
     const chatId = routeChatId(key);
     const html = markdownToHtml(text);
-    const base = { chat_id: chatId, ...threadParams(key) };
+    const base = { chat_id: chatId, ...threadParams(key), ...(reply_markup ? { reply_markup } : {}) };
     const attempts = html.length <= 4096 ? [{ text: html, parse_mode: 'HTML' }, { text }] : [{ text }];
     let lastError;
     for (const body of attempts) {
@@ -245,16 +258,16 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
         if (error.status !== 400) break;
       }
     }
-    if (editId) return deliver(key, text, { replyTo });
+    if (editId) return deliver(key, text, { replyTo, reply_markup });
     throw lastError;
   };
   /** 长文按围栏状态分片（代码块跨片不断裂），逐片投递，只有第一片改写占位或引用原消息；视觉空消息直接跳过 */
-  const send = async (key, text, { editId, replyTo } = {}) => {
+  const send = async (key, text, { editId, replyTo, reply_markup } = {}) => {
     if (visuallyEmpty(text)) return null;
     const parts = chunkMarkdown(text, 3500);
     let first = null;
     for (const [i, part] of parts.entries()) {
-      const r = await deliver(key, part, i === 0 ? { editId, replyTo } : {});
+      const r = await deliver(key, part, i === 0 ? { editId, replyTo, reply_markup } : {});
       first ??= r;
     }
     return first;
@@ -993,6 +1006,7 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
   const tryAnswerFreeText = async (update, action) => {
     // steer 是显式控制指令，绝不能被当成答案吞掉；带图消息也不是答案
     if (action.kind !== 'inject' || action.deliverAs === 'steer' || action.image || action.images) return false;
+    if (!update?.message) return false;
     const m = update.message;
     const state = await load();
     const open = openAsksForSession(state, action.sessionId);
@@ -1033,9 +1047,10 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
   // ---- 入站动作分发 ----
   const handle = async (action, update) => {
     if (action.callbackId && action.kind !== 'askAnswer') {
+      const ackText = action.kind === 'answer' ? action.text : action.callbackAnswer;
       await api('answerCallbackQuery', {
         callback_query_id: action.callbackId,
-        ...(action.kind === 'answer' && action.text ? { text: action.text } : {}),
+        ...(ackText ? { text: ackText } : {}),
       }).catch(() => {});
     }
     switch (action.kind) {
@@ -1110,12 +1125,30 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
 
   const pollOnce = async (seconds, me) => {
     const pollToken = await tokenOf();
-    const { offset, commandsVersion } = await load();
+    const cfg = await configOf();
+    const menu = menuButtonOf(cfg);
+    const { offset, commandsVersion, menuButtonApplied } = await load();
     if (commandsVersion !== COMMANDS_VERSION) {
       await api('setMyCommands', { commands: COMMANDS }, true, pollToken).catch(() => {});
       await update((state) => {
         state.commandsVersion = COMMANDS_VERSION;
       });
+    }
+    // 菜单按钮默认关：只有配置明确打开才调用 setChatMenuButton；关掉时若之前改过则恢复默认菜单
+    try {
+      if (menu.enabled && menu.desired && menu.signature !== menuButtonApplied) {
+        await api('setChatMenuButton', { menu_button: menu.desired }, true, pollToken);
+        await update((state) => {
+          state.menuButtonApplied = menu.signature;
+        });
+      } else if (!menu.enabled && menuButtonApplied) {
+        await api('setChatMenuButton', { menu_button: { type: 'default' } }, true, pollToken);
+        await update((state) => {
+          state.menuButtonApplied = null;
+        });
+      }
+    } catch (error) {
+      console.error('[telegram] 设置聊天菜单按钮失败：', error?.message ?? error);
     }
     // 唤醒/打断必须打同一个 Bot：换 Token 或断开时这轮 25s 长轮询才会立刻返回
     self.wake = () => void api('getUpdates', { offset, timeout: 0, limit: 1 }, true, pollToken).catch(() => {});
@@ -1438,7 +1471,8 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
   const mask = (token) => (token && token.length > 10 ? `${token.slice(0, 5)}…${token.slice(-4)}` : token ? '•••' : null);
 
   const view = async (sessionId) => {
-    const token = await tokenOf();
+    const cfg = await configOf();
+    const token = cfg.botToken ?? null;
     const configured = !!token;
     const canSet = typeof enso.config?.set === 'function';
     const canAnswer = typeof enso.session?.answerAsk === 'function';
@@ -1452,6 +1486,7 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
       }
     }
     const state = await load();
+    const menuButton = menuButtonOf(cfg);
     const root = sessionId ? rootSession(sessionId) : null;
     const now = Date.now();
     const pairing = root && state.pairings.find((p) => p.sessionId === root && p.expiresAt > now);
@@ -1538,6 +1573,15 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
           chat: state.knownChats[String(c.chatId)]?.title,
           mine: Number.isInteger(c.creatorId) && admins.some((a) => a.id === c.creatorId),
         })),
+      menuButton: {
+        enabled: menuButton.enabled,
+        type: menuButton.type,
+        text: menuButton.text,
+        url: menuButton.url,
+        error: menuButton.error,
+        applied: state.menuButtonApplied ?? null,
+        canSet,
+      },
       running: root && sessions.length ? sessions.some((s) => s.id === root && s.running) : null,
       queued: root ? (state.queue?.[root] ?? []).length : 0,
     };
@@ -1583,6 +1627,7 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
       await update((state) => {
         state.offset = 0;
         state.commandsVersion = 0;
+        state.menuButtonApplied = null;
       });
     }
     bot = me;
@@ -1674,6 +1719,28 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
       if (patch.minIntervalSec !== undefined) r.minIntervalSec = patch.minIntervalSec;
       if (patch.promptPrefix !== undefined) r.promptPrefix = String(patch.promptPrefix).slice(0, MAX_PREFIX);
     });
+  });
+
+  /** 面板开关/配置聊天菜单按钮；默认关，只有明确打开才会在轮询时调用 setChatMenuButton */
+  enso.renderer.handle('menuButton', async (args, ctx) => {
+    if (typeof enso.config?.set !== 'function') throw new Error('当前 EnsoCode 版本不支持从面板保存配置：请到 设置 → 插件 → Telegram Bot 修改，或升级 EnsoCode。');
+    const current = await configOf();
+    const next = { ...current };
+    if (args?.enabled !== undefined) next.menuButtonEnabled = args.enabled === true;
+    if (args?.type !== undefined) next.menuButtonType = args.type === 'web_app' ? 'web_app' : 'commands';
+    if (args?.text !== undefined) next.menuButtonText = String(args.text).trim().slice(0, 64);
+    if (args?.url !== undefined) next.menuButtonUrl = String(args.url).trim();
+    if (next.menuButtonUrl && !isHttpsUrl(next.menuButtonUrl)) throw new Error('Web App 地址必须是 https:// 链接');
+    const menu = menuButtonOf(next);
+    if (next.menuButtonEnabled === true && menu.error) throw new Error(menu.error);
+    const patch = {};
+    if (args?.enabled !== undefined) patch.menuButtonEnabled = next.menuButtonEnabled;
+    if (args?.type !== undefined) patch.menuButtonType = next.menuButtonType;
+    if (args?.text !== undefined) patch.menuButtonText = next.menuButtonText;
+    if (args?.url !== undefined) patch.menuButtonUrl = next.menuButtonUrl;
+    if (Object.keys(patch).length) await enso.config.set(patch);
+    void self.wake?.();
+    return view(ctx?.sessionId ?? null);
   });
 
   /** 新建会话（宿主要求手势触发）并把路由改绑过去 */
@@ -1805,10 +1872,29 @@ export function activate(enso, { loop = true, idleGraceMs = IDLE_GRACE_MS, stale
     if (!text) throw new Error('text 不能为空');
     if (!ctx.sessionId) throw new Error('调用不属于任何会话');
     const sessionId = rootSession(ctx.sessionId);
-    const { targets, skipped } = toolTargets(await load(), sessionId, args?.target);
+    const plan = parseReplyMarkup(args?.reply_markup ?? args?.replyMarkup);
+    const snapshot = await load();
+    const { targets, skipped } = toolTargets(snapshot, sessionId, args?.target);
     const replyTo = toolReplyTo(args, targets);
-    for (const key of targets) await send(key, text, { replyTo });
-    return `已发送到 ${targets.length} 个 Telegram 聊天${skippedNote(skipped)}`;
+    // web_app 按钮只在私聊里可用（Bot API InlineKeyboardButton.web_app）：群/频道目标提前拒绝，别等 Telegram 400
+    if (plan && hasWebAppButton(plan)) {
+      const bad = targets.filter((key) => !isPrivateRoute(snapshot.routes[key], key));
+      if (bad.length)
+        throw new Error(
+          `web_app 按钮只能在私聊里打开（Telegram 限制）：${bad.join('、')} 不是私聊。请把这个按钮改成 url，或只发到私聊。`
+        );
+    }
+    const markups = {};
+    if (plan) {
+      const encoded = await update((state) => {
+        const out = {};
+        for (const key of targets) out[key] = encodeReplyMarkup(state, plan, { key, sessionId }, Date.now());
+        return out;
+      });
+      Object.assign(markups, encoded);
+    }
+    for (const key of targets) await send(key, text, { replyTo, reply_markup: markups[key] });
+    return `已发送到 ${targets.length} 个 Telegram 聊天${skippedNote(skipped)}${plan ? '（含按钮）' : ''}`;
   });
 
   enso.tools.register('telegram_send_media', async (args, ctx) => {

@@ -4,7 +4,7 @@
   "name": "Telegram 客户端",
   "version": "0.9.1",
   "icon": "icon.svg",
-  "description": "在侧栏里用手机号登录自己的 Telegram 账号，像官方客户端一样聊天：会话列表与聊天分组、论坛话题、实时收发、相册、边下边播视频、表情与贴纸面板、编辑、回复、表情回应、转发、置顶、投票、已读详情、切换发言身份、机器人按钮与键盘（含 Mini App / 简易网页按钮与回传数据）、会话静音与未读标记、t.me 深链、新消息系统通知；附带 Agent 工具，可查聊天、读写消息、发图片、按按钮、编辑、转发、置顶、投票等操作、订阅新消息。支持 socks5 与 MTProxy 代理。",
+  "description": "支持多个 Telegram 账号在侧栏里聊天：账号切换与独立 session、手机号登录、会话列表与聊天分组、论坛话题、实时收发、相册、边下边播视频、表情与贴纸面板、编辑、回复、表情回应、转发、置顶、投票、已读详情、切换发言身份、机器人按钮与键盘（含 Mini App / 简易网页按钮与回传数据）、会话静音与未读标记、t.me 深链、新消息系统通知；附带 Agent 工具，可查聊天、读写消息、发图片、按按钮（需 confirm）、编辑、删除、转发、置顶、投票等操作、订阅新消息。支持 socks5 与 MTProxy 代理。",
   "engines": {
     "enso": ">=0.3.14"
   },
@@ -48,7 +48,15 @@
         "timeoutMs": 15000
       },
       {
+        "name": "accounts",
+        "timeoutMs": 15000
+      },
+      {
         "name": "login",
+        "timeoutMs": 60000
+      },
+      {
+        "name": "resendCode",
         "timeoutMs": 60000
       },
       {
@@ -65,6 +73,14 @@
       },
       {
         "name": "logout",
+        "timeoutMs": 30000
+      },
+      {
+        "name": "switchAccount",
+        "timeoutMs": 30000
+      },
+      {
+        "name": "removeAccount",
         "timeoutMs": 30000
       },
       {
@@ -224,6 +240,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
+            },
             "limit": {
               "type": "integer",
               "description": "Recent messages to include, default 10, max 50, 0 for none"
@@ -239,6 +259,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
+            },
             "limit": {
               "type": "integer",
               "description": "Default 30, max 100"
@@ -261,6 +285,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
+            },
             "query": {
               "type": "string"
             },
@@ -285,6 +313,10 @@
               "type": "string",
               "description": "Chat id, @username, t.me link, or chat title Omit to use the chat currently open in the Telegram sidebar."
             },
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
+            },
             "query": {
               "type": "string",
               "description": "Optional filter by topic title"
@@ -307,6 +339,10 @@
             "chat": {
               "type": "string",
               "description": "Chat id (from tg_list_chats / tg_search_chats), @username, t.me link, exact or partial chat title, or \"me\" for Saved Messages Omit to use the chat currently open in the Telegram sidebar."
+            },
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
             },
             "limit": {
               "type": "integer",
@@ -337,6 +373,10 @@
               "type": "string",
               "description": "Optional; omit to search all chats. Chat id (from tg_list_chats / tg_search_chats), @username, t.me link, exact or partial chat title, or \"me\" for Saved Messages"
             },
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
+            },
             "from": {
               "type": "string",
               "description": "Optional sender (id/@username/title), only with chat"
@@ -360,6 +400,10 @@
             "chat": {
               "type": "string",
               "description": "Chat id (from tg_list_chats / tg_search_chats), @username, t.me link, exact or partial chat title, or \"me\" for Saved Messages Omit to use the chat currently open in the Telegram sidebar."
+            },
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
             },
             "text": {
               "type": "string"
@@ -389,9 +433,15 @@
               "type": "string",
               "description": "Chat id (from tg_list_chats / tg_search_chats), @username, t.me link, exact or partial chat title, or \"me\" for Saved Messages Omit to use the chat currently open in the Telegram sidebar."
             },
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
+            },
             "files": {
               "type": "array",
-              "items": { "type": "string" },
+              "items": {
+                "type": "string"
+              },
               "minItems": 1,
               "maxItems": 10,
               "description": "Absolute paths of 1-10 local images (png, jpg, webp, gif), each up to 10MB"
@@ -428,6 +478,10 @@
             "chat": {
               "type": "string",
               "description": "Chat id (from tg_list_chats / tg_search_chats), @username, t.me link, exact or partial chat title, or \"me\" for Saved Messages Omit to use the chat currently open in the Telegram sidebar."
+            },
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
             }
           }
         },
@@ -443,6 +497,10 @@
             "chat": {
               "type": "string",
               "description": "Optional; omit for all unmuted chats. Chat id, @username, t.me link, or chat title"
+            },
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
             },
             "directOnly": {
               "type": "boolean",
@@ -473,13 +531,17 @@
       },
       {
         "name": "tg_watch",
-        "description": "Subscribe this session to new incoming Telegram messages: they are batched (~3s) and delivered into this conversation as a follow-up that starts a new turn, even while idle. One watch per session; calling again replaces it. Use tg_unwatch to stop. Requires the user to enable cross-session message delivery for this plugin in settings.",
+        "description": "Subscribe this session to new incoming Telegram messages for one account: they are batched (~3s) and delivered into this conversation as a follow-up that starts a new turn, even while idle. One watch per session; calling again replaces it. The watch is bound to the chosen account (defaults to the active account). For a non-active account chat/chats must be provided explicitly. Use tg_unwatch to stop. Requires the user to enable cross-session message delivery for this plugin in settings.",
         "parameters": {
           "type": "object",
           "properties": {
             "chat": {
               "type": "string",
               "description": "Optional; omit for all unmuted chats. Chat id, @username, t.me link, or chat title"
+            },
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
             },
             "chats": {
               "type": "array",
@@ -552,7 +614,12 @@
         "description": "Stop the tg_watch subscription of this session.",
         "parameters": {
           "type": "object",
-          "properties": {}
+          "properties": {
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
+            }
+          }
         }
       },
       {
@@ -565,6 +632,10 @@
               "type": "string",
               "description": "Chat id, @username, t.me link, chat title, or current for the sidebar chat"
             },
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
+            },
             "messageId": {
               "type": "string",
               "description": "Id of the demand message in that chat"
@@ -574,7 +645,10 @@
               "description": "Session that owns the demand. Defaults to the calling session"
             }
           },
-          "required": ["chat", "messageId"]
+          "required": [
+            "chat",
+            "messageId"
+          ]
         },
         "timeoutMs": 30000
       },
@@ -584,6 +658,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
+            },
             "chat": {
               "type": "string",
               "description": "Chat id, @username, t.me link, exact or partial chat title, or \"me\"; omit to use the chat currently open in the Telegram sidebar"
@@ -615,6 +693,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
+            },
             "chat": {
               "type": "string",
               "description": "Chat id, @username, t.me link, exact or partial chat title, or \"me\"; omit to use the chat currently open in the Telegram sidebar"
@@ -638,6 +720,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
+            },
             "chat": {
               "type": "string",
               "description": "Chat id, @username, t.me link, exact or partial chat title, or \"me\"; omit to use the chat currently open in the Telegram sidebar"
@@ -670,6 +756,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
+            },
             "chat": {
               "type": "string",
               "description": "Chat id, @username, t.me link, exact or partial chat title, or \"me\"; omit to use the chat currently open in the Telegram sidebar"
@@ -697,6 +787,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
+            },
             "chat": {
               "type": "string",
               "description": "Source chat id, @username, t.me link, chat title, or \"me\"; omit to use the chat currently open in the Telegram sidebar. Also accepted as from/fromChat/source"
@@ -733,6 +827,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "account": {
+              "type": "string",
+              "description": "Optional Telegram account: account id, label, phone number, or @username. Defaults to the active account."
+            },
             "chat": {
               "type": "string",
               "description": "Chat id, @username, t.me link, exact or partial chat title, or \"me\"; omit to use the chat currently open in the Telegram sidebar"
@@ -757,6 +855,21 @@
           "required": ["id", "confirm"]
         },
         "timeoutMs": 30000
+      },
+      {
+        "name": "tg_list_accounts",
+        "readOnly": true,
+        "description": "List Telegram accounts configured in this plugin: account id, label, name, phone, @username, active flag, authRequired/error status and whether a session exists. Use the account id with the account parameter of other tg_* tools.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "account": {
+              "type": "string",
+              "description": "Optional; tg_list_accounts always lists all accounts, this parameter is ignored."
+            }
+          }
+        },
+        "timeoutMs": 15000
       }
     ]
   }
