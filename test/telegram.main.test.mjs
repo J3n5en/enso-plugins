@@ -1252,7 +1252,10 @@ test('清单：配置项默认值符合 EnsoCode 校验，menuButtonUrl 不声�
     const type = field.type ?? 'string';
     if (type === 'string') {
       assert.equal(typeof field.default, 'string', `${field.key} default 必须是字符串`);
-      assert.ok(field.default.length > 0 && field.default.length <= 4096, `${field.key} default 必须是非空字符串，最长 4096`);
+      assert.ok(
+        field.default.trim().length > 0 && field.default.length <= 4096,
+        `${field.key} default 必须是非空字符串，最长 4096`
+      );
     } else if (type === 'boolean') {
       assert.equal(typeof field.default, 'boolean', `${field.key} default 必须是布尔值`);
     } else if (type === 'enum') {
