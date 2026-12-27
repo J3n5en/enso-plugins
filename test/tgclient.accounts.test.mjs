@@ -3,7 +3,7 @@ import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { Api } from '../packages/enso.tgclient/vendor/gramjs.mjs';
+import { Api, returnBigInt } from '../packages/enso.tgclient/vendor/gramjs.mjs';
 import { mountMain } from './enso-testing.mjs';
 import { activate, classifySentCode, deactivate, useTelegramClient } from '../packages/enso.tgclient/main.mjs';
 
@@ -107,6 +107,9 @@ async function withAccounts(t, { accounts, activeAccountId, opts = {}, host = {}
       this.handlers = [];
       this.invokes = [];
       this.sent = [];
+      this.messages = new Map();
+      this.edits = [];
+      this.deletes = [];
       this.destroyed = false;
       this.sessionString = sessionFor(this.key || 1);
       clients.push(this);
@@ -133,7 +136,11 @@ async function withAccounts(t, { accounts, activeAccountId, opts = {}, host = {}
       return new Api.Chat({ id: n, title });
     }
     async getInputEntity() { return null; }
-    async getMessages() {
+    async getMessages(entity, opts = {}) {
+      if (opts?.ids && this.messages.size) {
+        const chat = String(entity?.id ?? entity);
+        return opts.ids.map((id) => this.messages.get(`${chat}:${id}`)).filter(Boolean);
+      }
       return [{
         id: 1,
         date: 1_700_000_000,
@@ -143,6 +150,14 @@ async function withAccounts(t, { accounts, activeAccountId, opts = {}, host = {}
         sender: userOf(this.key || 1),
         message: `from ${USERS[this.key]?.name ?? 'unknown'}`,
       }];
+    }
+    async editMessage(peer, { message, text }) {
+      this.edits.push({ peer, message, text });
+      return { id: message, date: 1_700_000_001, out: true, message: text };
+    }
+    async deleteMessages(peer, ids, opts) {
+      this.deletes.push({ peer, ids, opts });
+      return true;
     }
     async sendMessage(entity, opts) {
       this.sent.push({ entity, ...opts });
@@ -157,6 +172,17 @@ async function withAccounts(t, { accounts, activeAccountId, opts = {}, host = {}
       if (req instanceof Api.auth.CheckPassword) return { user: userOf(this.key || 1) };
       if (req instanceof Api.account.GetNotifySettings) return { muteUntil: 0 };
       if (req instanceof Api.messages.GetDialogFilters) return { filters: [] };
+      if (req instanceof Api.messages.GetBotCallbackAnswer) return { message: 'ok', alert: false };
+      if (req instanceof Api.messages.SendReaction) return { updates: [] };
+      if (req instanceof Api.messages.ForwardMessages) return { updates: [] };
+      if (req instanceof Api.messages.UpdatePinnedMessage) return { updates: [] };
+      if (req instanceof Api.messages.GetPollResults) return { updates: [] };
+      if (req instanceof Api.messages.SendVote) return { updates: [] };
+      if (req instanceof Api.account.UpdateNotifySettings) return true;
+      if (req instanceof Api.messages.ToggleDialogPin) return true;
+      if (req instanceof Api.messages.MarkDialogUnread) return true;
+      if (req instanceof Api.messages.CheckChatInvite) return new Api.ChatInvite({ title: '邀请群', participantsCount: 3, megagroup: true });
+      if (req instanceof Api.messages.ImportChatInvite) return new Api.Updates({ updates: [], users: [], chats: [], date: 1, seq: 1 });
       return {};
     }
     addEventHandler(fn) { this.handlers.push(fn); }
@@ -777,4 +803,102 @@ test('后台账号的新消息通知带账号名，正在看的活动账号聊�
   assert.equal(notices.length, 1);
   assert.match(notices[0].title, /Bob/);
   assert.match(notices[0].body, /B 后台消息/);
+});
+
+test('新增的按按钮/编辑/删除/回应/转发/置顶/深链/投票/静音/置顶会话/标未读都走指定账号的 runtime', async (t) => {
+  const ctx = await withAccounts(t, {
+    accounts: [accountRecord('a', 1), accountRecord('b', 2)],
+    activeAccountId: 'a',
+  });
+  ctx.behavior.dialogs.set(1, []);
+  ctx.behavior.dialogs.set(2, []);
+  await until(async () => (await ctx.call('state')).status === 'ready');
+  // 先把 B 连上，再往 B 的消息缓存里放一条带按钮的消息和一条投票消息
+  await ctx.tools.get('tg_list_chats')({ account: 'b' });
+  const clientB = ctx.clientOf(2);
+  const clientA = ctx.clientOf(1);
+  assert.ok(clientB && clientA);
+  const btn = new Api.Message({
+    id: 10,
+    peerId: new Api.PeerChat({ chatId: 100 }),
+    date: 1_700_000_000,
+    message: '带按钮',
+    out: true,
+    replyMarkup: new Api.ReplyInlineMarkup({
+      rows: [new Api.KeyboardButtonRow({ buttons: [new Api.KeyboardButtonCallback({ text: '回调', data: Buffer.from('cb') })] })],
+    }),
+  });
+  const pollMsg = new Api.Message({
+    id: 20,
+    peerId: new Api.PeerChat({ chatId: 100 }),
+    date: 1_700_000_001,
+    message: '',
+    media: new Api.MessageMediaPoll({
+      poll: new Api.Poll({
+        id: returnBigInt('12345'),
+        question: new Api.TextWithEntities({ text: '选哪个', entities: [] }),
+        answers: [new Api.PollAnswer({ text: new Api.TextWithEntities({ text: '火锅', entities: [] }), option: Buffer.from([1]) })],
+      }),
+      results: new Api.PollResults({ results: [new Api.PollAnswerVoters({ option: Buffer.from([1]), voters: 2 })], totalVoters: 2 }),
+    }),
+  });
+  clientB.messages.set('100:10', btn);
+  clientB.messages.set('100:20', pollMsg);
+
+  const hasB = (cls) => clientB.invokes.some((r) => r instanceof cls);
+  const hasA = (cls) => clientA.invokes.some((r) => r instanceof cls);
+  const tool = (name, args) => ctx.tools.get(name)(args, { sessionId: 's1' });
+
+  // 非活动账号必须给 chat
+  await assert.rejects(tool('tg_press_button', { account: 'b', id: 10, row: 0, col: 0 }), /必须提供 chat/);
+
+  // 按按钮：缺 confirm 时不发回调，带了才发，且只发在 B
+  await assert.rejects(tool('tg_press_button', { account: 'b', chat: '100', id: 10, row: 0, col: 0 }), /confirm: true/);
+  assert.equal(hasB(Api.messages.GetBotCallbackAnswer) || hasA(Api.messages.GetBotCallbackAnswer), false);
+  await tool('tg_press_button', { account: 'b', chat: '100', id: 10, row: 0, col: 0, confirm: true });
+  assert.equal(hasB(Api.messages.GetBotCallbackAnswer), true);
+  assert.equal(hasA(Api.messages.GetBotCallbackAnswer), false);
+
+  await tool('tg_edit_message', { account: 'b', chat: '100', id: 10, text: '改过' });
+  assert.equal(clientB.edits.length, 1);
+  assert.equal(clientA.edits.length, 0);
+  await tool('tg_delete_message', { account: 'b', chat: '100', id: 10, confirm: true });
+  assert.equal(clientB.deletes.length, 1);
+  assert.equal(clientA.deletes.length, 0);
+  await tool('tg_react', { account: 'b', chat: '100', id: 10, emoji: '👍' });
+  assert.equal(hasB(Api.messages.SendReaction), true);
+  assert.equal(hasA(Api.messages.SendReaction), false);
+  await tool('tg_forward_message', { account: 'b', chat: '100', to: '200', ids: [10], confirm: true });
+  assert.equal(hasB(Api.messages.ForwardMessages), true);
+  assert.equal(hasA(Api.messages.ForwardMessages), false);
+  await tool('tg_pin_message', { account: 'b', chat: '100', id: 10, confirm: true });
+  assert.equal(hasB(Api.messages.UpdatePinnedMessage), true);
+  assert.equal(hasA(Api.messages.UpdatePinnedMessage), false);
+
+  // 投票 / 静音 / 置顶会话 / 标未读
+  await ctx.call('pollResults', { account: 'b', chat: '100', id: 20 });
+  assert.equal(hasB(Api.messages.GetPollResults), true);
+  assert.equal(hasA(Api.messages.GetPollResults), false);
+  await ctx.call('vote', { account: 'b', chat: '100', id: 20, options: [0] });
+  assert.equal(hasB(Api.messages.SendVote), true);
+  assert.equal(hasA(Api.messages.SendVote), false);
+  await ctx.call('mute', { account: 'b', chat: '100', muted: true });
+  assert.equal(hasB(Api.account.UpdateNotifySettings), true);
+  assert.equal(hasA(Api.account.UpdateNotifySettings), false);
+  await ctx.call('pinDialog', { account: 'b', chat: '100', pinned: true });
+  assert.equal(hasB(Api.messages.ToggleDialogPin), true);
+  assert.equal(hasA(Api.messages.ToggleDialogPin), false);
+  await ctx.call('markUnread', { account: 'b', chat: '100', unread: true });
+  assert.equal(hasB(Api.messages.MarkDialogUnread), true);
+  assert.equal(hasA(Api.messages.MarkDialogUnread), false);
+
+  // 入群深链先确认，确认后才 ImportChatInvite，且都在 B
+  const ask = await ctx.call('open', { account: 'b', url: 'https://t.me/+InviteHash' });
+  assert.equal(ask.requiresConfirm, true);
+  assert.equal(hasB(Api.messages.CheckChatInvite), true);
+  assert.equal(hasA(Api.messages.CheckChatInvite), false);
+  assert.equal(hasB(Api.messages.ImportChatInvite), false);
+  await ctx.call('open', { account: 'b', url: 'https://t.me/+InviteHash', confirm: true });
+  assert.equal(hasB(Api.messages.ImportChatInvite), true);
+  assert.equal(hasA(Api.messages.ImportChatInvite), false);
 });
