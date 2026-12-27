@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-27T09:13:06.902Z",
-  "sequence": 193,
+  "generatedAt": "2026-12-27T09:30:26.698Z",
+  "sequence": 194,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -3622,11 +3622,11 @@
       "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.tgclient.svg",
       "category": "integrations",
       "readme": {
-        "path": "packages/enso.tgclient/0.9.1.readme.md",
-        "sha256": "3c36cd6355497e9caf2ed70d6bd44ab3738a2c4f91cfb0ddb87aab9cfcc1f7d0",
-        "size": 13348
+        "path": "packages/enso.tgclient/0.9.2.readme.md",
+        "sha256": "d3587cbff4587735bd7b816891fa7e249bc128fc861845b2f12b3a53bb44e0ca",
+        "size": 14006
       },
-      "latest": "0.9.1",
+      "latest": "0.9.2",
       "versions": [
         {
           "version": "0.1.0",
@@ -4034,6 +4034,25 @@
           "sha256": "61f170e7a2c7268b13f39d93fde5ea495c4cb64b69ad070a38a5863428b80155",
           "size": 1467073,
           "publishedAt": "2026-12-27T08:33:14.401Z"
+        },
+        {
+          "version": "0.9.2",
+          "engines": {
+            "enso": ">=0.3.14"
+          },
+          "permissions": [
+            "agent.tool",
+            "agent.inject",
+            "ui.view",
+            "ui.notify",
+            "ui.openExternal",
+            "process.background",
+            "session.read"
+          ],
+          "path": "packages/enso.tgclient/0.9.2.zip",
+          "sha256": "424a04a852b92c8fcf048d51a6437e6cbd4311b5d90b6ee28b93cedc2e18a4b7",
+          "size": 1469802,
+          "publishedAt": "2026-12-27T09:30:26.698Z"
         }
       ]
     },
