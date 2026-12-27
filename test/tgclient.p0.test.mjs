@@ -314,7 +314,13 @@ test('agent 工具：按按钮、编辑、删除、表情、转发、置顶（�
     assert.equal(pressed.text, '按下成功');
     const cb = t.calls.find((c) => c.kind === 'invoke' && c.req.className === 'messages.GetBotCallbackAnswer');
     assert.deepEqual(Buffer.from(cb.req.data), Buffer.from('cb'));
-    await assert.rejects(t.tool('tg_press_button', { chat: '42', id: 10, row: 0, col: 1 }), /暂不支持/);
+    const urlBtn = await t.tool('tg_press_button', { chat: '42', id: 10, row: 0, col: 1 });
+    assert.equal(urlBtn.opened, true);
+    assert.equal(urlBtn.kind, 'url');
+    assert.equal(urlBtn.url, 'https://example.com');
+    assert.equal(t.opened.at(-1), 'https://example.com');
+    await assert.rejects(t.tool('tg_press_button', { chat: '42', id: 10, row: 0, col: 2 }), /找不到.*机器人/);
+    await assert.rejects(t.tool('tg_press_button', { chat: '42', id: 10, row: 0, col: 3 }), /找不到.*机器人/);
     await assert.rejects(t.tool('tg_press_button', { chat: '42', id: 10, row: 9, col: 0 }), /按钮已失效/);
 
     await t.tool('tg_edit_message', { chat: '42', id: 30, text: '改好了' });

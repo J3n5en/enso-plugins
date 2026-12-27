@@ -215,6 +215,8 @@ test('Mini App 按钮有标识，点击提示后走系统浏览器；右键菜�
     if (method === 'avatars') return {};
     if (method === 'read') return { ok: true };
     if (method === 'open') return { ok: true, kind: 'url' };
+    if (method === 'press')
+      return { ok: true, opened: false, needsUserGesture: true, kind: 'web_app', url: 'https://signed.example/app#tgWebAppData=abc' };
     if (method === 'mute') return { ok: true, muted: true };
     if (method === 'pinDialog') return { ok: true, pinned: true };
     if (method === 'markUnread') return { ok: true, unread: true };
@@ -228,8 +230,13 @@ test('Mini App 按钮有标识，点击提示后走系统浏览器；右键菜�
   assert.match(html, /data-act="press"/);
 
   await ctx.press({ dataset: { id: '1', r: '0', c: '0' }, classList: { add() {}, remove() {} } });
-  assert.equal(calls.find((c) => c.method === 'open')?.args.url, 'https://t.me/bot/app?startapp=1');
+  const pressed = calls.find((c) => c.method === 'press');
+  assert.equal(pressed?.args.chat, '7');
+  assert.equal(pressed?.args.id, 1);
+  assert.equal(pressed?.args.row, 0);
+  assert.equal(pressed?.args.col, 0);
   assert.ok(created.some((n) => /Mini App/.test(n.textContent ?? '')));
+  assert.ok(created.some((n) => /请再点一次/.test(n.textContent ?? '')), '链接没打开时要提示再点一次');
 
   await ctx.openCtx(2, 10, 10);
   const pollMenu = appended.find((n) => n.id === 'ctx');
@@ -353,4 +360,90 @@ test('账号菜单列出账号、异常状态、添加/管理/退出/移除入�
   assert.match(box.innerHTML, /管理账号/);
   assert.match(box.innerHTML, /退出当前账号/);
   assert.match(box.innerHTML, /移除本地账号/);
+});
+
+test('机器人聊天头部有 Mini App 入口，点击按 auto 取链接打开，非机器人聊天不显示', async () => {
+  const calls = [];
+  const me = { id: '42', name: 'Me', phone: '', username: '', photo: false, premium: false };
+  const { $, ctx } = boot(async (method, args) => {
+    calls.push({ method, args });
+    if (method === 'state') return { ...base, status: 'ready', me };
+    if (method === 'poll') return idle();
+    if (method === 'watches') return { items: [] };
+    if (method === 'dialogs')
+      return {
+        items: [
+          { id: '99', title: 'Bot', kind: 'bot', unread: 0, mentions: 0, date: 1_700_000_000, last: '', canSend: true },
+          { id: '7', title: '测试群', kind: 'group', unread: 0, mentions: 0, date: 1_700_000_000, last: 'hi', canSend: true },
+        ],
+        more: false,
+        folders: [],
+      };
+    if (method === 'avatars') return {};
+    if (method === 'history') return { items: [], more: false };
+    if (method === 'read') return { ok: true };
+    if (method === 'openMiniApp')
+      return { ok: true, opened: true, kind: 'main_mini_app', url: 'https://signed.example/app#tgWebAppData=abc' };
+    throw new Error(`未预期的调用 ${method}`);
+  });
+  await until(() => /Bot/.test($('dialogs').innerHTML));
+  await ctx.openChat('99');
+  assert.match($('chat').innerHTML, /data-act="miniapp"/);
+  await ctx.openMiniAppFromHeader();
+  assert.ok(calls.some((c) => c.method === 'openMiniApp' && c.args.chat === '99' && c.args.kind === 'auto'));
+  assert.ok(!calls.some((c) => c.method === 'miniappEntries'), '一次点击只取一个链接，不再额外查询入口');
+
+  await ctx.openChat('7');
+  assert.doesNotMatch($('chat').innerHTML, /data-act="miniapp"/);
+});
+
+test('侧栏 Mini App 入口没有可用入口时提示中文原因', async () => {
+  const calls = [];
+  const me = { id: '42', name: 'Me', phone: '', username: '', photo: false, premium: false };
+  const { $, ctx, created } = boot(async (method, args) => {
+    calls.push({ method, args });
+    if (method === 'state') return { ...base, status: 'ready', me };
+    if (method === 'poll') return idle();
+    if (method === 'watches') return { items: [] };
+    if (method === 'dialogs')
+      return {
+        items: [{ id: '99', title: 'Bot', kind: 'bot', unread: 0, mentions: 0, date: 1_700_000_000, last: '', canSend: true }],
+        more: false,
+        folders: [],
+      };
+    if (method === 'avatars') return {};
+    if (method === 'history') return { items: [], more: false };
+    if (method === 'read') return { ok: true };
+    if (method === 'openMiniApp') throw new Error('这个机器人没有 Mini App 或网页菜单');
+    throw new Error(`未预期的调用 ${method}`);
+  });
+  await until(() => /Bot/.test($('dialogs').innerHTML));
+  await ctx.openChat('99');
+  await ctx.openMiniAppFromHeader();
+  assert.ok(created.some((n) => /没有 Mini App 或网页菜单/.test(n.textContent ?? '')));
+});
+
+test('旧缓存里的回复键盘只有 rows 文本数组也能渲染，不出现 undefined', async () => {
+  const me = { id: '42', name: 'Me', phone: '', username: '', photo: false, premium: false };
+  const { $, ctx } = boot(async (method) => {
+    if (method === 'state') return { ...base, status: 'ready', me };
+    if (method === 'poll') return idle();
+    if (method === 'watches') return { items: [] };
+    if (method === 'dialogs')
+      return {
+        items: [{ id: '7', title: 'Bot', kind: 'bot', unread: 0, mentions: 0, date: 1_700_000_000, last: 'hi', canSend: true }],
+        more: false,
+        folders: [],
+      };
+    if (method === 'avatars') return {};
+    if (method === 'history')
+      return { items: [{ id: 5, date: 1_700_000_001, out: false, from: '7', name: 'U7', text: 'hi', rk: { rows: [['甲', '乙']], once: false } }], more: false };
+    if (method === 'read') return { ok: true };
+    throw new Error(`未预期的调用 ${method}`);
+  });
+  await until(() => /Bot/.test($('dialogs').innerHTML));
+  await ctx.openChat('7');
+  await until(() => /甲/.test($('rkbd').innerHTML));
+  assert.match($('rkbd').innerHTML, /乙/);
+  assert.doesNotMatch($('rkbd').innerHTML, /undefined/);
 });
