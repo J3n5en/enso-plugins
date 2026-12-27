@@ -37,6 +37,8 @@ const CONNECT_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 const CONNECT_PROBE_MS = 5 * 60_000;
 // 会话列表单次请求上限，卡住的 GetDialogs 不能一直占着串行锁
 const LIST_TIMEOUT_MS = 20_000;
+// 最后一个解析兜底（getEntity）的上限：连接半死时不能让打开聊天一直等
+const RESOLVE_TIMEOUT_MS = 8_000;
 
 export function withTimeout(promise, ms, message) {
   let timer;
@@ -269,6 +271,7 @@ export const BUTTONS = {
 const errText = (e) => {
   const code = e?.errorMessage ?? '';
   if (ERRORS[code]) return ERRORS[code];
+  if (/Could not find the input entity/i.test(e?.message ?? '')) return '找不到这个聊天，请刷新会话列表后再试';
   if (/^FLOOD_(?:PREMIUM_)?WAIT/.test(code) || e?.seconds) {
     const seconds = Number(e.seconds) > 0 ? Number(e.seconds) : Number(code.match(/_(\d+)$/)?.[1]);
     return Number.isFinite(seconds) && seconds > 0 ? `操作太频繁，请 ${seconds} 秒后再试` : '操作太频繁，请稍后再试';
@@ -757,6 +760,7 @@ function createApp(enso, opts = {}) {
   const connectTimeoutMs = opts.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
   const retrySteps = opts.retryMs ?? CONNECT_RETRY_MS;
   const listTimeoutMs = opts.listTimeoutMs ?? LIST_TIMEOUT_MS;
+  const resolveTimeoutMs = opts.resolveTimeoutMs ?? RESOLVE_TIMEOUT_MS;
   const accountsFile = join(enso.dataDir, 'accounts.json');
   const legacyFile = join(enso.dataDir, 'account.json');
   const freshLists = () => ({ client: null, filters: null, main: null, archive: null, done: null, extra: null, at: 0, stale: false, flood: 0, refreshing: null, loading: null, tried: new Set(), lock: Promise.resolve() });
@@ -929,6 +933,12 @@ function createApp(enso, opts = {}) {
     if (e?.id != null) acct.entities.set(idOf(getPeerId(e)), e);
     return e;
   };
+  const dialogEntity = (acct, id) => {
+    const s = String(id);
+    for (const d of [...(acct.lists.main ?? []), ...(acct.lists.archive ?? []), ...(acct.lists.extra?.values() ?? [])])
+      if (idOf(d.id) === s && d.entity) return d.entity;
+    return null;
+  };
   const need = (acct) => {
     if (!acct) throw new Error('请先登录 Telegram');
     if (acct.state.status === 'ready' && acct.client) return acct.client;
@@ -937,9 +947,33 @@ function createApp(enso, opts = {}) {
     if ((acct.account.session || opts.client) && (acct.state.status === 'connecting' || acct.state.status === 'idle')) throw new Error('正在连接 Telegram…');
     throw new Error('请先登录 Telegram');
   };
-  const peer = (acct, id) => acct.entities.get(String(id)) ?? returnBigInt(String(id));
+  const peer = (acct, id) => {
+    const s = String(id);
+    const hit = acct.entities.get(s) ?? dialogEntity(acct, s);
+    return hit ? keep(acct, hit) : returnBigInt(s);
+  };
+  async function resolvePeer(acct, c, id) {
+    const s = String(id).trim();
+    const hit = acct.entities.get(s) ?? dialogEntity(acct, s);
+    if (hit) return keep(acct, hit);
+    if (/^-?\d+$/.test(s)) {
+      // 侧栏缓存、冷启动或切账号后会话列表可能还没回填 entities，先等列表加载拿到 accessHash
+      await dialogsOf(acct, {}).catch(() => {});
+      const loaded = acct.entities.get(s) ?? dialogEntity(acct, s);
+      if (loaded) return keep(acct, loaded);
+      if (typeof c.getEntity === 'function') {
+        // 列表里也没有时最后再试一次 getEntity；超时和网络错误要如实上报，不能伪装成「找不到聊天」
+        const e = await withTimeout(c.getEntity(returnBigInt(s)), resolveTimeoutMs, '解析聊天超时，请检查网络后再试').catch((err) => {
+          if (/Could not find the input entity/i.test(err?.message ?? '')) return null;
+          throw err;
+        });
+        if (e) return keep(acct, e);
+      }
+    }
+    throw new Error(`找不到聊天 ${s}，请刷新会话列表后再试`);
+  }
   async function inputPeer(acct, c, chatId) {
-    const p = peer(acct, chatId);
+    const p = await resolvePeer(acct, c, chatId).catch(() => peer(acct, chatId));
     if (p && typeof c.getInputEntity === 'function') {
       try {
         const ip = await c.getInputEntity(p);
@@ -2116,11 +2150,12 @@ function createApp(enso, opts = {}) {
 
   // General 话题没有自己的消息线，只能从整个群的历史里挑出来
   async function topicHistory(acct, c, chat, topic, limit, before) {
-    if (topic > 1) return c.getMessages(peer(acct, chat), { replyTo: topic, limit, ...(before ? { offsetId: before } : {}) });
+    const target = await resolvePeer(acct, c, chat);
+    if (topic > 1) return c.getMessages(target, { replyTo: topic, limit, ...(before ? { offsetId: before } : {}) });
     const out = [];
     let offset = before || 0, full = false;
     for (let i = 0; i < 4 && out.length < limit; i++) {
-      const page = await c.getMessages(peer(acct, chat), { limit: 100, ...(offset ? { offsetId: offset } : {}) });
+      const page = await c.getMessages(target, { limit: 100, ...(offset ? { offsetId: offset } : {}) });
       for (const m of page) if (topicOf(m) === 1 && out.length < limit) out.push(m);
       if (page.length < 100) { full = true; break; }
       offset = page.at(-1).id;
@@ -2134,9 +2169,14 @@ function createApp(enso, opts = {}) {
     const c = need(acct);
     const chat = String(args.chat);
     const limit = Math.min(Number(args.limit) || 40, 100), topic = Number(args.topic) || 0;
-    const list = topic
-      ? await topicHistory(acct, c, chat, topic, limit, Number(args.before) || 0)
-      : await c.getMessages(peer(acct, chat), { limit, ...(args.before ? { offsetId: Number(args.before) } : {}) });
+    let list;
+    try {
+      list = topic
+        ? await topicHistory(acct, c, chat, topic, limit, Number(args.before) || 0)
+        : await c.getMessages(await resolvePeer(acct, c, chat), { limit, ...(args.before ? { offsetId: Number(args.before) } : {}) });
+    } catch (e) {
+      throw new Error(errText(e));
+    }
     const items = [];
     let size = 0;
     for (const m of list) {
@@ -2155,9 +2195,10 @@ function createApp(enso, opts = {}) {
 
   const topicColor = (n) => `#${(n ?? 0x6fb9f0).toString(16).padStart(6, '0')}`;
   async function topicsOf(acct, c, chat, args = {}) {
+    const target = await resolvePeer(acct, c, chat);
     const r = await c.invoke(
       new Api.channels.GetForumTopics({
-        channel: peer(acct, chat),
+        channel: target,
         limit: Math.min(Number(args.limit) || 50, 100),
         offsetDate: Number(args.offsetDate) || 0,
         offsetId: Number(args.offsetId) || 0,
@@ -2486,7 +2527,8 @@ function createApp(enso, opts = {}) {
   async function message(acct, chat, id) {
     const hit = acct.messages.get(`${chat}:${id}`);
     if (hit) return hit;
-    const [m] = await need(acct).getMessages(peer(acct, chat), { ids: [Number(id)] });
+    const c = need(acct);
+    const [m] = await c.getMessages(await resolvePeer(acct, c, chat), { ids: [Number(id)] });
     if (!m) throw new Error('消息不存在或已删除');
     remember(acct, m);
     return m;
@@ -2521,7 +2563,9 @@ function createApp(enso, opts = {}) {
           try { r = await get(i); break; } catch (e) {
             if (tries >= 2) throw e;
             if (/^FILE_REFERENCE/.test(e?.errorMessage ?? '')) {
-              const [fresh] = await need(acct).getMessages(m.peerId, { ids: [m.id] });
+              const c2 = need(acct);
+              const chatId = idOf(m.chatId ?? getPeerId(m.peerId));
+              const [fresh] = await c2.getMessages(await resolvePeer(acct, c2, chatId), { ids: [m.id] });
               if (fresh?.media?.document) doc = fresh.media.document;
             } else await sleep(1000);
           }
@@ -3027,7 +3071,7 @@ function createApp(enso, opts = {}) {
   async function entityByRef(acct, c, ref) {
     const s = String(ref ?? '').trim();
     if (/^-?\d+$/.test(s)) {
-      const e = acct.entities.get(s) ?? keep(acct, await c.getEntity(returnBigInt(s)).catch(() => null));
+      const e = await resolvePeer(acct, c, s).catch(() => null);
       if (!e) throw new Error(`找不到聊天 ${s}`);
       return e;
     }
@@ -3218,7 +3262,7 @@ function createApp(enso, opts = {}) {
       return { id: idOf(getPeerId(e)), title: nameOf(e), entity: e };
     }
     if (/^-?\d+$/.test(s)) {
-      const e = acct.entities.get(s) ?? keep(acct, await c.getEntity(returnBigInt(s)).catch(() => null));
+      const e = await resolvePeer(acct, c, s).catch(() => null);
       if (!e) throw new Error(`找不到聊天 ${s}，先用 tg_list_chats 或 tg_search_chats 查 id`);
       return { id: s, title: e.self ? '收藏夹' : nameOf(e), entity: e };
     }
