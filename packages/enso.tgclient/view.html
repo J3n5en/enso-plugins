@@ -125,6 +125,14 @@
       .wbtn b { position: absolute; right: -2px; top: -2px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: currentColor; font-size: 9.5px; line-height: 14px; font-weight: 600; }
       .wbtn b::after { content: attr(data-n); color: var(--background); }
       .pop.wide { width: 300px; }
+      .acctbtn { display: flex; align-items: center; gap: 6px; max-width: 104px; height: 32px; padding: 0 5px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; cursor: pointer; min-width: 0; }
+      .acctbtn:hover { background: var(--muted); }
+      .acctbtn .ellipsis { font-size: 12px; font-weight: 600; }
+      .pop .mi.warn { background: color-mix(in oklch, var(--destructive) 8%, transparent); }
+      .pop .mi .acct-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+      .pop .mi .acct-meta .err { font-size: 11px; }
+      .auth-accounts { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 2px; }
+      .auth-accounts .m { width: 100%; text-align: center; }
       .pop .wt { padding: 8px 10px; border-radius: 8px; font-size: 12.5px; }
       .pop .wt + .wt { border-top: 1px solid var(--border); border-radius: 0; }
       .pop .wt .h { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; }
@@ -240,9 +248,6 @@
             <button class="ui-btn ui-btn--icon ui-btn--sm wbtn" id="watchbtn" data-act="watches" data-tooltip="Agent 订阅" hidden>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><b></b>
             </button>
-            <button class="ui-btn ui-btn--icon ui-btn--sm" id="logout" data-tooltip="退出登录">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>
-            </button>
           </div>
           <div id="banner" class="banner" hidden></div>
           <div id="folders" class="ftabs" hidden></div>
@@ -283,6 +288,8 @@
       const initials = (t) => Array.from(String(t || '?').trim().split(/\s+/).slice(0, 2).map((w) => Array.from(w)[0] ?? '').join('')).slice(0, 2).join('').toUpperCase() || '?';
 
       const S = {
+        accounts: null,
+        adding: false,
         watches: [],
         topic: null,
         topicInfo: null,
@@ -292,7 +299,7 @@
         st: null, cursor: 0, dialogs: [], q: '', chat: null, msgs: [], more: false, older: false,
         reply: null, files: [], avatars: new Map(), media: new Map(), busy: false, confirm: null,
         edit: null, panel: null, stk: null, sthumb: new Map(), rx: new Map(), rkClosed: new Set(),
-        folders: [], folder: (() => { try { const v = localStorage.getItem('tg:folder'); return v === 'archive' ? v : Number(v) || 0; } catch { return 0; } })(),
+        folders: [], folder: 0,
         fcache: new Map(),
         dlgMore: false, sendAs: null,
       };
@@ -306,19 +313,31 @@
         set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
         del(k) { try { localStorage.removeItem(k); } catch {} },
       };
-      const DLG_KEY = 'tg:cache:dlg', HIDX = 'tg:cache:hidx';
+      const curAcc = () => S.st?.accountId || 'none';
+      const cacheKey = (k) => `tg:cache:${curAcc()}:${k}`;
+      const prefKey = (k) => `tg:${curAcc()}:${k}`;
+      const dlgKey = () => cacheKey('dlg');
+      const hidxKey = () => cacheKey('hidx');
+      const histKey = (key) => cacheKey(`h:${key}`);
+      const draftKey = () => `${curAcc()}:${ckey()}`;
+      const loadFolder = () => {
+        try {
+          const v = localStorage.getItem(prefKey('folder'));
+          return v === 'archive' ? v : Number(v) || 0;
+        } catch { return 0; }
+      };
       let dlgSave;
       function saveDialogs() {
         clearTimeout(dlgSave);
         dlgSave = setTimeout(() => {
           if (!S.dialogs.length || !S.st?.me) return;
-          const c = store.get(DLG_KEY) ?? {};
+          const c = store.get(dlgKey()) ?? {};
           const by = { [S.folder]: { items: S.dialogs.slice(0, 50), folders: S.folders } };
           for (const k of c.order ?? []) if (String(k) !== String(S.folder) && Object.keys(by).length < 4 && c.by?.[k]) by[k] = c.by[k];
-          store.set(DLG_KEY, { me: S.st.me, by, order: Object.keys(by) });
+          store.set(dlgKey(), { me: S.st.me, by, order: Object.keys(by) });
         }, 1500);
       }
-      const cachedDialogs = (folder) => store.get(DLG_KEY)?.by?.[folder] ?? null;
+      const cachedDialogs = (folder) => store.get(dlgKey())?.by?.[folder] ?? null;
       let histSave;
       function saveHistory() {
         clearTimeout(histSave);
@@ -327,16 +346,29 @@
         histSave = setTimeout(() => {
           let items = msgs.slice(-30);
           while (items.length > 5 && JSON.stringify(items).length > 40000) items = items.slice(5);
-          store.set(`tg:cache:h:${key}`, items);
-          const idx = [key, ...(store.get(HIDX) ?? []).filter((k) => k !== key)];
-          for (const k of idx.splice(6)) store.del(`tg:cache:h:${k}`);
-          store.set(HIDX, idx);
+          store.set(histKey(key), items);
+          const idx = [key, ...(store.get(hidxKey()) ?? []).filter((k) => k !== key)];
+          for (const k of idx.splice(6)) store.del(histKey(k));
+          store.set(hidxKey(), idx);
         }, 1000);
       }
-      function clearCache() {
-        for (const k of store.get(HIDX) ?? []) store.del(`tg:cache:h:${k}`);
-        store.del(HIDX);
-        store.del(DLG_KEY);
+      function clearCache(accountId = S.st?.accountId) {
+        const id = accountId || 'none';
+        const idx = store.get(`tg:cache:${id}:hidx`) ?? [];
+        for (const k of idx) store.del(`tg:cache:${id}:h:${k}`);
+        store.del(`tg:cache:${id}:hidx`);
+        store.del(`tg:cache:${id}:dlg`);
+        store.del(`tg:${id}:folder`);
+        store.del(`tg:${id}:emoji`);
+        for (const k of [...drafts.keys()]) if (k.startsWith(`${id}:`)) drafts.delete(k);
+        try {
+          const keys = [];
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && (k.startsWith(`tg:cache:${id}:`) || k.startsWith(`tg:${id}:`))) keys.push(k);
+          }
+          for (const k of keys) localStorage.removeItem(k);
+        } catch {}
       }
       // 论坛群里每个话题各自一份草稿；tp() 是带给接口的当前话题参数
       const ckey = () => (S.topic ? `${S.chat?.id}#${S.topic}` : S.chat?.id);
@@ -347,7 +379,7 @@
       // 宿主拒绝的调用根本没执行，可以放心重试：限速就退避重排队，熔断就整体冷却到解除再继续
       let coolUntil = 0, coolTold = 0;
       // 没连上时不去碰数据接口：失败会累计到宿主的熔断里，连坏 5 次整个插件停 30 秒
-      const ANY_STATE = new Set(['state', 'poll', 'focus', 'login', 'code', 'password', 'cancel', 'logout', 'reconnect', 'open', 'watches', 'unwatch']);
+      const ANY_STATE = new Set(['state', 'poll', 'focus', 'login', 'resendCode', 'code', 'password', 'cancel', 'logout', 'accounts', 'switchAccount', 'removeAccount', 'reconnect', 'open', 'watches', 'unwatch']);
       async function call(method, args) {
         if (!ANY_STATE.has(method) && S.st && S.st.status !== 'ready') throw new Error(S.st.status === 'offline' ? (S.st.connecting ? '正在重连 Telegram…' : `连接 Telegram 失败：${S.st.error || '未知原因'}`) : '还没连上 Telegram');
         for (let tries = 0; ; tries++) {
@@ -486,8 +518,26 @@
       }
 
       // ---------- 登录 ----------
+      const CODE_VIA_TEXT = {
+        app: '你其他设备上的 Telegram App',
+        sms: '你的手机短信',
+        call: '你绑定的手机（将接到语音电话）',
+        flashcall: '你绑定的手机（将接到闪信电话）',
+        missedcall: '你绑定的手机（将接到未接来电）',
+        email: '你绑定的邮箱',
+        fragment: '你的 Fragment 账号',
+        firebase: '你的手机',
+        setup_email: '你的邮箱（需先绑定邮箱）',
+        unknown: '你的 Telegram 账号',
+      };
+      function authAccountsHtml() {
+        const list = (S.accounts?.accounts ?? []).filter((a) => !a.active);
+        if (!list.length) return '';
+        return `<div class="auth-accounts"><div class="m">其他账号</div>${list.map((a) =>
+          `<button type="button" class="ui-btn ui-btn--sm ui-btn--outline" data-act="pickAccount" data-id="${esc(a.id)}">${esc(a.label || a.phone || a.id)}${a.authRequired ? '（登录已失效）' : ''}</button>`).join('')}</div>`;
+      }
       function renderAuth() {
-        const st = S.st;
+        const st = S.adding && S.st?.status === 'ready' ? { ...S.st, status: 'setup', me: null, error: '', phone: '', hint: '', codeVia: '' } : S.st;
         $('main').hidden = true;
         $('auth').hidden = false;
         const err = st.error ? `<div class="err">${esc(st.error)}</div>` : '';
@@ -501,24 +551,37 @@
           return;
         }
         const head = `<div class="logo">${ICON.tg}</div>`;
+        const cancelLabel = S.adding || S.st?.hasAccounts ? '取消' : '换个手机号';
         if (st.status === 'code') {
+          const via = CODE_VIA_TEXT[st.codeVia] || CODE_VIA_TEXT.unknown;
+          const next = st.codeNextType ? `；如果没有收到，接下来可能会改用${CODE_VIA_TEXT[st.codeNextType] || st.codeNextType}` : '';
           $('auth').innerHTML = `<form class="auth" data-form="code">${head}<h1>${esc(st.phone)}</h1>
-            <p class="m">验证码已发送到你${st.codeVia === 'app' ? '其他设备上的 Telegram App' : '的手机短信'}</p>
+            <p class="m">验证码已发送到${esc(via)}${esc(next)}</p>
             <div class="field"><input class="ui-input" name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="验证码" autofocus /></div>
             ${err}<button class="ui-btn ui-btn--primary ui-btn--block" ${S.busy ? 'disabled' : ''}>${S.busy ? '登录中…' : '下一步'}</button>
-            <button type="button" class="ui-btn ui-btn--sm" data-act="cancel">换个手机号</button></form>`;
+            <div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap">
+              <button type="button" class="ui-btn ui-btn--sm" data-act="resendCode">重新发送验证码</button>
+              <button type="button" class="ui-btn ui-btn--sm" data-act="forceSMS">改用短信验证码</button>
+              <button type="button" class="ui-btn ui-btn--sm" data-act="cancel">${cancelLabel}</button>
+            </div>${authAccountsHtml()}</form>`;
         } else if (st.status === 'password') {
           $('auth').innerHTML = `<form class="auth" data-form="password">${head}<h1>两步验证</h1>
             <p class="m">账号开启了两步验证，请输入云密码${st.hint ? `（提示：${esc(st.hint)}）` : ''}</p>
             <div class="field"><input class="ui-input" name="password" type="password" placeholder="密码" autofocus /></div>
             ${err}<button class="ui-btn ui-btn--primary ui-btn--block" ${S.busy ? 'disabled' : ''}>${S.busy ? '验证中…' : '登录'}</button>
-            <button type="button" class="ui-btn ui-btn--sm" data-act="cancel">取消</button></form>`;
+            <button type="button" class="ui-btn ui-btn--sm" data-act="cancel">取消</button>${authAccountsHtml()}</form>`;
         } else {
+          const removeSelf = S.st?.accountId && !S.adding
+            ? `<button type="button" class="ui-btn ui-btn--sm" data-act="removeAccount" data-id="${esc(S.st.accountId)}">从本机移除该账号</button>`
+            : '';
           $('auth').innerHTML = `<form class="auth" data-form="login">${head}<h1>登录 Telegram</h1>
             <p class="m">用你自己的 Telegram 账号登录，像官方客户端一样收发消息</p>
             <div class="field"><label class="ui-label">手机号</label><input class="ui-input" name="phone" type="tel" value="${esc(st.phone)}" placeholder="+86 138 0000 0000" autofocus /></div>
+            <label class="m" style="display:flex;align-items:center;gap:6px"><input type="checkbox" name="forceSMS" /> 改用短信验证码（不通过 Telegram App 发码）</label>
             ${err}<button class="ui-btn ui-btn--primary ui-btn--block" ${S.busy ? 'disabled' : ''}>${S.busy ? '发送中…' : '获取验证码'}</button>
-            <div class="m" style="text-align:center">连不上？在 设置 → 插件 → Telegram 客户端 填写 socks5 或 MTProxy 代理</div></form>`;
+            ${S.adding || S.st?.hasAccounts ? `<button type="button" class="ui-btn ui-btn--sm" data-act="cancel">${cancelLabel}</button>` : ''}
+            ${removeSelf}
+            <div class="m" style="text-align:center">连不上？在 设置 → 插件 → Telegram 客户端 填写 socks5 或 MTProxy 代理</div>${authAccountsHtml()}</form>`;
         }
         $('auth').querySelector('[autofocus]')?.focus();
       }
@@ -540,37 +603,136 @@
       // ---------- 状态 ----------
       function applyState(r, force) {
         const prev = S.st;
+        const prevAcc = prev?.accountId;
         S.st = r;
+        if (S.adding && r.status === 'ready') S.adding = false;
         const was = prev?.status, now = r.status;
-        const warm = !S.busy && (now === 'connecting' || now === 'idle' || now === 'offline') && !r.me && store.get(DLG_KEY)?.me;
-        if (warm) r.me = store.get(DLG_KEY).me;
-        if (now === 'ready' || (now === 'offline' && r.me) || warm) {
-          if ($('main').hidden) { $('auth').hidden = true; $('main').hidden = false; renderMe(); showCached(); }
+        const warm = !S.busy && !S.adding && (now === 'connecting' || now === 'idle' || now === 'offline') && !r.me && store.get(dlgKey())?.me;
+        if (warm) r.me = store.get(dlgKey()).me;
+        const switched = !!(prevAcc && r.accountId && prevAcc !== r.accountId);
+        if (switched) resetForAccount();
+        if (!prevAcc && r.accountId) S.folder = loadFolder();
+        if (now === 'ready' || (r.me && now !== 'setup' && now !== 'code' && now !== 'password') || warm) {
+          if ($('main').hidden || switched) { $('auth').hidden = true; $('main').hidden = false; renderMe(); showCached(); }
           renderBanner();
-          if (now === 'ready' && was !== 'ready') { loadDialogs(); if (S.chat && was) openChat(S.chat.id, true); }
-        } else if (force || was !== now || prev?.error !== r.error || prev?.connecting !== r.connecting || prev?.retryAt !== r.retryAt) {
-          if (now === 'setup') clearCache();
+          if (now === 'ready' && (was !== 'ready' || switched)) { loadDialogs(); if (S.chat && was && !switched) openChat(S.chat.id, true); }
+          if (switched) void loadAccounts();
+        } else if (S.adding || force || was !== now || prev?.error !== r.error || prev?.connecting !== r.connecting || prev?.retryAt !== r.retryAt) {
+          if (now === 'setup' && !S.adding) clearCache(r.accountId ?? prevAcc);
           if (!$('main').hidden) resetMain();
           if (!S.busy) renderAuth();
+          if (!S.accounts) void loadAccounts();
         }
       }
+      function resetForAccount() {
+        resetMain();
+        closePicker(); closeCtx(); closeAcctMenu();
+        $('lightbox').hidden = true;
+        $('lightbox').innerHTML = '';
+        for (const v of S.media.values()) { try { URL.revokeObjectURL?.(v.src); } catch {} }
+        S.media.clear();
+        S.watches = [];
+        S.folder = loadFolder();
+        S.topic = null;
+        S.topicInfo = null;
+        S.topics = [];
+        S.tmore = false;
+        S.tnext = null;
+        S.sendAs = null;
+        S.confirm = null;
+        S.busy = false;
+        dlgSeq++;
+        topicSeq++;
+        focusKey = '';
+        syncWatchBtns();
+        renderMe();
+      }
       function resetMain() {
-        Object.assign(S, { dialogs: [], chat: null, msgs: [], reply: null, files: [], edit: null, panel: null, stk: freshStickers(), folders: [] });
+        Object.assign(S, {
+          dialogs: [], chat: null, msgs: [], reply: null, files: [], edit: null, panel: null,
+          stk: freshStickers(), folders: [], topics: [], tmore: false, tnext: null, topic: null, topicInfo: null,
+          sendAs: null, confirm: null,
+        });
         dlgErr = '';
         S.fcache.clear();
         renderFolders();
         S.avatars.clear();
         S.sthumb.clear();
         S.rx.clear();
+        S.media.clear();
         closePicker();
+        closeCtx();
+        closeAcctMenu();
         document.body.classList.remove('open');
         $('chat').innerHTML = '<div class="empty-chat">选择一个聊天开始对话</div>';
         $('dialogs').innerHTML = '';
+        $('folders').innerHTML = '';
+        $('folders').hidden = true;
       }
       function renderMe() {
         const me = S.st.me;
-        $('me').innerHTML = me ? avatar(me.id, me.name, 'xs', me.photo) : '';
-        $('me').title = me ? `${me.name}${me.username ? ` @${me.username}` : ''}` : '';
+        const acc = S.accounts?.accounts?.find((a) => a.id === S.st.accountId);
+        const name = acc?.label || me?.name || me?.username || S.st.phone || '';
+        const av = me ? avatar(me.id, name || me.name, 'xs', me.photo) : `<div class="av xs" style="background:${color(S.st.accountId || name || '?')}">${esc(initials(name || '?'))}</div>`;
+        $('me').innerHTML = `<button type="button" class="acctbtn" data-act="accountsMenu" data-tooltip="${esc(name ? `${name} · 切换账号` : '切换账号')}">${av}<span class="ellipsis">${esc(name)}</span></button>`;
+      }
+      function accountStatusText(a) {
+        if (a.authRequired) return a.authError ? `登录已失效：${a.authError}` : '登录已失效';
+        if (a.status === 'ready') return '已连接';
+        if (a.status === 'connecting' || a.connecting) return '连接中';
+        if (a.status === 'offline') return `离线${a.error ? `：${a.error}` : ''}`;
+        if (!a.hasSession) return '未登录';
+        return '未连接';
+      }
+      function accountAvatarHtml(a, size = 'xs') {
+        if (a.active && a.userId && a.photo) return avatar(a.userId, a.label || a.name || a.phone || '?', size, true);
+        return `<div class="av ${size}" style="background:${color(a.userId || a.id)}">${esc(initials(a.label || a.name || a.phone || '?'))}</div>`;
+      }
+      const closeAcctMenu = () => document.getElementById('acctmenu')?.remove();
+      function renderAccountMenu(box) {
+        const data = S.accounts;
+        const rows = (data?.accounts ?? []).map((a) => {
+          const bad = a.authRequired || a.status === 'offline';
+          return `<button type="button" class="mi ${bad ? 'warn' : ''}" data-act="pickAccount" data-id="${esc(a.id)}">
+            ${accountAvatarHtml(a)}<span class="acct-meta"><span class="ellipsis" style="font-weight:600">${esc(a.label || a.name || a.phone || a.id)}</span>
+            <span class="m ellipsis">${esc([a.phone, a.username].filter(Boolean).join(' · ') || (a.active ? accountStatusText(a) : ''))}</span>
+            ${bad ? `<span class="err">${esc(accountStatusText(a))}</span>` : ''}</span>
+            ${a.active ? '<span class="chk">✓</span>' : ''}</button>`;
+        }).join('');
+        box.innerHTML = `${rows || '<div class="rd">还没有账号</div>'}<div class="line"></div>
+          <button type="button" class="mi" data-act="addAccount">＋ 添加账号</button>
+          <button type="button" class="mi" data-act="manageAccounts">⚙ 管理账号</button>
+          <button type="button" class="mi" data-act="logout">${ICON.back.replace('<path d="M15 18l-6-6 6-6"/>', '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>')} 退出当前账号</button>
+          <button type="button" class="mi danger" data-act="removeAccount" data-id="${esc(S.st.accountId || '')}">${ICON.trash} 移除本地账号</button>`;
+      }
+      function renderManageMenu(box) {
+        const rows = (S.accounts?.accounts ?? []).map((a) => `<div class="wt">
+          <div class="h">${accountAvatarHtml(a)}<span class="ellipsis">${esc(a.label || a.name || a.phone || a.id)}</span>${a.active ? '<span class="chk">当前</span>' : ''}</div>
+          <div class="m">${esc([a.phone, a.username, accountStatusText(a)].filter(Boolean).join(' · '))}</div>
+          <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+            ${a.active ? '<button type="button" class="ui-btn ui-btn--sm" data-act="logout">退出当前账号</button>' : ''}
+            <button type="button" class="ui-btn ui-btn--sm" data-act="removeAccount" data-id="${esc(a.id)}">${ICON.trash} 移除本地</button>
+          </div></div>`).join('');
+        box.innerHTML = `<div class="rd">管理账号（移除不会注销 Telegram 服务端会话）</div>${rows || '<div class="rd">还没有账号</div>'}<div class="line"></div>
+          <button type="button" class="mi" data-act="acctBack">← 返回账号列表</button>`;
+      }
+      async function loadAccounts() {
+        try { S.accounts = await call('accounts'); } catch { return; }
+        if (S.st?.status === 'ready') renderMe();
+        const menu = document.getElementById('acctmenu');
+        if (menu) renderAccountMenu(menu);
+        if (!$('auth').hidden && !S.busy) renderAuth();
+      }
+      async function openAccountMenu(btn) {
+        closePicker(); closeCtx(); closeAcctMenu();
+        await loadAccounts();
+        const box = document.createElement('div');
+        box.id = 'acctmenu';
+        box.className = 'pop wide';
+        box.dataset.kind = 'accounts';
+        renderAccountMenu(box);
+        const r = btn.getBoundingClientRect();
+        popAt(box, r.left, r.bottom + 6);
       }
       function showCached() {
         if (S.dialogs.length) return;
@@ -631,7 +793,12 @@
         });
       }
       async function loadWatches() {
-        try { S.watches = (await call('watches')).items; } catch { return; }
+        const accId = S.st?.accountId;
+        try {
+          const r = await call('watches');
+          if (S.st?.accountId !== accId) return;
+          S.watches = r.items;
+        } catch { return; }
         syncWatchBtns();
         if (document.getElementById('ctx')?.dataset.kind === 'watches') renderWatches(document.getElementById('ctx'));
       }
@@ -642,7 +809,7 @@
           const scope = [w.directOnly && '只看私聊、@我和回复我', w.keywords?.length && `关键词 ${w.keywords.join('、')}（及 @我、回复我）`, w.includeMuted && !w.chat && !w.chats?.length && '含静音聊天',
             w.debounceSec && `安静 ${w.debounceSec} 秒合并投递`, w.minIntervalSec && `两次投递至少间隔 ${w.minIntervalSec} 秒`].filter(Boolean).join('，');
           const label = w.chats?.length ? w.chats.map((x) => x.title || x.id).join('、') : w.chat ? w.title || w.chat : '所有未静音的聊天';
-          const shown = w.topic ? `${label} › ${w.topicTitle || `话题 ${w.topic}`}` : label;
+          const shown = (w.topic ? `${label} › ${w.topicTitle || `话题 ${w.topic}`}` : label) + (w.accountLabel ? `（${w.accountLabel}）` : '');
           const stat = [w.project && `项目 ${w.project}`, w.since && `${ago(w.since)}开始`, `已投递 ${w.delivered ?? 0} 条`, w.lastAt && `最近 ${ago(w.lastAt)}`, w.pending && `待投递 ${w.pending} 条`].filter(Boolean).join(' · ');
           return `<div class="wt"><div class="h"><span class="ellipsis">${esc(shown)}</span>
               <button class="ui-btn ui-btn--sm" data-act="unwatch" data-sid="${esc(w.sid)}">取消</button></div>
@@ -664,7 +831,7 @@
       let dlgLoading = false;
       async function loadDialogs() {
         void loadWatches();
-        const folder = S.folder, my = ++dlgSeq;
+        const folder = S.folder, my = ++dlgSeq, accId = S.st?.accountId;
         clearTimeout(slowTimer); slowTimer = null;
         dlgErr = '';
         if (!S.dialogs.length && !S.fcache.has(folder)) {
@@ -676,7 +843,7 @@
         renderBanner();
         try {
           const r = await call('dialogs', { folder });
-          if (my !== dlgSeq) return;
+          if (my !== dlgSeq || S.st?.accountId !== accId) return;
           S.folders = r.folders ?? [];
           if (S.folder !== 0 && !S.folders.some((f) => f.id === S.folder)) return switchFolder(0);
           // 已经往下翻过的会话保留下来，只用第一页覆盖顶部
@@ -695,19 +862,19 @@
           // 限流按服务端给的秒数等；其他失败（超时、网络抖动）在已连接时退避自动重试 3 次：2、4、8 秒
           const flood = floodWait(e);
           const wait = flood || (S.st?.status === 'ready' && dlgRetry < 3 ? 2000 * 2 ** dlgRetry++ : 0);
-          if (wait && my === dlgSeq) { clearTimeout(dlgTimer); dlgTimer = setTimeout(loadDialogs, wait); }
-          if (my === dlgSeq) {
+          if (wait && my === dlgSeq && S.st?.accountId === accId) { clearTimeout(dlgTimer); dlgTimer = setTimeout(loadDialogs, wait); }
+          if (my === dlgSeq && S.st?.accountId === accId) {
             dlgErr = `<div class="ui-empty"><div class="err">加载会话列表失败：${esc(e.message)}${flood ? '，到时自动重试' : wait ? `，${Math.round(wait / 1000)} 秒后自动重试` : ''}</div><button class="ui-btn ui-btn--sm" data-act="dialogs">重试</button></div>`;
             if (!S.dialogs.length) renderDialogs();
           }
         } finally {
-          if (my === dlgSeq) { dlgLoading = false; renderBanner(); }
+          if (my === dlgSeq && S.st?.accountId === accId) { dlgLoading = false; renderBanner(); }
         }
       }
       function switchFolder(id) {
         S.folder = id;
         dlgErr = '';
-        try { localStorage.setItem('tg:folder', String(id)); } catch {}
+        try { localStorage.setItem(prefKey('folder'), String(id)); } catch {}
         S.dialogs = S.fcache.get(id) ?? cachedDialogs(id)?.items ?? [];
         S.dlgMore = false;
         $('dialogs').scrollTop = 0;
@@ -815,7 +982,7 @@
         }
         const input = $('input');
         if (input) {
-          input.value = drafts.get(ckey()) ?? '';
+          input.value = drafts.get(draftKey()) ?? '';
           grow(input);
           if (matchMedia('(min-width: 640px)').matches) input.focus();
         }
@@ -837,6 +1004,7 @@
         }, 200);
       }
       async function openChat(id, keep) {
+        const accId = S.st?.accountId;
         const d = S.dialogs.find((x) => x.id === id) ?? S.chat;
         if (!d) return;
         const switching = S.chat?.id !== id;
@@ -850,19 +1018,19 @@
         reportFocus();
         renderDialogs();
         if (!S.msgs.length) {
-          const c = store.get(`tg:cache:h:${ckey()}`);
+          const c = store.get(histKey(ckey()));
           if (c?.length) { S.msgs = c; S.more = false; renderMsgs(); toBottom(); }
         }
         try {
           const r = await call('history', { chat: id, limit: 40, ...tp() });
-          if (!at(id, topic)) return;
+          if (!at(id, topic) || S.st?.accountId !== accId) return;
           S.msgs = r.items;
           S.more = r.more;
           renderMsgs();
           toBottom();
           markRead();
         } catch (e) {
-          if (at(id, topic) && !S.msgs.length) $('msgs').innerHTML = `<div class="ui-empty" style="margin:auto"><div class="err">${esc(e.message)}</div></div>`;
+          if (at(id, topic) && S.st?.accountId === accId && !S.msgs.length) $('msgs').innerHTML = `<div class="ui-empty" style="margin:auto"><div class="err">${esc(e.message)}</div></div>`;
         }
       }
 
@@ -885,12 +1053,12 @@
       }
       let topicSeq = 0, topicPaging = false, topicTimer;
       async function loadTopics(reset) {
-        const d = S.chat, my = reset ? ++topicSeq : topicSeq;
+        const d = S.chat, my = reset ? ++topicSeq : topicSeq, accId = S.st?.accountId;
         if (!d?.forum || (!reset && (topicPaging || !S.tmore))) return;
         topicPaging = true;
         try {
           const r = await call('topics', { chat: d.id, ...(reset ? {} : S.tnext) });
-          if (my !== topicSeq || S.chat?.id !== d.id) return;
+          if (my !== topicSeq || S.chat?.id !== d.id || S.st?.accountId !== accId) return;
           const seen = new Set(r.items.map((t) => t.id));
           S.topics = reset ? [...r.items, ...S.topics.slice(r.items.length).filter((t) => !seen.has(t.id))] : [...S.topics, ...r.items.filter((t) => !S.topics.some((x) => x.id === t.id))];
           if (reset && S.topics.length > r.items.length) sortTopics();
@@ -979,9 +1147,10 @@
         if (el.scrollTop > 200 || !S.more || S.older || !S.msgs.length) return;
         S.older = true;
         const id = S.chat.id, topic = S.topic;
+        const accId = S.st?.accountId;
         try {
           const r = await call('history', { chat: id, before: S.msgs[0].id, limit: 40, ...tp() });
-          if (!at(id, topic)) return;
+          if (!at(id, topic) || S.st?.accountId !== accId) return;
           const h = el.scrollHeight;
           const known = new Set(S.msgs.map((m) => m.id));
           S.msgs = [...r.items.filter((m) => !known.has(m.id)), ...S.msgs];
@@ -1431,7 +1600,7 @@
         input.value = text;
         grow(input);
         input.focus();
-        if (S.chat && !S.edit) drafts.set(ckey(), text);
+        if (S.chat && !S.edit) drafts.set(draftKey(), text);
       }
       async function send() {
         const input = $('input');
@@ -1442,7 +1611,7 @@
         const chat = S.chat.id, topic = S.topic, reply = S.reply ?? undefined, hadFiles = S.files.length > 0;
         input.value = '';
         grow(input);
-        drafts.delete(ckey());
+        drafts.delete(draftKey());
         S.reply = null;
         try {
           if (hadFiles) await sendFiles(chat, text, reply, topic);
@@ -1480,7 +1649,7 @@
       function stopEdit() {
         S.edit = null;
         const input = $('input');
-        if (input) { input.value = (S.chat && drafts.get(ckey())) ?? ''; grow(input); }
+        if (input) { input.value = (S.chat && drafts.get(draftKey())) ?? ''; grow(input); }
         renderTray();
       }
       async function saveEdit() {
@@ -1577,7 +1746,7 @@
         ['活动与物品', '⚽ 🏀 🏈 ⚾ 🎾 🏐 🏉 🎱 🏓 🏸 🥊 🎯 ⛳ 🎣 🎿 🏂 🚴 🏆 🥇 🥈 🥉 🏅 🎫 🎪 🎭 🎨 🎬 🎤 🎧 🎼 🎹 🥁 🎷 🎺 🎸 🎻 🎲 ♟️ 🎮 🎰 🧩 🚗 🚕 🚙 🚌 🏎️ 🚓 🚑 🚒 🚚 🚲 🛵 🏍️ 🚨 🚄 🚇 ✈️ 🚀 🛸 🚁 ⛵ 🚢 ⚓ 🗺️ 🗽 🗼 🏰 🎡 🎢 🏖️ 🏝️ 🏔️ 🗻 🏠 🏢 🏥 🏦 🏫 🌃 🌉 🎆 🎇 ⌚ 📱 💻 ⌨️ 🖥️ 🖨️ 🖱️ 💾 💿 📷 📹 🎥 📞 ☎️ 📺 📻 ⏰ ⌛ 🔋 🔌 💡 🔦 🕯️ 💸 💵 💰 💳 💎 🔧 🔨 🛠️ ⚙️ 💣 🔪 🛡️ 🔮 💊 💉 🩹 🧬 🔬 🔭 🧹 🧻 🔑 🗝️ 🚪 🛋️ 🛏️ 🧸 🎁 🎈 🎉 🎊 🎀 ✉️ 📦 📝 📌 📎 ✂️ 🔒 🔓 📚 📖 🔗'],
         ['旗帜', '🏳️ 🏴 🏁 🚩 🏳️‍🌈 🇨🇳 🇭🇰 🇲🇴 🇹🇼 🇯🇵 🇰🇷 🇸🇬 🇺🇸 🇬🇧 🇫🇷 🇩🇪 🇮🇹 🇪🇸 🇷🇺 🇺🇦 🇮🇳 🇨🇦 🇦🇺 🇧🇷'],
       ];
-      const recentEmoji = () => { try { return JSON.parse(localStorage.getItem('tg:emoji') || '[]'); } catch { return []; } };
+      const recentEmoji = () => { try { return JSON.parse(localStorage.getItem(prefKey('emoji')) || '[]'); } catch { return []; } };
       function useEmoji(e) {
         const input = $('input');
         if (!input) return;
@@ -1585,8 +1754,8 @@
         input.value = input.value.slice(0, a) + e + input.value.slice(b);
         input.selectionStart = input.selectionEnd = a + e.length;
         grow(input);
-        if (!S.edit) drafts.set(ckey(), input.value);
-        try { localStorage.setItem('tg:emoji', JSON.stringify([e, ...recentEmoji().filter((x) => x !== e)].slice(0, 24))); } catch {}
+        if (!S.edit) drafts.set(draftKey(), input.value);
+        try { localStorage.setItem(prefKey('emoji'), JSON.stringify([e, ...recentEmoji().filter((x) => x !== e)].slice(0, 24))); } catch {}
       }
       let sio;
       const wantSt = new Set();
@@ -1778,6 +1947,7 @@
       }
 
       function onEvent(ev) {
+        if (ev.accountId && S.st?.accountId && ev.accountId !== S.st.accountId) return;
         if (ev.type === 'message') {
           const d = S.dialogs.find((x) => x.id === ev.chat);
           const m = ev.message;
@@ -1820,6 +1990,7 @@
           if (m) { m.reacts = ev.reactions; rerender(); }
         } else if (ev.type === 'refresh') scheduleDialogs();
         else if (ev.type === 'watches') void loadWatches();
+        else if (ev.type === 'accounts') void loadAccounts();
       }
 
       // ---------- 交互 ----------
@@ -1846,6 +2017,7 @@
         }
         if (e.key === 'Escape') {
           if (document.getElementById('ctx')) closeCtx();
+          else if (document.getElementById('acctmenu')) closeAcctMenu();
           else if (document.getElementById('picker')) closePicker();
           else if (!$('lightbox').hidden) { $('lightbox').hidden = true; $('lightbox').innerHTML = ''; }
           else if (S.edit) stopEdit();
@@ -1856,7 +2028,7 @@
       });
       document.addEventListener('input', (e) => {
         if (e.target.id === 'search') { S.q = e.target.value; renderDialogs(); }
-        if (e.target.id === 'input') { grow(e.target); if (S.chat && !S.edit) drafts.set(ckey(), e.target.value); }
+        if (e.target.id === 'input') { grow(e.target); if (S.chat && !S.edit) drafts.set(draftKey(), e.target.value); }
       });
       // 点面板里的表情不让输入框失焦，光标位置保持不变
       document.addEventListener('mousedown', (e) => {
@@ -1894,10 +2066,10 @@
         reportFocus();
         if (document.visibilityState === 'visible' && S.chat?.unread) markRead();
       });
-      let logoutArmed = false;
       document.addEventListener('click', async (e) => {
         if (!e.target.closest('#picker, [data-act="reactpick"]')) closePicker();
         if (!e.target.closest('#ctx, [data-act="sendas"], [data-act="watches"]')) closeCtx();
+        if (!e.target.closest('#acctmenu, [data-act="accountsMenu"]')) closeAcctMenu();
         // 点表情面板和输入栏以外的地方收起面板；输入栏里保留，方便表情和文字混着输入
         if (S.panel && e.target.isConnected && !e.target.closest('#panel, #composer')) { S.panel = null; renderPanel(); }
         const t = e.target.closest('[data-href],[data-act],[data-topic],[data-dlg],[data-folder],[data-jump],[data-media],.spoiler,#logout');
@@ -1922,16 +2094,85 @@
           if (md?.type !== 'sticker') openMedia(Number(t.dataset.media));
           return;
         }
-        if (t.id === 'logout') {
-          if (!logoutArmed) { logoutArmed = true; toast('再点一次退出登录'); setTimeout(() => (logoutArmed = false), 3000); return; }
-          logoutArmed = false;
-          try { applyState(await call('logout'), true); } catch (err) { fail(err); }
-          return;
-        }
         const id = Number(t.dataset.id);
         switch (t.dataset.act) {
+          case 'accountsMenu': return openAccountMenu(t);
+          case 'pickAccount': {
+            closeAcctMenu();
+            if (!t.dataset.id || t.dataset.id === S.st?.accountId) return;
+            try { applyState(await call('switchAccount', { id: t.dataset.id }), true); } catch (err) { fail(err); }
+            return;
+          }
+          case 'addAccount':
+            closeAcctMenu();
+            S.adding = true;
+            S.busy = false;
+            renderAuth();
+            return;
+          case 'manageAccounts': {
+            const box = document.getElementById('acctmenu');
+            if (box) renderManageMenu(box);
+            return;
+          }
+          case 'acctBack': {
+            const box = document.getElementById('acctmenu');
+            if (box) renderAccountMenu(box);
+            return;
+          }
+          case 'logout': {
+            closeAcctMenu();
+            S.adding = false;
+            try { applyState(await call('logout'), true); } catch (err) { fail(err); }
+            return;
+          }
+          case 'removeAccount': {
+            if (!t.dataset.armed) {
+              t.dataset.orig = t.innerHTML;
+              t.dataset.armed = '1';
+              t.textContent = '再点一次确认移除';
+              setTimeout(() => {
+                if (t.isConnected && t.dataset.armed) {
+                  t.innerHTML = t.dataset.orig;
+                  delete t.dataset.armed;
+                }
+              }, 4000);
+              return;
+            }
+            delete t.dataset.armed;
+            const rid = t.dataset.id || S.st?.accountId;
+            closeAcctMenu();
+            S.adding = false;
+            try {
+              const r = await call('removeAccount', { id: rid });
+              if (rid) clearCache(rid);
+              applyState(r, true);
+              if (r.warning) toast(r.warning, 6000);
+            } catch (err) { fail(err); }
+            return;
+          }
+          case 'resendCode': {
+            try {
+              const r = await call('resendCode', {});
+              applyState(r, true);
+              if (r.status === 'code') toast('已重新发送验证码');
+            } catch (err) { fail(err); }
+            return;
+          }
+          case 'forceSMS': {
+            try { applyState(await call('login', { phone: S.st.phone, forceSMS: true }), true); } catch (err) { fail(err); }
+            return;
+          }
           case 'reconnect': return call('reconnect').then((r) => applyState(r, true)).catch(fail);
-          case 'cancel': return call('cancel').then((r) => applyState(r, true)).catch(fail);
+          case 'cancel': {
+            if (S.adding && S.st?.status === 'ready') {
+              S.adding = false;
+              applyState(S.st, true);
+              return;
+            }
+            S.adding = false;
+            try { applyState(await call('cancel'), true); } catch (err) { fail(err); }
+            return;
+          }
           case 'dialogs': dlgRetry = 0; return loadDialogs();
           case 'back': document.body.classList.remove('open'); reportFocus(); return;
           case 'attach': return $('file').click();
@@ -2004,6 +2245,7 @@
             const r = await call('state');
             S.cursor = r.cursor;
             applyState(r, true);
+            void loadAccounts();
             break;
           } catch (e) {
             $('auth').innerHTML = `<div class="center"><div class="err">${esc(e?.message ?? e)}</div></div>`;

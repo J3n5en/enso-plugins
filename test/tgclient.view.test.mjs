@@ -71,7 +71,7 @@ function boot(call) {
   ctx.window.enso = { call: (...a) => (stopped ? new Promise(() => {}) : call(...a)) };
   createContext(ctx);
   runInContext(script, ctx);
-  const app = { $: byId, stop: () => (stopped = true) };
+  const app = { $: byId, ctx, stop: () => (stopped = true) };
   running.add(app);
   return app;
 }
@@ -159,4 +159,51 @@ test('会话列表连续失败：自动重试有上限，最后显示原因和�
   await sleep(100);
   assert.equal(tries, 4);
   assert.match($('dialogs').innerHTML, /data-act="dialogs"/);
+});
+
+test('验证码登录页展示发送方式和重发/短信入口', async () => {
+  const { $ } = boot(async (method) => {
+    if (method === 'state') return { ...base, status: 'code', phone: '+8613800000000', codeVia: 'flashcall', codeNextType: 'sms' };
+    if (method === 'accounts') return { activeAccountId: null, accounts: [] };
+    if (method === 'poll') return idle();
+    throw new Error(`未预期的调用 ${method}`);
+  });
+  const auth = await until(() => /闪信/.test($('auth').innerHTML) && $('auth').innerHTML);
+  assert.match(auth, /data-act="resendCode"/);
+  assert.match(auth, /data-act="forceSMS"/);
+  // 下一步的投递方式要翻成人话，不能把 SentCodeTypeSms 这类类名塞给用户
+  assert.match(auth, /接下来可能会改用你的手机短信/);
+  assert.doesNotMatch(auth, /SentCodeType/);
+});
+
+test('账号菜单列出账号、异常状态、添加/管理/退出/移除入口', async () => {
+  const calls = [];
+  const booted = boot(async (method) => {
+    calls.push(method);
+    if (method === 'state') return { ...base, status: 'ready', accountId: 'a', me: { id: '101', name: 'Alice', phone: '+1001', username: 'alice', photo: false, premium: false } };
+    if (method === 'accounts') {
+      return {
+        activeAccountId: 'a',
+        accounts: [
+          { id: 'a', label: 'Alice', phone: '+1001', username: '@alice', active: true, status: 'ready', hasSession: true, authRequired: false },
+          { id: 'b', label: 'Bob', phone: '+1002', username: '@bob', active: false, status: 'setup', hasSession: false, authRequired: true, authError: '登录已失效' },
+        ],
+      };
+    }
+    if (method === 'poll') return idle();
+    if (method === 'watches') return { items: [] };
+    if (method === 'dialogs') return { items: [], more: false, folders: [] };
+    throw new Error(`未预期的调用 ${method}`);
+  });
+  await until(() => calls.includes('accounts') && /accountsMenu/.test(booted.$('me').innerHTML));
+  await sleep(10);
+  const box = { innerHTML: '' };
+  booted.ctx.renderAccountMenu(box);
+  assert.match(box.innerHTML, /Alice/);
+  assert.match(box.innerHTML, /Bob/);
+  assert.match(box.innerHTML, /登录已失效/);
+  assert.match(box.innerHTML, /添加账号/);
+  assert.match(box.innerHTML, /管理账号/);
+  assert.match(box.innerHTML, /退出当前账号/);
+  assert.match(box.innerHTML, /移除本地账号/);
 });
