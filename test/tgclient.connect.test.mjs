@@ -93,7 +93,10 @@ async function setup(t, plan, { getDialogs, retryMs = [30, 60] } = {}) {
     config: { notify: false },
   });
   const call = (name, args = {}) => handlers.get(name)(args);
-  const saved = async () => JSON.parse(await readFile(join(dataDir, 'account.json'), 'utf8'));
+  const saved = async () => {
+    const data = JSON.parse(await readFile(join(dataDir, 'accounts.json'), 'utf8'));
+    return data.accounts.find((a) => a.id === data.activeAccountId) ?? {};
+  };
   return { clients, call, saved };
 }
 

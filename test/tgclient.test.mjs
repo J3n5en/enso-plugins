@@ -99,6 +99,10 @@ test('未登录时停在登录页，校验参数，轮询立即返回状态', as
     assert.deepEqual([...tools.keys()].sort(), manifest.contributes.agentTools.map((t) => t.name).sort());
     for (const [name, fn] of tools) {
       if (name === 'tg_unwatch') continue;
+      if (name === 'tg_list_accounts') {
+        assert.deepEqual(await fn({}, { sessionId: 's1' }), { activeAccountId: null, accounts: [] });
+        continue;
+      }
       if (name === 'tg_track_demand') {
         assert.deepEqual(await fn({ chat: 'me', messageId: '1' }, { sessionId: 's1' }), { tracked: false, reason: '宿主不支持需求线程' });
         continue;

@@ -18,6 +18,11 @@ const session = (() => {
   return `1${Buffer.concat([dc, alen, addr, port, key]).toString('base64')}`;
 })();
 
+async function savedAccount(dataDir) {
+  const data = JSON.parse(await readFile(join(dataDir, 'accounts.json'), 'utf8'));
+  return data.accounts.find((a) => a.id === data.activeAccountId) ?? data.accounts[0];
+}
+
 function hostApis(inject, injected, bag) {
   const host = {
     'session.inject': async (input) => {
@@ -330,7 +335,7 @@ test('指定话题后只投递这个话题，其它话题和 General 都不进�
     const watching = await tools.get('tg_watch')({ chat: '100', topic: 55, debounceSec: 30, minIntervalSec: 60 }, { sessionId: 's1' });
     assert.equal(watching.watching.topic, 55);
     assert.match(watching.watching.chat, /群 \(100\).*话题 55/);
-    const saved = JSON.parse(await readFile(join(dataDir, 'account.json'), 'utf8'));
+    const saved = await savedAccount(dataDir);
     const row = saved.watches.find((w) => w.sessionId === 's1');
     assert.equal(row.topic, 55);
     assert.equal(row.chat, '100');
@@ -402,7 +407,7 @@ test('多群订阅时可以把话题约束绑到其中一个群，另一个群�
     );
     assert.match(watching.watching.chat, /群 \(100\)/);
     assert.match(watching.watching.chat, /群200 \(200\) › 话题 55/);
-    const saved = JSON.parse(await readFile(join(dataDir, 'account.json'), 'utf8'));
+    const saved = await savedAccount(dataDir);
     assert.equal(saved.watches[0].chatTopics['200'].topic, 55);
     assert.equal(saved.watches[0].chatTopics['100'], undefined);
 
@@ -621,18 +626,19 @@ test('旧宿主两个会话都收到，inject 不带 claimKey', async (t) => {
 
 test('有认领时只投给 owner，并带上 claimKey 与 sender', async (t) => {
   const bag = memoryClaims({ owner: 's2' });
-  await withWatch(t, async ({ injected, emit, tick, tools }) => {
+  await withWatch(t, async ({ injected, emit, tick, tools, dataDir }) => {
     await fastWatch(tools, 's1');
     await fastWatch(tools, 's2');
     await emit({ message: '只给负责人' });
     await tick(1_000);
+    const accId = (await savedAccount(dataDir)).id;
     assert.equal(bag.calls.length, 1);
     assert.deepEqual(bag.calls[0].candidates.map((c) => c.sessionId).sort(), ['s1', 's2']);
-    assert.equal(bag.calls[0].key, 'tg:100:1');
+    assert.equal(bag.calls[0].key, `tg:${accId}:100:1`);
     assert.equal(bag.calls[0].label, '群 #1');
     assert.equal(injected.length, 1);
     assert.equal(injected[0].sessionId, 's2');
-    assert.equal(injected[0].claimKey, 'tg:100:1');
+    assert.equal(injected[0].claimKey, `tg:${accId}:100:1`);
     assert.equal(injected[0].claimLabel, '群 #1');
     assert.deepEqual(injected[0].sender, { channel: 'telegram', chatId: '100', userId: '7', displayName: 'Bob' });
     await tick(120_000);
@@ -642,15 +648,16 @@ test('有认领时只投给 owner，并带上 claimKey 与 sender', async (t) =>
 
 test('只有一个监听会话时照常收到并带 claimKey', async (t) => {
   const bag = memoryClaims({ owner: 's1' });
-  await withWatch(t, async ({ injected, emit, tick, tools }) => {
+  await withWatch(t, async ({ injected, emit, tick, tools, dataDir }) => {
     await fastWatch(tools, 's1');
     await emit({ message: '秘书自己的' });
     await tick(1_000);
+    const accId = (await savedAccount(dataDir)).id;
     assert.equal(bag.calls.length, 1);
     assert.deepEqual(bag.calls[0].candidates.map((c) => c.sessionId), ['s1']);
     assert.equal(injected.length, 1);
     assert.equal(injected[0].sessionId, 's1');
-    assert.equal(injected[0].claimKey, 'tg:100:1');
+    assert.equal(injected[0].claimKey, `tg:${accId}:100:1`);
   }, { host: bag.host });
 });
 
@@ -682,28 +689,30 @@ test('认领 owner 不在候选里时回落为全部收到且不带 claimKey', a
 
 test('回复消息的 claimKey 用被回复的消息 id，同批其余键会 renew', async (t) => {
   const bag = memoryClaims({ owner: 's1' });
-  await withWatch(t, async ({ injected, emit, tick, tools }) => {
+  await withWatch(t, async ({ injected, emit, tick, tools, dataDir }) => {
     await fastWatch(tools, 's1');
     await emit({ id: 4, message: '跟进甲', replyTo: { replyToMsgId: 9 } });
     await emit({ id: 5, message: '跟进乙', replyTo: { replyToMsgId: 11 } });
     await tick(1_000);
-    assert.deepEqual(bag.calls.map((c) => c.key), ['tg:100:9', 'tg:100:11']);
+    const accId = (await savedAccount(dataDir)).id;
+    assert.deepEqual(bag.calls.map((c) => c.key), [`tg:${accId}:100:9`, `tg:${accId}:100:11`]);
     assert.equal(injected.length, 1);
-    assert.equal(injected[0].claimKey, 'tg:100:9');
+    assert.equal(injected[0].claimKey, `tg:${accId}:100:9`);
     assert.equal(injected[0].claimLabel, '群 #9');
-    assert.deepEqual(bag.renewed, [{ key: 'tg:100:11', sessionId: 's1' }]);
+    assert.deepEqual(bag.renewed, [{ key: `tg:${accId}:100:11`, sessionId: 's1' }]);
 
     await emit({ id: 8, message: '话题根', replyTo: { forumTopic: true, replyToMsgId: 55 } });
     await tick(1_000);
-    assert.equal(injected.at(-1).claimKey, 'tg:100:8');
+    assert.equal(injected.at(-1).claimKey, `tg:${accId}:100:8`);
   }, { host: bag.host });
 });
 
 test('替换监听和 tg_unwatch 释放 tg: 认领，释放失败也不影响停止', async (t) => {
   const bag = memoryClaims({ rows: [{ key: 'tg:100:3' }, { key: 'tg:100:4' }] });
-  await withWatch(t, async ({ tools }) => {
+  await withWatch(t, async ({ tools, dataDir }) => {
     await fastWatch(tools, 's1');
-    assert.deepEqual(bag.listed, [{ prefix: 'tg:', sessionId: 's1' }]);
+    const accId = (await savedAccount(dataDir)).id;
+    assert.deepEqual(bag.listed, [{ prefix: `tg:${accId}:`, sessionId: 's1' }]);
     assert.deepEqual(bag.released, [
       { key: 'tg:100:3', sessionId: 's1' },
       { key: 'tg:100:4', sessionId: 's1' },
@@ -712,7 +721,7 @@ test('替换监听和 tg_unwatch 释放 tg: 认领，释放失败也不影响停
     bag.listed.length = 0;
     const stopped = await tools.get('tg_unwatch')({}, { sessionId: 's1' });
     assert.equal(stopped.ok, true);
-    assert.deepEqual(bag.listed, [{ prefix: 'tg:', sessionId: 's1' }]);
+    assert.deepEqual(bag.listed, [{ prefix: `tg:${accId}:`, sessionId: 's1' }]);
     assert.equal(bag.released.length, 2);
   }, { host: bag.host });
 });
