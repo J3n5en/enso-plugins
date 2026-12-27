@@ -37,6 +37,8 @@ const CONNECT_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 const CONNECT_PROBE_MS = 5 * 60_000;
 // 会话列表单次请求上限，卡住的 GetDialogs 不能一直占着串行锁
 const LIST_TIMEOUT_MS = 20_000;
+// 最后一个解析兜底（getEntity）的上限：连接半死时不能让打开聊天一直等
+const RESOLVE_TIMEOUT_MS = 8_000;
 
 export function withTimeout(promise, ms, message) {
   let timer;
@@ -758,6 +760,7 @@ function createApp(enso, opts = {}) {
   const connectTimeoutMs = opts.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
   const retrySteps = opts.retryMs ?? CONNECT_RETRY_MS;
   const listTimeoutMs = opts.listTimeoutMs ?? LIST_TIMEOUT_MS;
+  const resolveTimeoutMs = opts.resolveTimeoutMs ?? RESOLVE_TIMEOUT_MS;
   const accountsFile = join(enso.dataDir, 'accounts.json');
   const legacyFile = join(enso.dataDir, 'account.json');
   const freshLists = () => ({ client: null, filters: null, main: null, archive: null, done: null, extra: null, at: 0, stale: false, flood: 0, refreshing: null, loading: null, tried: new Set(), lock: Promise.resolve() });
@@ -950,7 +953,7 @@ function createApp(enso, opts = {}) {
     return hit ? keep(acct, hit) : returnBigInt(s);
   };
   async function resolvePeer(acct, c, id) {
-    const s = String(id);
+    const s = String(id).trim();
     const hit = acct.entities.get(s) ?? dialogEntity(acct, s);
     if (hit) return keep(acct, hit);
     if (/^-?\d+$/.test(s)) {
@@ -958,8 +961,14 @@ function createApp(enso, opts = {}) {
       await dialogsOf(acct, {}).catch(() => {});
       const loaded = acct.entities.get(s) ?? dialogEntity(acct, s);
       if (loaded) return keep(acct, loaded);
-      const e = await c.getEntity?.(returnBigInt(s)).catch(() => null);
-      if (e) return keep(acct, e);
+      if (typeof c.getEntity === 'function') {
+        // 列表里也没有时最后再试一次 getEntity；超时和网络错误要如实上报，不能伪装成「找不到聊天」
+        const e = await withTimeout(c.getEntity(returnBigInt(s)), resolveTimeoutMs, '解析聊天超时，请检查网络后再试').catch((err) => {
+          if (/Could not find the input entity/i.test(err?.message ?? '')) return null;
+          throw err;
+        });
+        if (e) return keep(acct, e);
+      }
     }
     throw new Error(`找不到聊天 ${s}，请刷新会话列表后再试`);
   }
@@ -2186,9 +2195,10 @@ function createApp(enso, opts = {}) {
 
   const topicColor = (n) => `#${(n ?? 0x6fb9f0).toString(16).padStart(6, '0')}`;
   async function topicsOf(acct, c, chat, args = {}) {
+    const target = await resolvePeer(acct, c, chat);
     const r = await c.invoke(
       new Api.channels.GetForumTopics({
-        channel: peer(acct, chat),
+        channel: target,
         limit: Math.min(Number(args.limit) || 50, 100),
         offsetDate: Number(args.offsetDate) || 0,
         offsetId: Number(args.offsetId) || 0,
