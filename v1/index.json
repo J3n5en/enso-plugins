@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-27T08:33:14.401Z",
-  "sequence": 192,
+  "generatedAt": "2026-12-27T09:13:06.902Z",
+  "sequence": 193,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -3151,11 +3151,11 @@
       "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.telegram.svg",
       "category": "integrations",
       "readme": {
-        "path": "packages/enso.telegram/1.5.0.readme.md",
+        "path": "packages/enso.telegram/1.5.1.readme.md",
         "sha256": "a3bf6f8f2a36c09d0bae843ebcca4607879138149173d6d9eb49bfcc34d5601f",
         "size": 15311
       },
-      "latest": "1.5.0",
+      "latest": "1.5.1",
       "versions": [
         {
           "version": "0.2.0",
@@ -3583,6 +3583,30 @@
           "sha256": "b711484df242f2253669cce91968a54ac42913ca3e446d09dec43ce99330f3cc",
           "size": 242324,
           "publishedAt": "2026-12-27T07:52:10.222Z"
+        },
+        {
+          "version": "1.5.1",
+          "engines": {
+            "enso": ">=0.3.14"
+          },
+          "permissions": [
+            "process.background",
+            "agent.inject",
+            "agent.injectTrusted",
+            "agent.observe",
+            "agent.tool",
+            "net.fetch",
+            "session.create",
+            "session.focus",
+            "session.read",
+            "session.readAll",
+            "ui.openExternal",
+            "ui.view"
+          ],
+          "path": "packages/enso.telegram/1.5.1.zip",
+          "sha256": "97ce6ad5641268996c4958ba9db20cd1205b7daf4b4224e5b1a84e14d3ffbb18",
+          "size": 242301,
+          "publishedAt": "2026-12-27T09:13:06.902Z"
         }
       ]
     },
