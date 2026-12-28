@@ -15,6 +15,8 @@ import {
   getPeerId,
   returnBigInt,
 } from './vendor/gramjs.mjs';
+import { qrSvg } from './qr.mjs';
+import { readTdataAccounts } from './tdata.mjs';
 
 // 宿主限制单次调用的参数与返回各 64KB，大文件按 base64 分片传
 const LIMIT = 60_000;
@@ -1490,6 +1492,8 @@ function createApp(enso, opts = {}) {
     cursor: seq,
     hasAccounts: store.accounts.length > 0,
     loginMethod: flow.method ?? 'phone',
+    qrSvg: flow.qr?.svg ?? '',
+    qrExpiresAt: flow.qr?.expiresAt ?? 0,
   });
   const view = () => {
     if (loginFlow) return loginView(loginFlow);
@@ -1513,6 +1517,8 @@ function createApp(enso, opts = {}) {
         cursor: seq,
         hasAccounts: store.accounts.length > 0,
         loginMethod: null,
+        qrSvg: '',
+        qrExpiresAt: 0,
       };
     }
     const st = acct.state;
@@ -1534,6 +1540,8 @@ function createApp(enso, opts = {}) {
       cursor: seq,
       hasAccounts: store.accounts.length > 0,
       loginMethod: null,
+      qrSvg: '',
+      qrExpiresAt: 0,
     };
   };
 
@@ -1555,6 +1563,9 @@ function createApp(enso, opts = {}) {
     const flow = loginFlow;
     if (!flow) return;
     loginFlow = null;
+    clearQrTimer(flow);
+    flow.qr = null;
+    flow.qrToken = '';
     const c = flow.client;
     if (c && flow.phone && flow.hash && flow.status !== 'password') {
       try {
@@ -1595,10 +1606,153 @@ function createApp(enso, opts = {}) {
       }
     }
   }
-  async function completeLoginFromFlow(flow) {
-    const c = flow.client;
-    const phone = flow.phone;
-    let rec = store.accounts.find((a) => a.phone && normalizePhone(a.phone) === normalizePhone(phone));
+  const redactSecret = (text, secrets = []) => {
+    let out = String(text ?? '');
+    for (const secret of secrets) {
+      const s = String(secret ?? '');
+      if (s.length < 6) continue;
+      out = out.split(s).join('[已隐藏]');
+      const urlSafe = s.replaceAll('+', '-').replaceAll('/', '_');
+      if (urlSafe !== s) out = out.split(urlSafe).join('[已隐藏]');
+    }
+    return out;
+  };
+  const parseSessionString = (raw) => {
+    const s = String(raw ?? '').trim();
+    if (!s) throw new Error('请粘贴 session string');
+    if (s.length > 2000 || /\s/.test(s)) throw new Error('session string 格式不对：应为以 1 开头的 GramJS / Telethon StringSession');
+    if (!s.startsWith('1')) throw new Error('session string 格式不对：应为以 1 开头的 GramJS / Telethon StringSession');
+    const body = s.slice(1);
+    if (!/^[A-Za-z0-9+/_-]+=*$/.test(body)) throw new Error('session string 格式不对：包含非法字符');
+    const normalized = `1${body.replaceAll('-', '+').replaceAll('_', '/')}`;
+    let parsed;
+    try {
+      parsed = new StringSession(normalized);
+    } catch {
+      throw new Error('session string 格式不对或已损坏');
+    }
+    if (
+      !Number.isInteger(parsed._dcId) ||
+      parsed._dcId < 1 ||
+      parsed._dcId > 5 ||
+      !parsed._serverAddress ||
+      !Number.isInteger(parsed._port) ||
+      parsed._port < 1 ||
+      parsed._port > 65535 ||
+      !parsed._key ||
+      parsed._key.length !== 256
+    ) {
+      throw new Error('session string 格式不对：缺少 DC、服务器地址或 256 字节登录密钥');
+    }
+    return normalized;
+  };
+  const sessionErrorText = (e) => {
+    const code = e?.errorMessage ?? '';
+    if (code === 'USER_DEACTIVATED') return '该 Telegram 账号已停用';
+    if (code === 'SESSION_REVOKED') return '这个 session 已在其他设备上被注销';
+    if (['AUTH_KEY_UNREGISTERED', 'AUTH_KEY_INVALID', 'AUTH_KEY_PERM_EMPTY', 'SESSION_EXPIRED', 'AUTH_KEY_DUPLICATED'].includes(code)) {
+      return '这个 session 已失效，请重新导出或登录';
+    }
+    return errText(e);
+  };
+  const qrExpiresAtMs = (expires) => {
+    const n = Number(expires);
+    if (!Number.isFinite(n) || n <= 0) return Date.now() + 30_000;
+    if (n > 1e12) return n;
+    if (n > 1e9) return n * 1000;
+    return Date.now() + n * 1000;
+  };
+  const clearQrTimer = (flow) => {
+    if (!flow?.qrTimer) return;
+    clearTimeout(flow.qrTimer);
+    flow.qrTimer = null;
+  };
+  function scheduleQrRefresh(flow, expiresAt) {
+    clearQrTimer(flow);
+    if (loginFlow !== flow) return;
+    const delay = Math.max(1000, Math.min(expiresAt - Date.now() - 2500, 60_000));
+    flow.qrTimer = setTimeout(() => {
+      flow.qrTimer = null;
+      if (loginFlow === flow) void refreshQrFlow(flow, { auto: true });
+    }, delay);
+  }
+  async function enterPasswordFromQr(flow) {
+    if (loginFlow !== flow) return;
+    clearQrTimer(flow);
+    const pwd = await flow.client.invoke(new Api.account.GetPassword());
+    if (loginFlow !== flow) return;
+    flow.status = 'password';
+    flow.hint = pwd?.hint ?? '';
+    flow.error = '';
+    flow.qr = null;
+    flow.qrToken = '';
+    push({ type: 'status' });
+  }
+  async function handleQrResult(flow, result, depth = 0) {
+    if (loginFlow !== flow) return;
+    if (result instanceof Api.auth.LoginToken) {
+      const url = `tg://login?token=${Buffer.from(result.token).toString('base64url')}`;
+      const expiresAt = qrExpiresAtMs(result.expires);
+      flow.status = 'qr';
+      flow.qr = { svg: qrSvg(url), expiresAt };
+      flow.qrToken = Buffer.from(result.token).toString('base64url');
+      flow.error = '';
+      scheduleQrRefresh(flow, expiresAt);
+      return;
+    }
+    if (result instanceof Api.auth.LoginTokenSuccess) {
+      await completeLoginFromFlow(flow, result.authorization?.user);
+      return;
+    }
+    if (result instanceof Api.auth.LoginTokenMigrateTo) {
+      if (depth > 2) throw new Error('QR 登录多次迁移 DC，请稍后重试');
+      const c = flow.client;
+      if (typeof c._switchDC !== 'function') throw new Error('当前客户端不支持 QR 登录的 DC 迁移');
+      await c._switchDC(result.dcId);
+      if (loginFlow !== flow) return;
+      const imported = await c.invoke(new Api.auth.ImportLoginToken({ token: result.token }));
+      if (loginFlow !== flow) return;
+      await handleQrResult(flow, imported, depth + 1);
+      return;
+    }
+    throw new Error('QR 登录返回了无法识别的结果');
+  }
+  async function refreshQrFlow(flow, opts = {}) {
+    if (loginFlow !== flow || !flow.client || flow.qrBusy) return;
+    flow.qrBusy = true;
+    clearQrTimer(flow);
+    try {
+      const result = await flow.client.invoke(new Api.auth.ExportLoginToken({ apiId: API_ID, apiHash: API_HASH, exceptIds: [] }));
+      if (loginFlow !== flow) return;
+      await handleQrResult(flow, result);
+      if (loginFlow === flow) flow.error = '';
+    } catch (e) {
+      if (loginFlow !== flow) return;
+      if (e?.errorMessage === 'SESSION_PASSWORD_NEEDED') {
+        await enterPasswordFromQr(flow);
+      } else if (opts.initial) {
+        throw e;
+      } else {
+        flow.error = redactSecret(errText(e), [flow.qrToken]);
+        if (flow.qr && flow.qr.expiresAt > Date.now() + 500) scheduleQrRefresh(flow, flow.qr.expiresAt);
+        else scheduleQrRefresh(flow, Date.now() + 6000);
+      }
+    } finally {
+      flow.qrBusy = false;
+      if (loginFlow === flow) push({ type: 'status' });
+    }
+  }
+  async function attachAccountClient(flow, c, userHint, { activate = true } = {}) {
+    const phone = normalizePhone(flow.phone || userHint?.phone || '');
+    const userId = userHint?.id != null ? String(userHint.id) : '';
+    const savedSession = c.session?.save?.() ?? '';
+    let rec = null;
+    if (phone) rec = store.accounts.find((a) => a.phone && normalizePhone(a.phone) === phone) ?? null;
+    if (!rec && userId) {
+      rec =
+        store.accounts.find((a) => (a.userId && String(a.userId) === userId) || (a.me?.id != null && String(a.me.id) === userId)) ?? null;
+    }
+    if (!rec && savedSession) rec = store.accounts.find((a) => a.session === savedSession) ?? null;
     if (!rec) {
       rec = normalizeRecord({ id: newAccountId(), phone });
       store.accounts.push(rec);
@@ -1610,10 +1764,11 @@ function createApp(enso, opts = {}) {
         await clearRuntimeCaches(old);
       }
     }
-    rec.session = c.session?.save?.() ?? rec.session ?? '';
+    rec.session = savedSession || rec.session || '';
     rec.authRequired = false;
     rec.authError = '';
-    rec.phone = phone;
+    if (phone) rec.phone = phone;
+    if (userId) rec.userId = userId;
     let rt = runtimeOf(rec.id);
     if (!rt) {
       rt = newRuntime(rec);
@@ -1621,11 +1776,23 @@ function createApp(enso, opts = {}) {
     } else {
       rt.account = rec;
     }
-    loginFlow = null;
     rt.client = c;
-    store.activeAccountId = rec.id;
-    for (const other of runtimes.values()) resetFocus(other);
-    Object.assign(rt.state, { error: '', hint: '', codeVia: '', codeNextType: '', codeTimeout: 0, retryAt: 0, failures: 0, authRequired: false, authError: '', phone });
+    if (activate) {
+      store.activeAccountId = rec.id;
+      for (const other of runtimes.values()) resetFocus(other);
+    }
+    Object.assign(rt.state, {
+      error: '',
+      hint: '',
+      codeVia: '',
+      codeNextType: '',
+      codeTimeout: 0,
+      retryAt: 0,
+      failures: 0,
+      authRequired: false,
+      authError: '',
+      phone: rec.phone ?? phone,
+    });
     await save();
     try {
       await online(rt, c);
@@ -1640,6 +1807,15 @@ function createApp(enso, opts = {}) {
       }, delayMs);
     }
     push({ type: 'accounts' });
+    return { rec, rt };
+  }
+  async function completeLoginFromFlow(flow, userHint) {
+    if (loginFlow !== flow) return view();
+    clearQrTimer(flow);
+    const c = flow.client;
+    flow.qrToken = '';
+    loginFlow = null;
+    await attachAccountClient(flow, c, userHint, { activate: true });
     return view();
   }
 
@@ -1661,6 +1837,10 @@ function createApp(enso, opts = {}) {
     'switchAccount',
     'removeAccount',
     'resendCode',
+    'qr',
+    'refreshQr',
+    'importSession',
+    'importTdata',
   ]);
   const handle = (name, fn) =>
     enso.renderer.handle(name, async (args, ctx) => {
@@ -1690,6 +1870,10 @@ function createApp(enso, opts = {}) {
       codeTimeout: 0,
       client: null,
       proxyUsed: '',
+      qr: null,
+      qrToken: '',
+      qrTimer: null,
+      qrBusy: false,
     };
     loginFlow = flow;
     store.lastPhone = phone;
@@ -1725,6 +1909,68 @@ function createApp(enso, opts = {}) {
     return view();
   });
 
+  handle('qr', async () => {
+    await cancelLoginFlow();
+    const flow = {
+      method: 'qr',
+      status: 'connecting',
+      phone: '',
+      forceSMS: false,
+      error: '',
+      hint: '',
+      hash: '',
+      codeVia: '',
+      codeNextType: '',
+      codeTimeout: 0,
+      client: null,
+      proxyUsed: '',
+      qr: null,
+      qrToken: '',
+      qrTimer: null,
+      qrBusy: false,
+    };
+    loginFlow = flow;
+    push({ type: 'status' });
+    try {
+      const c = await buildClient('', flow);
+      flow.client = c;
+      if (loginFlow !== flow) {
+        await destroyFlowClient(flow);
+        return view();
+      }
+      await withTimeout(
+        (async () => {
+          if ((await c.connect()) === false) throw new Error('连不上 Telegram 服务器，请检查网络或代理');
+          c.addEventHandler((update) => {
+            if (update instanceof Api.UpdateLoginToken && loginFlow === flow) void refreshQrFlow(flow, { fromUpdate: true });
+          }, new Raw({}));
+          await refreshQrFlow(flow, { initial: true });
+        })(),
+        connectTimeoutMs,
+        `连接超时（${Math.round(connectTimeoutMs / 1000)} 秒没有响应），请检查网络或代理`,
+      );
+    } catch (e) {
+      if (loginFlow === flow) {
+        const error = redactSecret(errText(e), [flow.qrToken]);
+        clearQrTimer(flow);
+        await destroyFlowClient(flow);
+        flow.status = 'setup';
+        flow.qr = null;
+        flow.qrToken = '';
+        flow.error = error;
+      }
+    }
+    push({ type: 'status' });
+    return view();
+  });
+
+  handle('refreshQr', async () => {
+    const flow = loginFlow;
+    if (!flow || flow.method !== 'qr' || flow.status !== 'qr' || !flow.client) throw new Error('当前没有可刷新的二维码');
+    await refreshQrFlow(flow, { manual: true });
+    return view();
+  });
+
   handle('resendCode', async (args) => {
     const flow = loginFlow;
     if (!flow || flow.method !== 'phone' || flow.status !== 'code' || !flow.client || !flow.hash) throw new Error('请先获取验证码');
@@ -1757,7 +2003,7 @@ function createApp(enso, opts = {}) {
     try {
       const r = await flow.client.invoke(new Api.auth.SignIn({ phoneNumber: flow.phone, phoneCodeHash: flow.hash, phoneCode: code }));
       if (r instanceof Api.auth.AuthorizationSignUpRequired) throw new Error('该手机号还没注册 Telegram，请先用官方客户端注册');
-      await completeLoginFromFlow(flow);
+      await completeLoginFromFlow(flow, r?.user);
     } catch (e) {
       if (loginFlow !== flow) return view();
       if (e?.errorMessage === 'SESSION_PASSWORD_NEEDED') {
@@ -1778,14 +2024,162 @@ function createApp(enso, opts = {}) {
     if (!flow || flow.status !== 'password' || !flow.client) throw new Error('当前不需要两步验证密码');
     try {
       const pwd = await flow.client.invoke(new Api.account.GetPassword());
-      await flow.client.invoke(new Api.auth.CheckPassword({ password: await computeCheck(pwd, String(args.password ?? '')) }));
-      await completeLoginFromFlow(flow);
+      const r = await flow.client.invoke(new Api.auth.CheckPassword({ password: await computeCheck(pwd, String(args.password ?? '')) }));
+      await completeLoginFromFlow(flow, r?.user);
     } catch (e) {
       if (loginFlow !== flow) return view();
       flow.error = errText(e);
       push({ type: 'status' });
     }
     return view();
+  });
+
+  handle('importSession', async (args) => {
+    const raw = String(args.session ?? '').trim();
+    await cancelLoginFlow();
+    const flow = {
+      method: 'session',
+      status: 'connecting',
+      phone: '',
+      forceSMS: false,
+      error: '',
+      hint: '',
+      hash: '',
+      codeVia: '',
+      codeNextType: '',
+      codeTimeout: 0,
+      client: null,
+      proxyUsed: '',
+      qr: null,
+      qrToken: '',
+      qrTimer: null,
+      qrBusy: false,
+    };
+    let normalized = '';
+    try {
+      normalized = parseSessionString(raw);
+    } catch (e) {
+      flow.status = 'setup';
+      flow.error = e.message;
+      loginFlow = flow;
+      push({ type: 'status' });
+      return view();
+    }
+    loginFlow = flow;
+    push({ type: 'status' });
+    try {
+      const c = await buildClient(normalized, flow);
+      flow.client = c;
+      if (loginFlow !== flow) {
+        await destroyFlowClient(flow);
+        return view();
+      }
+      const me = await withTimeout(
+        (async () => {
+          if ((await c.connect()) === false) throw new Error('连不上 Telegram 服务器，请检查网络或代理');
+          try {
+            return await c.getMe();
+          } catch (e) {
+            throw new Error(sessionErrorText(e));
+          }
+        })(),
+        connectTimeoutMs,
+        `连接超时（${Math.round(connectTimeoutMs / 1000)} 秒没有响应），请检查网络或代理`,
+      );
+      if (loginFlow !== flow) return view();
+      await completeLoginFromFlow(flow, me);
+    } catch (e) {
+      if (loginFlow === flow) {
+        clearQrTimer(flow);
+        await destroyFlowClient(flow);
+        flow.status = 'setup';
+        flow.error = redactSecret(errText(e), [raw, normalized, raw.slice(1), normalized.slice(1)]);
+      }
+    }
+    push({ type: 'status' });
+    return view();
+  });
+
+  handle('importTdata', async (args) => {
+    await cancelLoginFlow();
+    const flow = {
+      method: 'tdata',
+      status: 'connecting',
+      phone: '',
+      forceSMS: false,
+      error: '',
+      hint: '',
+      hash: '',
+      codeVia: '',
+      codeNextType: '',
+      codeTimeout: 0,
+      client: null,
+      proxyUsed: '',
+      qr: null,
+      qrToken: '',
+      qrTimer: null,
+      qrBusy: false,
+    };
+    loginFlow = flow;
+    push({ type: 'status' });
+    let parsedAccounts = [];
+    try {
+      const parsed = await readTdataAccounts(String(args.path ?? ''), { passcode: String(args.passcode ?? '') });
+      parsedAccounts = parsed.accounts;
+      if (args.accountIndex != null && args.accountIndex !== '') {
+        const want = Number(args.accountIndex);
+        const picked = parsedAccounts.find((a) => a.index === want);
+        if (!picked) throw new Error('tdata 里没有这个账号索引');
+        parsedAccounts = [picked];
+      }
+      const secrets = parsedAccounts.map((a) => a.session);
+      let activated = false;
+      let failed = 0;
+      for (const acct of parsedAccounts) {
+        if (loginFlow !== flow) break;
+        let c = null;
+        let adopted = false;
+        try {
+          c = await buildClient(acct.session, flow);
+          if (loginFlow !== flow) break;
+          const me = await withTimeout(
+            (async () => {
+              if ((await c.connect()) === false) throw new Error('连不上 Telegram 服务器，请检查网络或代理');
+              try {
+                return await c.getMe();
+              } catch (e) {
+                throw new Error(sessionErrorText(e));
+              }
+            })(),
+            connectTimeoutMs,
+            `连接超时（${Math.round(connectTimeoutMs / 1000)} 秒没有响应），请检查网络或代理`,
+          );
+          if (loginFlow !== flow) break;
+          const attached = await attachAccountClient(flow, c, me, { activate: !activated });
+          if (!attached) break;
+          adopted = true;
+          activated = true;
+        } catch {
+          failed++;
+        } finally {
+          if (!adopted) await Promise.resolve(c?.destroy?.()).catch(() => {});
+        }
+      }
+      if (!activated) throw new Error('tdata 里的账号都验证失败：session 已失效，或连接 Telegram 失败');
+      loginFlow = null;
+      clearQrTimer(flow);
+      push({ type: 'accounts' });
+      return { ...view(), ...(failed ? { warning: `有 ${failed} 个 tdata 账号验证失败，未导入` } : {}) };
+    } catch (e) {
+      if (loginFlow === flow) {
+        clearQrTimer(flow);
+        await destroyFlowClient(flow);
+        flow.status = 'setup';
+        flow.error = redactSecret(errText(e), parsedAccounts.map((a) => a.session));
+      }
+      push({ type: 'status' });
+      return view();
+    }
   });
 
   handle('cancel', async () => {
@@ -4485,6 +4879,7 @@ function createApp(enso, opts = {}) {
       if (loginFlow) {
         const flow = loginFlow;
         loginFlow = null;
+        clearQrTimer(flow);
         await destroyFlowClient(flow);
       }
       try { offTurnEnd?.(); } catch {}

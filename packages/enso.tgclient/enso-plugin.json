@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "id": "enso.tgclient",
   "name": "Telegram 客户端",
-  "version": "0.9.3",
+  "version": "0.10.0",
   "icon": "icon.svg",
-  "description": "支持多个 Telegram 账号在侧栏里聊天：账号切换与独立 session、手机号登录、会话列表与聊天分组、论坛话题、实时收发、相册、边下边播视频、表情与贴纸面板、编辑、回复、表情回应、转发、置顶、投票、已读详情、切换发言身份、机器人按钮与键盘（含 Mini App / 简易网页按钮与回传数据）、会话静音与未读标记、t.me 深链、新消息系统通知；附带 Agent 工具，可查聊天、读写消息、发图片、按按钮（需 confirm）、编辑、删除、转发、置顶、投票等操作、订阅新消息。支持 socks5 与 MTProxy 代理。",
+  "description": "支持多个 Telegram 账号在侧栏里聊天：账号切换与独立 session、手机号 / 二维码登录、导入 session string 与 Telegram Desktop / AyuGram tdata、会话列表与聊天分组、论坛话题、实时收发、相册、边下边播视频、表情与贴纸面板、编辑、回复、表情回应、转发、置顶、投票、已读详情、切换发言身份、机器人按钮与键盘（含 Mini App / 简易网页按钮与回传数据）、会话静音与未读标记、t.me 深链、新消息系统通知；附带 Agent 工具，可查聊天、读写消息、发图片、按按钮（需 confirm）、编辑、删除、转发、置顶、投票等操作、订阅新消息。支持 socks5 与 MTProxy 代理。",
   "engines": {
     "enso": ">=0.3.14"
   },
@@ -56,6 +56,14 @@
         "timeoutMs": 60000
       },
       {
+        "name": "qr",
+        "timeoutMs": 60000
+      },
+      {
+        "name": "refreshQr",
+        "timeoutMs": 30000
+      },
+      {
         "name": "resendCode",
         "timeoutMs": 60000
       },
@@ -70,6 +78,14 @@
       {
         "name": "cancel",
         "timeoutMs": 10000
+      },
+      {
+        "name": "importSession",
+        "timeoutMs": 60000
+      },
+      {
+        "name": "importTdata",
+        "timeoutMs": 120000
       },
       {
         "name": "logout",

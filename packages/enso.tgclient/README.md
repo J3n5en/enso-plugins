@@ -6,7 +6,7 @@
 
 ## 使用
 
-1. 打开侧栏「Telegram」，填入带区号的手机号，获取验证码登录；开了两步验证的再输入云密码。验证码页会显示发送方式（Telegram App、短信、语音电话、闪信、邮件等），支持「重新发送验证码」和「改用短信验证码」（`forceSMS`）；登录页的手机号表单也新增了「改用短信验证码」勾选（`forceSMS`），其余流程不变。
+1. 打开侧栏「Telegram」，选择登录方式：填入带区号的手机号获取验证码；用手机 Telegram 扫描一次性二维码（过期自动刷新，也可手动刷新、取消或改用手机号登录）；粘贴 GramJS / Telethon 的 StringSession 导入；或填写本机 Telegram Desktop / AyuGram 的 tdata 目录（可填本地密码）导入。开了两步验证的在验证码或扫码后输入云密码。验证码页会显示发送方式（Telegram App、短信、语音电话、闪信、邮件等），支持「重新发送验证码」和「改用短信验证码」（`forceSMS`）；登录页的手机号表单也新增了「改用短信验证码」勾选（`forceSMS`）。
 2. 侧栏顶部头像改为账号菜单：查看账号列表与异常状态、添加账号、管理账号、退出当前账号、从本机移除账号。添加账号时旧账号保持在线，登录成功后自动切换到新账号。
 3. 国内网络在 设置 → 插件 → Telegram 客户端 填写代理：`socks5://127.0.0.1:7890` 或 MTProxy 链接。
 
@@ -45,6 +45,7 @@
 - 0.9.1：第一批 P0 能力（插件侧自闭环，不依赖宿主新增 API）。新增 `tg_press_button`、`tg_edit_message`、`tg_delete_message`、`tg_react`、`tg_forward_message`、`tg_pin_message`；`tg_get_messages` 等返回的每条消息带 `kb`/`rk` 按钮信息。`markupOf` 把 Mini App 与简易网页按钮分别标为 `web_app` / `simple_web_view`，不再和普通 `url` 混为一类；服务消息展示 `MessageActionWebViewDataSent` / `MessageActionWebViewDataSentMe` 的 text/data，明确标注为不可信外部内容。`open` 支持 `t.me` / `tg://` 深链（resolve、openmessage、join、startapp、`t.me/c/...`），`startapp` 通过 `messages.RequestAppWebView` 取 URL 后交给系统浏览器。新增投票查看与投票（`GetPollResults` / `SendVote`）、转发与置顶（`ForwardMessages` / `UpdatePinnedMessage`）、会话静音/置顶/标未读（`UpdateNotifySettings` / `ToggleDialogPin` / `MarkDialogUnread`）以及对应侧栏右键菜单。Mini App 走分步路线：系统浏览器打开 + 数据回传展示，不做内嵌 WebView。收紧两处有真实副作用的入口：`tg_press_button` 缺 `confirm: true` 时不再按按钮，只回按钮文案和类型（回调可能触发付款、入群、授权）；`open` 的入群深链改为先弹确认、确认后才 `ImportChatInvite`，覆盖 `t.me/+hash`、`t.me/joinchat/...`、`tg://join?invite=...`，已在群里时直接返回不重复提示。所有新增工具与投票/静音/置顶/深链都走 per-account runtime，支持 `account` 参数与非活动账号的 `chat` 约束。
 - 0.9.2：修复冷启动、切换账号或打开侧栏缓存的聊天时，会话列表尚未回填 entity 就把裸数字 userId 直接交给 GramJS `getMessages`，触发 `Could not find the input entity for PeerUser` 的问题。`history`、话题历史、按消息 id 取消息和 `inputPeer` 等入口会先从已加载的会话列表或 `getEntity` 解析并缓存 entity，再请求消息；解析失败或 GramJS 仍报找不到 entity 时返回中文提示，不再把原始堆栈直接抛给侧栏。话题列表入口同样先解析；兜底的 getEntity 有 8 秒上限，超时会如实提示，不会挂住或伪装成「找不到聊天」。
 - 0.9.3：Mini App 方案 A + E + F（不做内嵌 WebView、不读 DOM/JS/网络/截屏、不做 Mini App 内操作，D 的「基础点击输入」依赖宿主 WebView 能力，本次不做）。A：新增统一取签名 URL 的封装，按入口类型调用 `messages.RequestWebView`（内联/回复键盘 `web_app`、bot 菜单按钮带 `fromBotMenu`）、`messages.RequestSimpleWebView`（回复键盘 `simple_web_view`）、`messages.RequestMainWebView`（Main Mini App）、`messages.RequestAppWebView`（`startapp` 深链），使用正确的 `InputPeer` 与 bot `InputUser`，不自行拼装或签名 `initData`，返回 Telegram 给出的带 `#tgWebAppData=` 的完整 URL。E：`tg_press_button` 与侧栏按钮支持 `web_app` / `simple_web_view` / `url` 按钮；`url` 与签名后的 Mini App URL 在侧栏里都经 `ui.openExternal` 交给系统浏览器，结果返回是否已打开、类型、URL；找不到机器人实体、非 https、Telegram 未返回 URL、打开失败都有中文错误；回调按钮仍需 `confirm: true`，行为不变。F：回复键盘返回结构化 `rk.buttons`（保留 `rk.rows` 兼容）；新增 `miniAppEntries` 提取 Main Mini App（`User.botHasMainApp`）、bot 菜单按钮（`users.GetFullUser` 的 `botInfo.menuButton`，缺失时退回 `bots.GetBotMenuButton`）与消息内联/回复键盘入口；新增工具 `tg_miniapp_entries` / `tg_open_miniapp`；机器人聊天头部新增 Mini App 入口（有 Main Mini App 就开它，否则开菜单按钮），该入口和消息按钮一样由用户点击触发 `ui.openExternal`。手势与凭据：宿主只允许用户手势调用 `ui.openExternal`，agent 工具调用没有手势，所以 `tg_press_button` 的 `url` / Mini App 分支与 `tg_open_miniapp` 在工具里返回签名 URL 加 `opened:false` / `needsUserGesture:true` 与提示，由用户点侧栏按钮或直接打开；宿主错误若回显链接会先抹掉再上报，签名 URL 只出现在内存和返回值里，不写日志、不落盘。生命周期说明：`RequestWebView` / `RequestSimpleWebView` / `RequestMainWebView` 返回的 `WebViewResultUrl.query_id` 在官方客户端里靠 `messages.ProlongWebView` 定期续期；本插件打开系统浏览器后拿不到用户关闭时机，因此**不发送 ProlongWebView 保活**，`query_id` 过期后服务端可能返回 `QUERY_ID_INVALID`（影响 Mini App 的 `postEvent` / 数据回传等），但签名 `initData` 的 HMAC 校验本身不依赖 prolong，每次点按钮都会重新请求一个新的签名 URL，链接过期后重新点一次按钮即可。未验证项：真机签名与 bot.luckystar.chat 鉴权、lucky-star 入口类型、`ProlongWebView` / `QUERY_ID_INVALID` 生命周期。
+- 0.10.0：P1 登录方式扩展。二维码登录走 GramJS `auth.ExportLoginToken` / `auth.ImportLoginToken`，支持二维码过期自动刷新与手动刷新、取消、改用手机号登录、两步验证密码、`LoginTokenMigrateTo` DC 迁移与多步返回新 token；登录成功后与手机号登录共用账号保存流程（写 `accounts.json`、建 runtime/缓存、切换活动账号）。导入 session string 校验 GramJS / Telethon StringSession 格式并连接 `getMe` 验证，失效给出明确错误，session 明文不出现在日志、报错或状态输出里。导入 tdata 在插件进程内解析 Telegram Desktop / AyuGram 的 `key_datas`（TDF$、PBKDF2-SHA512/SHA1、AES-256-IGE）、账号目录与 `MtpAuthorization` 块（AuthKey/UserId/DC），支持可选本地密码与多账号，格式不支持或密码错误时给出明确提示；调研结论：AyuGram 沿用 Telegram Desktop 的 tdata 加密与目录格式，额外只有 `ayudata.db`（已删除/编辑消息缓存，不含登录密钥），因此复用同一解析器即可，不需要额外依赖或原生模块。新增 `qr` / `refreshQr` / `importSession` / `importTdata` 渲染方法，未新增权限、域名或拦截事件。未验证项：真实 Telegram 账号的二维码扫码、2FA、DC 迁移、真实 session string 与真实 Telegram Desktop / AyuGram tdata 的端到端导入需要真机验证。
 
 ## `tg_send_media` 能读哪些文件
 
@@ -60,7 +61,7 @@
 
 ## 开发
 
-`vendor/gramjs.mjs` 是打包产物，不要手改。更新 GramJS：
+`vendor/gramjs.mjs`、`vendor/qrcode.mjs` 是打包产物，不要手改。更新依赖：
 
 ```bash
 cd scripts/tgclient && npm ci && node build.mjs

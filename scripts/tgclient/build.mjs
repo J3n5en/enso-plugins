@@ -29,3 +29,15 @@ await build({
   minify: true,
   legalComments: 'eof',
 });
+
+// 二维码登录：把二维码编码器打成单文件，main.mjs 直接生成 SVG 给侧栏
+await build({
+  stdin: { contents: "export { default as qrcode } from 'qrcode-generator';", resolveDir: here('.'), loader: 'js' },
+  outfile: here('../../packages/enso.tgclient/vendor/qrcode.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'neutral',
+  target: 'es2020',
+  minify: true,
+  legalComments: 'eof',
+});
