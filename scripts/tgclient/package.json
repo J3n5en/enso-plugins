@@ -5,6 +5,7 @@
   "devDependencies": {
     "esbuild": "^0.25.0",
     "mp4box": "^2.5.0",
+    "qrcode-generator": "^2.0.4",
     "telegram": "2.26.22"
   }
 }

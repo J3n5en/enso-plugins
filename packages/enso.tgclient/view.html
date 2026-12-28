@@ -26,6 +26,12 @@
       .field .ui-input { width: 100%; }
       .ui-btn--block { width: 100%; height: 34px; }
       .center { display: flex; flex-direction: column; align-items: center; gap: 10px; padding-top: 40px; text-align: center; }
+      .auth-tabs { display: flex; gap: 3px; padding: 3px; border-radius: 10px; background: color-mix(in oklch, var(--foreground) 7%, transparent); }
+      .auth-tabs button { flex: 1; min-width: 0; padding: 5px 4px; border: 0; border-radius: 8px; background: none; color: var(--muted-foreground); font: inherit; font-size: 11.5px; cursor: pointer; white-space: nowrap; }
+      .auth-tabs button.on { background: var(--background); color: var(--foreground); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / 0.08); }
+      .qrbox { width: 220px; height: 220px; margin: 4px auto; padding: 6px; border-radius: 12px; overflow: hidden; background: #fff; display: grid; place-items: center; }
+      .qrbox svg { width: 100%; height: 100%; display: block; }
+      textarea.ui-input { resize: vertical; min-height: 66px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.45; }
 
       /* 主界面 */
       #main { flex: 1; display: flex; min-height: 0; }
@@ -292,6 +298,8 @@
       const S = {
         accounts: null,
         adding: false,
+        authMethod: 'phone',
+        tdataPath: '',
         watches: [],
         topic: null,
         topicInfo: null,
@@ -381,7 +389,7 @@
       // 宿主拒绝的调用根本没执行，可以放心重试：限速就退避重排队，熔断就整体冷却到解除再继续
       let coolUntil = 0, coolTold = 0;
       // 没连上时不去碰数据接口：失败会累计到宿主的熔断里，连坏 5 次整个插件停 30 秒
-      const ANY_STATE = new Set(['state', 'poll', 'focus', 'login', 'resendCode', 'code', 'password', 'cancel', 'logout', 'accounts', 'switchAccount', 'removeAccount', 'reconnect', 'open', 'watches', 'unwatch']);
+      const ANY_STATE = new Set(['state', 'poll', 'focus', 'login', 'qr', 'refreshQr', 'importSession', 'importTdata', 'resendCode', 'code', 'password', 'cancel', 'logout', 'accounts', 'switchAccount', 'removeAccount', 'reconnect', 'open', 'watches', 'unwatch']);
       async function call(method, args) {
         if (!ANY_STATE.has(method) && S.st && S.st.status !== 'ready') throw new Error(S.st.status === 'offline' ? (S.st.connecting ? '正在重连 Telegram…' : `连接 Telegram 失败：${S.st.error || '未知原因'}`) : '还没连上 Telegram');
         for (let tries = 0; ; tries++) {
@@ -554,7 +562,30 @@
         }
         const head = `<div class="logo">${ICON.tg}</div>`;
         const cancelLabel = S.adding || S.st?.hasAccounts ? '取消' : '换个手机号';
-        if (st.status === 'code') {
+        const cancelBtn = S.adding || S.st?.hasAccounts ? `<button type="button" class="ui-btn ui-btn--sm" data-act="cancel">${cancelLabel}</button>` : '';
+        const method = st.loginMethod || S.authMethod || 'phone';
+        const tabs = `<div class="auth-tabs">${[
+          ['phone', '手机号'],
+          ['qr', '二维码'],
+          ['session', '导入 session'],
+          ['tdata', '导入 tdata'],
+        ].map(([m, label]) => `<button type="button" data-act="authMethod" data-method="${m}" class="${method === m ? 'on' : ''}">${label}</button>`).join('')}</div>`;
+        const removeSelf = S.st?.accountId && !S.adding
+          ? `<button type="button" class="ui-btn ui-btn--sm" data-act="removeAccount" data-id="${esc(S.st.accountId)}">从本机移除该账号</button>`
+          : '';
+        if (st.status === 'qr') {
+          const expired = st.qrExpiresAt && st.qrExpiresAt <= Date.now();
+          const until = st.qrExpiresAt ? new Date(st.qrExpiresAt).toLocaleTimeString() : '';
+          $('auth').innerHTML = `<div class="auth">${head}<h1>扫码登录 Telegram</h1>
+            <p class="m">打开手机 Telegram → 设置 → 设备 → 扫描二维码，确认登录</p>
+            <div class="qrbox">${st.qrSvg || ''}</div>
+            <p class="m">${expired ? '二维码已过期，请点「刷新二维码」' : `二维码有效期至 ${esc(until)}，过期会自动刷新`}</p>
+            ${err}<button type="button" class="ui-btn ui-btn--primary ui-btn--block" data-act="refreshQr" ${S.busy ? 'disabled' : ''}>${S.busy ? '刷新中…' : '刷新二维码'}</button>
+            <div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap">
+              <button type="button" class="ui-btn ui-btn--sm" data-act="authMethod" data-method="phone">改用手机号登录</button>
+              <button type="button" class="ui-btn ui-btn--sm" data-act="cancel">${cancelLabel}</button>
+            </div>${authAccountsHtml()}</div>`;
+        } else if (st.status === 'code') {
           const via = CODE_VIA_TEXT[st.codeVia] || CODE_VIA_TEXT.unknown;
           const next = st.codeNextType ? `；如果没有收到，接下来可能会改用${CODE_VIA_TEXT[st.codeNextType] || st.codeNextType}` : '';
           $('auth').innerHTML = `<form class="auth" data-form="code">${head}<h1>${esc(st.phone)}</h1>
@@ -572,16 +603,31 @@
             <div class="field"><input class="ui-input" name="password" type="password" placeholder="密码" autofocus /></div>
             ${err}<button class="ui-btn ui-btn--primary ui-btn--block" ${S.busy ? 'disabled' : ''}>${S.busy ? '验证中…' : '登录'}</button>
             <button type="button" class="ui-btn ui-btn--sm" data-act="cancel">取消</button>${authAccountsHtml()}</form>`;
+        } else if (method === 'qr') {
+          $('auth').innerHTML = `<form class="auth" data-form="qr">${head}<h1>二维码登录</h1>${tabs}
+            <p class="m">生成一次性二维码，用手机 Telegram 扫码并确认即可登录，无需验证码。</p>
+            ${err}<button class="ui-btn ui-btn--primary ui-btn--block" ${S.busy ? 'disabled' : ''}>${S.busy ? '生成中…' : '生成二维码'}</button>
+            ${cancelBtn}${removeSelf}${authAccountsHtml()}</form>`;
+        } else if (method === 'session') {
+          $('auth').innerHTML = `<form class="auth" data-form="importSession">${head}<h1>导入 session</h1>${tabs}
+            <p class="m">粘贴 GramJS / Telethon 的 StringSession（以 1 开头）。session 是登录凭据，只保存在本机 accounts.json，不会出现在日志里。</p>
+            <div class="field"><label class="ui-label">Session string</label><textarea class="ui-input" name="session" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="1..." autofocus></textarea></div>
+            ${err}<button class="ui-btn ui-btn--primary ui-btn--block" ${S.busy ? 'disabled' : ''}>${S.busy ? '验证中…' : '导入 session'}</button>
+            ${cancelBtn}${removeSelf}${authAccountsHtml()}</form>`;
+        } else if (method === 'tdata') {
+          $('auth').innerHTML = `<form class="auth" data-form="importTdata">${head}<h1>导入 tdata</h1>${tabs}
+            <p class="m">读取本机 Telegram Desktop / AyuGram 的 tdata 目录（含 key_datas）。只在本机解析，不上传；有本地密码时填写密码。</p>
+            <div class="field"><label class="ui-label">tdata 目录路径</label><input class="ui-input" name="path" value="${esc(S.tdataPath || '')}" placeholder="/path/to/tdata" autocomplete="off" spellcheck="false" autofocus /></div>
+            <div class="field"><label class="ui-label">本地密码（可选）</label><input class="ui-input" name="passcode" type="password" autocomplete="off" placeholder="没有设置本地密码就留空" /></div>
+            ${err}<button class="ui-btn ui-btn--primary ui-btn--block" ${S.busy ? 'disabled' : ''}>${S.busy ? '导入中…' : '导入 tdata'}</button>
+            ${cancelBtn}${removeSelf}${authAccountsHtml()}</form>`;
         } else {
-          const removeSelf = S.st?.accountId && !S.adding
-            ? `<button type="button" class="ui-btn ui-btn--sm" data-act="removeAccount" data-id="${esc(S.st.accountId)}">从本机移除该账号</button>`
-            : '';
-          $('auth').innerHTML = `<form class="auth" data-form="login">${head}<h1>登录 Telegram</h1>
+          $('auth').innerHTML = `<form class="auth" data-form="login">${head}<h1>登录 Telegram</h1>${tabs}
             <p class="m">用你自己的 Telegram 账号登录，像官方客户端一样收发消息</p>
             <div class="field"><label class="ui-label">手机号</label><input class="ui-input" name="phone" type="tel" value="${esc(st.phone)}" placeholder="+86 138 0000 0000" autofocus /></div>
             <label class="m" style="display:flex;align-items:center;gap:6px"><input type="checkbox" name="forceSMS" /> 改用短信验证码（不通过 Telegram App 发码）</label>
             ${err}<button class="ui-btn ui-btn--primary ui-btn--block" ${S.busy ? 'disabled' : ''}>${S.busy ? '发送中…' : '获取验证码'}</button>
-            ${S.adding || S.st?.hasAccounts ? `<button type="button" class="ui-btn ui-btn--sm" data-act="cancel">${cancelLabel}</button>` : ''}
+            ${cancelBtn}
             ${removeSelf}
             <div class="m" style="text-align:center">连不上？在 设置 → 插件 → Telegram 客户端 填写 socks5 或 MTProxy 代理</div>${authAccountsHtml()}</form>`;
         }
@@ -590,10 +636,16 @@
       async function submit(form) {
         if (S.busy) return;
         const data = Object.fromEntries(new FormData(form));
+        const formName = form.dataset.form;
+        const methodOf = { login: 'phone', qr: 'qr', importSession: 'session', importTdata: 'tdata' };
+        if (methodOf[formName]) S.authMethod = methodOf[formName];
+        if (formName === 'importTdata') S.tdataPath = String(data.path ?? '').trim();
         S.busy = true;
         renderAuth();
         try {
-          applyState(await call(form.dataset.form, data), true);
+          const r = await call(formName, data);
+          applyState(r, true);
+          if (r?.warning) toast(r.warning, 6000);
         } catch (e) {
           S.st.error = e?.message ?? String(e);
         } finally {
@@ -612,6 +664,7 @@
         const warm = !S.busy && !S.adding && (now === 'connecting' || now === 'idle' || now === 'offline') && !r.me && store.get(dlgKey())?.me;
         if (warm) r.me = store.get(dlgKey()).me;
         const switched = !!(prevAcc && r.accountId && prevAcc !== r.accountId);
+        const qrChanged = prev?.qrSvg !== r.qrSvg || prev?.qrExpiresAt !== r.qrExpiresAt || prev?.loginMethod !== r.loginMethod;
         if (switched) resetForAccount();
         if (!prevAcc && r.accountId) S.folder = loadFolder();
         if (now === 'ready' || (r.me && now !== 'setup' && now !== 'code' && now !== 'password') || warm) {
@@ -619,7 +672,7 @@
           renderBanner();
           if (now === 'ready' && (was !== 'ready' || switched)) { loadDialogs(); if (S.chat && was && !switched) openChat(S.chat.id, true); }
           if (switched) void loadAccounts();
-        } else if (S.adding || force || was !== now || prev?.error !== r.error || prev?.connecting !== r.connecting || prev?.retryAt !== r.retryAt) {
+        } else if (S.adding || force || was !== now || prev?.error !== r.error || prev?.connecting !== r.connecting || prev?.retryAt !== r.retryAt || qrChanged) {
           if (now === 'setup' && !S.adding) clearCache(r.accountId ?? prevAcc);
           if (!$('main').hidden) resetMain();
           if (!S.busy) renderAuth();
@@ -2302,6 +2355,43 @@
         const id = Number(t.dataset.id);
         switch (t.dataset.act) {
           case 'accountsMenu': return openAccountMenu(t);
+          case 'authMethod': {
+            const m = t.dataset.method || 'phone';
+            if (S.authMethod === m && !S.st?.loginMethod && !['qr', 'code', 'password'].includes(S.st?.status)) return;
+            const wasAdding = S.adding;
+            S.authMethod = m;
+            S.busy = false;
+            if (S.st?.loginMethod || ['qr', 'code', 'password'].includes(S.st?.status)) {
+              try {
+                const r = await call('cancel');
+                if (wasAdding && r.status === 'ready') {
+                  S.adding = true;
+                  S.st = r;
+                  renderAuth();
+                } else {
+                  applyState(r, true);
+                }
+              } catch (err) { fail(err); }
+            } else {
+              renderAuth();
+            }
+            return;
+          }
+          case 'refreshQr': {
+            S.busy = true;
+            renderAuth();
+            try {
+              const r = await call('refreshQr');
+              S.busy = false;
+              applyState(r, true);
+              if (S.st.status !== 'ready') renderAuth();
+            } catch (err) {
+              S.busy = false;
+              S.st.error = err?.message ?? String(err);
+              renderAuth();
+            }
+            return;
+          }
           case 'pickAccount': {
             closeAcctMenu();
             if (!t.dataset.id || t.dataset.id === S.st?.accountId) return;
@@ -2374,8 +2464,13 @@
               applyState(S.st, true);
               return;
             }
+            const noAccounts = !S.adding && !S.st?.hasAccounts;
             S.adding = false;
-            try { applyState(await call('cancel'), true); } catch (err) { fail(err); }
+            try {
+              const r = await call('cancel');
+              if (noAccounts) S.authMethod = 'phone';
+              applyState(r, true);
+            } catch (err) { fail(err); }
             return;
           }
           case 'dialogs': dlgRetry = 0; return loadDialogs();

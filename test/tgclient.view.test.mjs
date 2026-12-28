@@ -330,6 +330,74 @@ test('验证码登录页展示发送方式和重发/短信入口', async () => {
   assert.doesNotMatch(auth, /SentCodeType/);
 });
 
+test('二维码登录页展示二维码、刷新、取消和改用手机号入口', async () => {
+  const calls = [];
+  const booted = boot(async (method) => {
+    calls.push(method);
+    if (method === 'state')
+      return { ...base, status: 'qr', loginMethod: 'qr', qrSvg: '<svg data-qr="1"></svg>', qrExpiresAt: Date.now() + 60_000, hasAccounts: false };
+    if (method === 'accounts') return { activeAccountId: null, accounts: [] };
+    if (method === 'poll') return idle();
+    if (method === 'refreshQr')
+      return { ...base, status: 'qr', loginMethod: 'qr', qrSvg: '<svg data-qr="2"></svg>', qrExpiresAt: Date.now() + 60_000, hasAccounts: false };
+    if (method === 'cancel') return { ...base, status: 'setup', hasAccounts: false };
+    throw new Error(`未预期的调用 ${method}`);
+  });
+  const auth = await until(() => /data-qr="1"/.test(booted.$('auth').innerHTML) && booted.$('auth').innerHTML);
+  assert.match(auth, /data-act="refreshQr"/);
+  assert.match(auth, /data-act="cancel"/);
+  assert.match(auth, /data-act="authMethod" data-method="phone"/);
+  const click = (booted.listeners.get('click') ?? []).find((fn) => String(fn).includes("case 'refreshQr'"));
+  assert.ok(click, '点击处理里应有 refreshQr 分支');
+  const makeBtn = (dataset) => {
+    const btn = fakeNode();
+    btn.dataset = dataset;
+    btn.closest = (sel) => (sel.startsWith('[data-href]') ? btn : null);
+    return btn;
+  };
+  const refresh = makeBtn({ act: 'refreshQr' });
+  await click({ target: { closest: (sel) => (sel.startsWith('[data-href]') ? refresh : null) } });
+  await until(() => /data-qr="2"/.test(booted.$('auth').innerHTML));
+  assert.ok(calls.includes('refreshQr'));
+  const phone = makeBtn({ act: 'authMethod', method: 'phone' });
+  await click({ target: { closest: (sel) => (sel.startsWith('[data-href]') ? phone : null) } });
+  await until(() => calls.includes('cancel'));
+  await until(() => /data-form="login"/.test(booted.$('auth').innerHTML));
+});
+
+test('登录页提供手机号、二维码、导入 session、导入 tdata 四种方式', async () => {
+  const booted = boot(async (method) => {
+    if (method === 'state') return { ...base, status: 'setup', hasAccounts: false };
+    if (method === 'accounts') return { activeAccountId: null, accounts: [] };
+    if (method === 'poll') return idle();
+    throw new Error(`未预期的调用 ${method}`);
+  });
+  const auth = await until(() => /data-method="session"/.test(booted.$('auth').innerHTML) && booted.$('auth').innerHTML);
+  assert.match(auth, /data-method="qr"/);
+  assert.match(auth, /data-method="tdata"/);
+  assert.match(auth, /data-form="login"/);
+  const click = (booted.listeners.get('click') ?? []).find((fn) => String(fn).includes("case 'authMethod'"));
+  assert.ok(click, '点击处理里应有 authMethod 分支');
+  const makeBtn = (dataset) => {
+    const btn = fakeNode();
+    btn.dataset = dataset;
+    btn.closest = (sel) => (sel.startsWith('[data-href]') ? btn : null);
+    return btn;
+  };
+  const pick = async (method) => {
+    const btn = makeBtn({ act: 'authMethod', method });
+    await click({ target: { closest: (sel) => (sel.startsWith('[data-href]') ? btn : null) } });
+  };
+  await pick('session');
+  assert.match(booted.$('auth').innerHTML, /data-form="importSession"/);
+  assert.match(booted.$('auth').innerHTML, /name="session"/);
+  await pick('tdata');
+  assert.match(booted.$('auth').innerHTML, /data-form="importTdata"/);
+  assert.match(booted.$('auth').innerHTML, /name="passcode"/);
+  await pick('qr');
+  assert.match(booted.$('auth').innerHTML, /data-form="qr"/);
+});
+
 test('账号菜单列出账号、异常状态、添加/管理/退出/移除入口', async () => {
   const calls = [];
   const booted = boot(async (method) => {
