@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-27T12:23:21.574Z",
-  "sequence": 195,
+  "generatedAt": "2026-12-28T06:46:15.556Z",
+  "sequence": 196,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -3613,7 +3613,7 @@
     {
       "id": "enso.tgclient",
       "name": "Telegram 客户端",
-      "description": "支持多个 Telegram 账号在侧栏里聊天：账号切换与独立 session、手机号登录、会话列表与聊天分组、论坛话题、实时收发、相册、边下边播视频、表情与贴纸面板、编辑、回复、表情回应、转发、置顶、投票、已读详情、切换发言身份、机器人按钮与键盘（含 Mini App / 简易网页按钮与回传数据）、会话静音与未读标记、t.me 深链、新消息系统通知；附带 Agent 工具，可查聊天、读写消息、发图片、按按钮（需 confirm）、编辑、删除、转发、置顶、投票等操作、订阅新消息。支持 socks5 与 MTProxy 代理。",
+      "description": "支持多个 Telegram 账号在侧栏里聊天：账号切换与独立 session、手机号 / 二维码登录、导入 session string 与 Telegram Desktop / AyuGram tdata、会话列表与聊天分组、论坛话题、实时收发、相册、边下边播视频、表情与贴纸面板、编辑、回复、表情回应、转发、置顶、投票、已读详情、切换发言身份、机器人按钮与键盘（含 Mini App / 简易网页按钮与回传数据）、会话静音与未读标记、t.me 深链、新消息系统通知；附带 Agent 工具，可查聊天、读写消息、发图片、按按钮（需 confirm）、编辑、删除、转发、置顶、投票等操作、订阅新消息。支持 socks5 与 MTProxy 代理。",
       "tier": "official",
       "tags": [
         "chat",
@@ -3622,11 +3622,11 @@
       "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/registry/icons/enso.tgclient.svg",
       "category": "integrations",
       "readme": {
-        "path": "packages/enso.tgclient/0.9.3.readme.md",
-        "sha256": "237e8fa22ba0e693084313669a7704a1baa7c58b7972047668fba74f745cbb9d",
-        "size": 17510
+        "path": "packages/enso.tgclient/0.10.0.readme.md",
+        "sha256": "1e78cd164c6d02ad7d70ded4a54e38bbd340c72d314b5eaa6b0f863ea1e080d2",
+        "size": 19219
       },
-      "latest": "0.9.3",
+      "latest": "0.10.0",
       "versions": [
         {
           "version": "0.1.0",
@@ -4072,6 +4072,25 @@
           "sha256": "25f9b16cc9f1f2813d3aeeecd60c8df315f1e93d15f6f603fadd9accf0f9e884",
           "size": 1491190,
           "publishedAt": "2026-12-27T12:23:21.574Z"
+        },
+        {
+          "version": "0.10.0",
+          "engines": {
+            "enso": ">=0.3.14"
+          },
+          "permissions": [
+            "agent.tool",
+            "agent.inject",
+            "ui.view",
+            "ui.notify",
+            "ui.openExternal",
+            "process.background",
+            "session.read"
+          ],
+          "path": "packages/enso.tgclient/0.10.0.zip",
+          "sha256": "f603d391f2118f44d71e1942727aef37991f41e47c2e315b532f9a861f645eb2",
+          "size": 1554622,
+          "publishedAt": "2026-12-28T06:46:15.556Z"
         }
       ]
     },
