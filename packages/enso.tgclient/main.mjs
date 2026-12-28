@@ -1677,10 +1677,10 @@ function createApp(enso, opts = {}) {
     }, delay);
   }
   async function enterPasswordFromQr(flow) {
-    if (loginFlow !== flow) return;
+    if (loginFlow !== flow || !flow.client) return;
     clearQrTimer(flow);
     const pwd = await flow.client.invoke(new Api.account.GetPassword());
-    if (loginFlow !== flow) return;
+    if (loginFlow !== flow || !flow.client) return;
     flow.status = 'password';
     flow.hint = pwd?.hint ?? '';
     flow.error = '';
@@ -1689,7 +1689,7 @@ function createApp(enso, opts = {}) {
     push({ type: 'status' });
   }
   async function handleQrResult(flow, result, depth = 0) {
-    if (loginFlow !== flow) return;
+    if (loginFlow !== flow || !flow.client) return;
     if (result instanceof Api.auth.LoginToken) {
       const url = `tg://login?token=${Buffer.from(result.token).toString('base64url')}`;
       const expiresAt = qrExpiresAtMs(result.expires);
@@ -1709,9 +1709,9 @@ function createApp(enso, opts = {}) {
       const c = flow.client;
       if (typeof c._switchDC !== 'function') throw new Error('当前客户端不支持 QR 登录的 DC 迁移');
       await c._switchDC(result.dcId);
-      if (loginFlow !== flow) return;
+      if (loginFlow !== flow || !flow.client) return;
       const imported = await c.invoke(new Api.auth.ImportLoginToken({ token: result.token }));
-      if (loginFlow !== flow) return;
+      if (loginFlow !== flow || !flow.client) return;
       await handleQrResult(flow, imported, depth + 1);
       return;
     }
@@ -1723,13 +1723,21 @@ function createApp(enso, opts = {}) {
     clearQrTimer(flow);
     try {
       const result = await flow.client.invoke(new Api.auth.ExportLoginToken({ apiId: API_ID, apiHash: API_HASH, exceptIds: [] }));
-      if (loginFlow !== flow) return;
+      if (loginFlow !== flow || !flow.client) return;
       await handleQrResult(flow, result);
       if (loginFlow === flow) flow.error = '';
     } catch (e) {
-      if (loginFlow !== flow) return;
+      if (loginFlow !== flow || !flow.client) return;
       if (e?.errorMessage === 'SESSION_PASSWORD_NEEDED') {
-        await enterPasswordFromQr(flow);
+        try {
+          await enterPasswordFromQr(flow);
+        } catch (err) {
+          if (loginFlow !== flow || !flow.client) return;
+          if (opts.initial) throw err;
+          flow.error = redactSecret(errText(err), [flow.qrToken]);
+          if (flow.qr && flow.qr.expiresAt > Date.now() + 500) scheduleQrRefresh(flow, flow.qr.expiresAt);
+          else scheduleQrRefresh(flow, Date.now() + 6000);
+        }
       } else if (opts.initial) {
         throw e;
       } else {

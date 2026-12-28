@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createCipheriv, createHash, pbkdf2Sync } from 'node:crypto';
+import * as nodeCrypto from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,8 @@ import { readTdataAccounts } from '../packages/enso.tgclient/tdata.mjs';
 import { mountMain } from './enso-testing.mjs';
 import { activate, deactivate, useTelegramClient } from '../packages/enso.tgclient/main.mjs';
 
+const { createCipheriv, createHash, pbkdf2Sync, scryptSync } = nodeCrypto;
+const argon2Sync = nodeCrypto.argon2Sync;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 3000) => {
   const end = Date.now() + ms;
@@ -342,6 +344,123 @@ test('二维码登录：过期自动刷新、取消与两步验证密码', async
   assert.equal(store.accounts[0].userId, '202');
 });
 
+test('二维码登录：首次生成超时后迟到的 token 不会覆盖错误状态', async (t) => {
+  const token = Buffer.from('qr-late-token');
+  const ctx = await withLogin(t, {
+    behavior: {
+      exportLoginToken: () =>
+        new Promise((resolve) => {
+          setTimeout(() => resolve(new Api.auth.LoginToken({ expires: nowSec() + 120, token })), 450);
+        }),
+    },
+  });
+  let v = await ctx.call('qr');
+  assert.equal(v.status, 'setup');
+  assert.match(v.error, /连接超时/);
+  assert.equal(v.qrSvg, '');
+  await sleep(250);
+  v = await ctx.call('state');
+  assert.equal(v.status, 'setup');
+  assert.match(v.error, /连接超时/);
+  assert.equal(v.qrSvg, '');
+});
+
+test('二维码登录：扫码后获取两步验证信息失败时显示错误且不产生未处理拒绝', async (t) => {
+  const token = Buffer.from('qr-pwd-fail');
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+  let exportCount = 0;
+  const ctx = await withLogin(t, {
+    behavior: {
+      exportLoginToken: () => {
+        exportCount++;
+        if (exportCount === 1) return new Api.auth.LoginToken({ expires: nowSec() + 120, token });
+        const e = new Error('SESSION_PASSWORD_NEEDED');
+        e.errorMessage = 'SESSION_PASSWORD_NEEDED';
+        throw e;
+      },
+      getPassword: () => {
+        throw new Error('获取两步验证信息失败');
+      },
+    },
+  });
+  let v = await ctx.call('qr');
+  assert.equal(v.status, 'qr');
+  ctx.client().handlers[0](new Api.UpdateLoginToken({}));
+  v = await until(async () => {
+    const s = await ctx.call('state');
+    return s.error && s;
+  }, 1000);
+  assert.equal(v.status, 'qr');
+  assert.match(v.error, /获取两步验证信息失败/);
+  await sleep(20);
+  assert.equal(unhandled.length, 0);
+});
+
+test('二维码登录：取消后迟到的登录令牌不会重新显示二维码', async (t) => {
+  const token = Buffer.from('qr-cancel-late');
+  let startExport;
+  const exportStarted = new Promise((r) => {
+    startExport = r;
+  });
+  let finishExport;
+  const ctx = await withLogin(t, {
+    behavior: {
+      exportLoginToken: () =>
+        new Promise((resolve) => {
+          finishExport = () => resolve(new Api.auth.LoginToken({ expires: nowSec() + 120, token }));
+          startExport();
+        }),
+    },
+  });
+  const pending = ctx.call('qr');
+  await exportStarted;
+  await ctx.call('cancel');
+  finishExport();
+  await pending;
+  const s = await ctx.call('state');
+  assert.equal(s.status, 'setup');
+  assert.equal(s.qrSvg, '');
+});
+
+test('二维码登录：DC 迁移后需要两步验证密码再完成', async (t) => {
+  const token = Buffer.from('qr-migrate-password');
+  let exportCount = 0;
+  let importCount = 0;
+  const ctx = await withLogin(t, {
+    behavior: {
+      exportLoginToken: () => {
+        exportCount++;
+        if (exportCount === 1) return new Api.auth.LoginToken({ expires: nowSec() + 120, token });
+        return new Api.auth.LoginTokenMigrateTo({ dcId: 4, token: Buffer.from('migrate-password') });
+      },
+      importLoginToken: () => {
+        importCount++;
+        const e = new Error('SESSION_PASSWORD_NEEDED');
+        e.errorMessage = 'SESSION_PASSWORD_NEEDED';
+        throw e;
+      },
+      getPassword: () => passwordObject(),
+      checkPassword: () => ({ user: userOf(1) }),
+      getMe: () => userOf(1),
+    },
+  });
+  let v = await ctx.call('qr');
+  assert.equal(v.status, 'qr');
+  ctx.client().handlers[0](new Api.UpdateLoginToken({}));
+  v = await until(async () => {
+    const s = await ctx.call('state');
+    return s.status === 'password' && s;
+  }, 1000);
+  assert.equal(ctx.client().switchedDc, 4);
+  assert.equal(importCount, 1);
+  v = await ctx.call('password', { password: 'right' });
+  assert.equal(v.status, 'ready');
+  assert.equal(v.me.name, 'Alice');
+});
+
 test('导入 session string：GramJS / Telethon 格式、失效与格式错误脱敏', async (t) => {
   const ctx = await withLogin(t);
   const good = sessionFor(1);
@@ -457,6 +576,12 @@ const qba = (buf) => {
   l.writeUInt32BE(buf.length, 0);
   return Buffer.concat([l, buf]);
 };
+const qbaNull = () => Buffer.from([0xff, 0xff, 0xff, 0xff]);
+const u32 = (n) => {
+  const b = Buffer.alloc(4);
+  b.writeUInt32BE(n, 0);
+  return b;
+};
 const tdfFile = (version, payload) => {
   const magic = Buffer.from('TDF$');
   const v = Buffer.alloc(4);
@@ -486,25 +611,79 @@ const dirNameFor = (dataName) => {
   return out;
 };
 const accountDataName = (index) => (index > 0 ? `data#${index + 1}` : 'data');
+const modernLocalKey = (passBuf, salt) => {
+  const hash = createHash('sha512').update(salt).update(passBuf).update(salt).digest();
+  return pbkdf2Sync(hash, salt, passBuf.length ? 100000 : 1, 256, 'sha512');
+};
 
-async function buildTdata({ version = 3001014, passcode = '', accounts, salt = Buffer.alloc(32, 7) } = {}) {
+async function buildTdata({
+  version = 3001014,
+  passcode = '',
+  accounts,
+  salt = Buffer.alloc(32, 7),
+  newKeyFormat = false,
+  kdf = { kind: 2, memory: 1024, time: 8, parallel: 1 },
+} = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'tdata-'));
   const localKey = Buffer.from(Array.from({ length: 256 }, (_, i) => (i * 7 + 3) & 255));
   const passBuf = Buffer.from(passcode, 'utf8');
-  let passKey;
-  if (version < 2001014) {
-    passKey = pbkdf2Sync(passBuf, salt, passBuf.length ? 4000 : 4, 136, 'sha1');
-  } else {
-    const passHash = createHash('sha512').update(salt).update(passBuf).update(salt).digest();
-    passKey = pbkdf2Sync(passHash, salt, passBuf.length ? 100000 : 1, 256, 'sha512');
-  }
-  const keyEnc = encryptLocal(passKey, localKey);
   const mainIndex = accounts.find((a) => a.main)?.index ?? accounts[0].index;
   const info = Buffer.concat([i32(accounts.length), ...accounts.map((a) => i32(a.index)), i32(mainIndex)]);
   const infoEnc = encryptLocal(localKey, info);
+  let keyPayload;
+  if (newKeyFormat) {
+    const openSalt = Buffer.alloc(32, 9);
+    let openKeyEnc = null;
+    const wraps = [];
+    if (passcode) {
+      const wrapSalt = Buffer.alloc(16, 13);
+      let wrapKey;
+      if (kdf.kind === 0) {
+        wrapKey = modernLocalKey(passBuf, wrapSalt);
+      } else if (kdf.kind === 2) {
+        wrapKey = scryptSync(passBuf, wrapSalt, 256, { N: kdf.memory, r: kdf.time, p: kdf.parallel, maxmem: 192 * 1024 * 1024 });
+      } else if (kdf.kind === 1) {
+        if (typeof argon2Sync !== 'function') throw new Error('当前 Node 不支持 argon2Sync');
+        wrapKey = argon2Sync('argon2id', {
+          message: passBuf,
+          nonce: wrapSalt,
+          parallelism: kdf.parallel,
+          tagLength: 256,
+          memory: kdf.memory,
+          passes: kdf.time,
+        });
+      } else {
+        throw new Error(`未知 KDF ${kdf.kind}`);
+      }
+      wraps.push(
+        Buffer.concat([
+          u32(kdf.kind),
+          u32(1),
+          u32(kdf.memory),
+          u32(kdf.time),
+          u32(kdf.parallel),
+          qba(wrapSalt),
+          qba(encryptLocal(wrapKey, localKey)),
+        ]),
+      );
+    } else {
+      openKeyEnc = encryptLocal(modernLocalKey(Buffer.alloc(0), openSalt), localKey);
+    }
+    const trailer = Buffer.concat([u32(0x4b443200), u32(2), u32(passcode ? 1 : 0), u32(wraps.length), ...wraps]);
+    keyPayload = Buffer.concat([qba(openSalt), openKeyEnc ? qba(openKeyEnc) : qbaNull(), qba(infoEnc), qba(trailer)]);
+  } else {
+    let passKey;
+    if (version < 2001014) {
+      passKey = pbkdf2Sync(passBuf, salt, passBuf.length ? 4000 : 4, 136, 'sha1');
+    } else {
+      const passHash = createHash('sha512').update(salt).update(passBuf).update(salt).digest();
+      passKey = pbkdf2Sync(passHash, salt, passBuf.length ? 100000 : 1, 256, 'sha512');
+    }
+    keyPayload = Buffer.concat([qba(salt), qba(encryptLocal(passKey, localKey)), qba(infoEnc)]);
+  }
   await writeFile(
     join(dir, 'key_datas'),
-    tdfFile(version, Buffer.concat([qba(salt), qba(keyEnc), qba(infoEnc)])),
+    tdfFile(version, keyPayload),
   );
   for (const acct of accounts) {
     const mtp = Buffer.concat([
@@ -606,4 +785,57 @@ test('导入 tdata：本地密码、旧版本格式与明确错误提示', async
   const legacy = await ctx.call('importTdata', { path: legacyDir });
   assert.equal(legacy.status, 'ready');
   assert.equal(legacy.me.name, 'Alice');
+});
+
+test('导入 tdata：新版 key_datas 支持无密码与 scrypt 本地密码包装', async (t) => {
+  const key1 = Buffer.alloc(256, 1);
+  const accounts = [{ index: 0, dcId: 2, userId: 101, authKey: key1, main: true }];
+  const noPwdDir = await buildTdata({ version: 7005004, newKeyFormat: true, accounts });
+  const pwdDir = await buildTdata({
+    version: 7005004,
+    newKeyFormat: true,
+    passcode: '1234',
+    kdf: { kind: 2, memory: 1024, time: 8, parallel: 1 },
+    accounts,
+  });
+  t.after(async () => {
+    await rm(noPwdDir, { recursive: true, force: true });
+    await rm(pwdDir, { recursive: true, force: true });
+  });
+
+  const ctx = await withLogin(t);
+  let v = await ctx.call('importTdata', { path: noPwdDir });
+  assert.equal(v.status, 'ready');
+  assert.equal(v.me.name, 'Alice');
+  assert.equal((await readStore(ctx.dataDir)).accounts.length, 1);
+
+  v = await ctx.call('importTdata', { path: pwdDir });
+  assert.equal(v.status, 'setup');
+  assert.match(v.error, /本地密码/);
+  v = await ctx.call('importTdata', { path: pwdDir, passcode: 'wrong' });
+  assert.equal(v.status, 'setup');
+  assert.match(v.error, /密码不对/);
+  v = await ctx.call('importTdata', { path: pwdDir, passcode: '1234' });
+  assert.equal(v.status, 'ready');
+  assert.equal(v.me.name, 'Alice');
+  assert.equal((await readStore(ctx.dataDir)).accounts.length, 1);
+});
+
+test('导入 tdata：新版 key_datas 的 Argon2id 本地密码包装', { skip: typeof argon2Sync !== 'function' }, async (t) => {
+  const key1 = Buffer.alloc(256, 1);
+  const dir = await buildTdata({
+    version: 7005004,
+    newKeyFormat: true,
+    passcode: '1234',
+    kdf: { kind: 1, memory: 1024, time: 1, parallel: 1 },
+    accounts: [{ index: 0, dcId: 2, userId: 101, authKey: key1, main: true }],
+  });
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const ctx = await withLogin(t);
+  let v = await ctx.call('importTdata', { path: dir, passcode: 'wrong' });
+  assert.equal(v.status, 'setup');
+  assert.match(v.error, /密码不对/);
+  v = await ctx.call('importTdata', { path: dir, passcode: '1234' });
+  assert.equal(v.status, 'ready');
+  assert.equal(v.me.name, 'Alice');
 });

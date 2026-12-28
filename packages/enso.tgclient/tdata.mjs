@@ -1,9 +1,17 @@
-import { createDecipheriv, createHash, pbkdf2Sync } from 'node:crypto';
+import * as nodeCrypto from 'node:crypto';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+const { createDecipheriv, createHash, pbkdf2Sync, scryptSync } = nodeCrypto;
 const TDATA_MAGIC = Buffer.from('TDF$', 'ascii');
 const DBI_MTP_AUTHORIZATION = 0x4b;
+const KEY_DATA_MAGIC = 0x4b443200;
+const KEY_DATA_FORMAT_VERSION = 2;
+const MAX_PASSCODE_WRAPS = 2;
+const PASCODE_ARGON2_MAX_MEMORY_KIB = 262144;
+const PASCODE_ARGON2_MAX_TIME = 64;
+const PASCODE_ARGON2_MAX_LANES = 16;
+const SCRYPT_MAX_MEM = 192 * 1024 * 1024;
 const MAX_KEY_FILE_BYTES = 1024 * 1024;
 const MAX_ACCOUNT_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_ACCOUNTS = 10;
@@ -154,14 +162,62 @@ function decryptLocal(encrypted, key, passcodeMessage) {
 
 function createLocalKey(salt, passcode, version) {
   const passBuf = Buffer.from(passcode, 'utf8');
-  if (version < 2001014) {
-    return pbkdf2Sync(passBuf, salt, passBuf.length ? 4000 : 4, 136, 'sha1');
-  }
+  if (version < 2001014) return pbkdf2Sync(passBuf, salt, passBuf.length ? 4000 : 4, 136, 'sha1');
+  return createModernLocalKey(salt, passBuf);
+}
+
+function createModernLocalKey(salt, passBuf) {
+  if (typeof passBuf === 'string') passBuf = Buffer.from(passBuf, 'utf8');
   const hash = createHash('sha512');
   hash.update(salt);
   hash.update(passBuf);
   hash.update(salt);
   return pbkdf2Sync(hash.digest(), salt, passBuf.length ? 100000 : 1, 256, 'sha512');
+}
+
+function derivePasscodeKey(passcode, wrap) {
+  const passBuf = Buffer.from(passcode, 'utf8');
+  if (wrap.kind === 0) return createModernLocalKey(wrap.salt, passBuf);
+  if (wrap.kind === 2) {
+    const { memory, time, parallel } = wrap;
+    if (!time || !parallel || memory < 2 || memory > 0x7fffffff || (memory & (memory - 1)) !== 0) {
+      throw tdataError('key_datas 的密码参数不受支持');
+    }
+    try {
+      return scryptSync(passBuf, wrap.salt, 256, { N: memory, r: time, p: parallel, maxmem: SCRYPT_MAX_MEM });
+    } catch {
+      throw tdataError('key_datas 的密码参数不受支持');
+    }
+  }
+  if (wrap.kind === 1) {
+    const { memory, time, parallel } = wrap;
+    if (
+      !time ||
+      !parallel ||
+      parallel > PASCODE_ARGON2_MAX_LANES ||
+      time > PASCODE_ARGON2_MAX_TIME ||
+      memory < 8 * parallel ||
+      memory > PASCODE_ARGON2_MAX_MEMORY_KIB
+    ) {
+      throw tdataError('key_datas 的密码参数不受支持');
+    }
+    if (typeof nodeCrypto.argon2Sync !== 'function') {
+      throw tdataError('这个 tdata 使用 Argon2id 保护本地密码，当前运行环境不支持（需要 Node 24+）');
+    }
+    try {
+      return nodeCrypto.argon2Sync('argon2id', {
+        message: passBuf,
+        nonce: wrap.salt,
+        parallelism: parallel,
+        tagLength: 256,
+        memory,
+        passes: time,
+      });
+    } catch {
+      throw tdataError('key_datas 的密码参数不受支持');
+    }
+  }
+  throw tdataError('key_datas 使用了不支持的密码算法');
 }
 
 function computeDataNameKey(dataName) {
@@ -221,12 +277,68 @@ function parseKeyInfo(keyFile, passcode) {
   const salt = stream.qbytearray();
   const keyEncrypted = stream.qbytearray();
   const infoEncrypted = stream.qbytearray();
-  if (!salt.length || !keyEncrypted.length || !infoEncrypted.length) throw tdataError('key_datas 格式不受支持');
-  const passcodeKey = createLocalKey(salt, passcode, keyFile.version);
+  if (!salt.length || !infoEncrypted.length) throw tdataError('key_datas 格式不受支持');
   const failure = passcode
     ? '本地密码不对，或 tdata 已损坏'
     : '解密失败：如果 tdata 设置了本地密码，请填写本地密码；否则文件可能已损坏或版本不受支持';
-  const localKeyPlain = decryptLocal(keyEncrypted, passcodeKey, failure);
+  let localKeyPlain;
+  if (stream.remaining() > 0) {
+    let trailer;
+    try {
+      trailer = stream.qbytearray();
+    } catch {
+      throw tdataError('key_datas 格式不受支持');
+    }
+    const data = new QDataStream(trailer);
+    let magic;
+    let formatVersion;
+    let committed;
+    let wrapCount;
+    try {
+      magic = data.u32();
+      formatVersion = data.u32();
+      committed = data.u32();
+      wrapCount = data.u32();
+    } catch {
+      throw tdataError('key_datas 格式不受支持');
+    }
+    if (magic !== KEY_DATA_MAGIC) throw tdataError('key_datas 格式不受支持');
+    if (formatVersion > KEY_DATA_FORMAT_VERSION) throw tdataError('key_datas 格式版本过新，请升级插件');
+    if (wrapCount > MAX_PASSCODE_WRAPS) throw tdataError('key_datas 格式不受支持');
+    const wraps = [];
+    try {
+      for (let i = 0; i < wrapCount; i++) {
+        const kind = data.u32();
+        const generation = data.u32();
+        const memory = data.u32();
+        const time = data.u32();
+        const parallel = data.u32();
+        const wrapSalt = data.qbytearray();
+        const wrapKey = data.qbytearray();
+        if (!wrapSalt.length || !wrapKey.length) throw tdataError('key_datas 格式不受支持');
+        wraps.push({ kind, generation, memory, time, parallel, salt: wrapSalt, keyEncrypted: wrapKey });
+      }
+    } catch (e) {
+      if (e?.code) throw e;
+      throw tdataError('key_datas 格式不受支持');
+    }
+    const live = wraps.filter((w) => w.generation === committed);
+    if (passcode) {
+      if (live.length !== 1) throw tdataError(failure);
+      const passcodeKey = derivePasscodeKey(passcode, live[0]);
+      localKeyPlain = decryptLocal(live[0].keyEncrypted, passcodeKey, failure);
+    } else {
+      if (!keyEncrypted.length) {
+        if (live.length) throw tdataError('这个 tdata 设置了本地密码，请填写本地密码');
+        throw tdataError('key_datas 格式不受支持');
+      }
+      localKeyPlain = decryptLocal(keyEncrypted, createModernLocalKey(salt, ''), failure);
+    }
+  } else {
+    if (!keyEncrypted.length) throw tdataError('key_datas 格式不受支持');
+    const passcodeKey = createLocalKey(salt, passcode, keyFile.version);
+    localKeyPlain = decryptLocal(keyEncrypted, passcodeKey, failure);
+  }
   if (localKeyPlain.length < 256) throw tdataError('tdata 本地密钥长度不对');
   const localKey = localKeyPlain.subarray(0, 256);
   const infoPlain = decryptLocal(infoEncrypted, localKey, failure);
