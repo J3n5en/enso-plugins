@@ -85,6 +85,7 @@ EnsoCode 官方插件市场的源仓库 · [浏览插件](https://enso-plugins.j
 | [GPT with Taste](https://github.com/MrDgbot/enso-gpt-with-taste) | `mrdgbot.gpttaste` | 0.1.0 | 社区 · [`MrDgbot/enso-gpt-with-taste`](https://github.com/MrDgbot/enso-gpt-with-taste) | 把 NB-Corp/gpt-with-taste 的行为配方做成 EnsoCode 预设：少确认、少防御性措辞、把子代理结果消化成行动。主会话追加 Main 与 Steer，子代理可选 taste:sub / taste:independent。每天自动同步上游。 |
 | [Astronaut 宇航员](https://github.com/mediocrebaby/Astronauts) | `space.astronaut` | 1.5.0 | 社区 · [`mediocrebaby/Astronauts`](https://github.com/mediocrebaby/Astronauts) | Lunar 月白：黑白宇航员与中性灰阶主题。 |
 | [YCE Prompt Enhance](https://github.com/xiamuwnagwang/enso-yce) | `yce.enhance` | 0.1.1 | 社区 · [`xiamuwnagwang/enso-yce`](https://github.com/xiamuwnagwang/enso-yce) | YCE 提示词增强：复用宿主已配置的 yce-mcp，在输入框一键将模糊草稿改写为清晰、结构化的提示词。 |
+| [Agent Trace Viewer](https://github.com/Ye-LuoSheng/AgentTraceViewer) | `yeluosheng.agenttrace` | 0.2.2 | 社区 · [`Ye-LuoSheng/AgentTraceViewer`](https://github.com/Ye-LuoSheng/AgentTraceViewer) | 在侧栏可视化本地 AI Agent（Antigravity、DeepSeek DSH、Codex、Claude Code）的执行轨迹：图谱、时间线、统计、对话流与文件改动五视图，支持 MCP 工具自查。 |
 <!-- plugins:end -->
 
 ## 仓库结构
