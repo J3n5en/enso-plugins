@@ -3,22 +3,22 @@
   "category": "insights",
   "tags": ["trace", "graph", "claude-code", "codex", "mcp"],
   "homepage": "https://github.com/Ye-LuoSheng/AgentTraceViewer",
-  "icon": "https://raw.githubusercontent.com/Ye-LuoSheng/AgentTraceViewer/cab8ffdbb4c50069265cc56ae7bd102634d098c8/dsh-plugin/assets/icon-180.png",
+  "icon": "https://raw.githubusercontent.com/Ye-LuoSheng/AgentTraceViewer/2cf501e93e854c95ecbbdbaed990af5e63a0352c/dsh-plugin/assets/icon-180.png",
   "screenshots": [
     {
-      "url": "https://raw.githubusercontent.com/Ye-LuoSheng/AgentTraceViewer/cab8ffdbb4c50069265cc56ae7bd102634d098c8/dsh-plugin/assets/screenshot-1-graph-light.png",
+      "url": "https://raw.githubusercontent.com/Ye-LuoSheng/AgentTraceViewer/2cf501e93e854c95ecbbdbaed990af5e63a0352c/dsh-plugin/assets/screenshot-1-graph-light.png",
       "alt": "实时执行图谱（浅色）"
     },
     {
-      "url": "https://raw.githubusercontent.com/Ye-LuoSheng/AgentTraceViewer/cab8ffdbb4c50069265cc56ae7bd102634d098c8/dsh-plugin/assets/screenshot-2-views-light.png",
+      "url": "https://raw.githubusercontent.com/Ye-LuoSheng/AgentTraceViewer/2cf501e93e854c95ecbbdbaed990af5e63a0352c/dsh-plugin/assets/screenshot-2-views-light.png",
       "alt": "核心视图总览（浅色）"
     },
     {
-      "url": "https://raw.githubusercontent.com/Ye-LuoSheng/AgentTraceViewer/cab8ffdbb4c50069265cc56ae7bd102634d098c8/dsh-plugin/assets/screenshot-3-graph-dark.png",
+      "url": "https://raw.githubusercontent.com/Ye-LuoSheng/AgentTraceViewer/2cf501e93e854c95ecbbdbaed990af5e63a0352c/dsh-plugin/assets/screenshot-3-graph-dark.png",
       "alt": "实时执行图谱（深色）"
     },
     {
-      "url": "https://raw.githubusercontent.com/Ye-LuoSheng/AgentTraceViewer/cab8ffdbb4c50069265cc56ae7bd102634d098c8/dsh-plugin/assets/screenshot-4-views-dark.png",
+      "url": "https://raw.githubusercontent.com/Ye-LuoSheng/AgentTraceViewer/2cf501e93e854c95ecbbdbaed990af5e63a0352c/dsh-plugin/assets/screenshot-4-views-dark.png",
       "alt": "核心视图总览（深色）"
     }
   ]
