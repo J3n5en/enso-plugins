@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-28T06:46:15.556Z",
-  "sequence": 196,
+  "generatedAt": "2026-12-30T10:24:12.506Z",
+  "sequence": 197,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -4532,6 +4532,62 @@
           "sha256": "d8550cc383316e7dc1d55c3950f1a59ca95ee2e126f5f241897cebf89fd61339",
           "size": 80091,
           "publishedAt": "2026-11-05T15:04:58.758Z"
+        }
+      ]
+    },
+    {
+      "id": "yeluosheng.agenttrace",
+      "name": "Agent Trace Viewer",
+      "description": "在侧栏可视化本地 AI Agent（Antigravity、DeepSeek DSH、Codex、Claude Code）的执行轨迹：图谱、时间线、统计、对话流与文件改动五视图，支持 MCP 工具自查。",
+      "tier": "community",
+      "tags": [
+        "trace",
+        "graph",
+        "claude-code",
+        "codex",
+        "mcp"
+      ],
+      "homepage": "https://github.com/Ye-LuoSheng/AgentTraceViewer",
+      "icon": "https://raw.githubusercontent.com/Ye-LuoSheng/AgentTraceViewer/2cf501e93e854c95ecbbdbaed990af5e63a0352c/dsh-plugin/assets/icon-180.png",
+      "category": "insights",
+      "screenshots": [
+        {
+          "url": "https://raw.githubusercontent.com/Ye-LuoSheng/AgentTraceViewer/2cf501e93e854c95ecbbdbaed990af5e63a0352c/dsh-plugin/assets/screenshot-1-graph-light.png",
+          "alt": "实时执行图谱（浅色）"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/Ye-LuoSheng/AgentTraceViewer/2cf501e93e854c95ecbbdbaed990af5e63a0352c/dsh-plugin/assets/screenshot-2-views-light.png",
+          "alt": "核心视图总览（浅色）"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/Ye-LuoSheng/AgentTraceViewer/2cf501e93e854c95ecbbdbaed990af5e63a0352c/dsh-plugin/assets/screenshot-3-graph-dark.png",
+          "alt": "实时执行图谱（深色）"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/Ye-LuoSheng/AgentTraceViewer/2cf501e93e854c95ecbbdbaed990af5e63a0352c/dsh-plugin/assets/screenshot-4-views-dark.png",
+          "alt": "核心视图总览（深色）"
+        }
+      ],
+      "readme": {
+        "path": "packages/yeluosheng.agenttrace/0.2.5.readme.md",
+        "sha256": "33055d7ce390ea083a16fdee94c1b7c8ecc77976b990a61af4f133891742d991",
+        "size": 2221
+      },
+      "latest": "0.2.5",
+      "versions": [
+        {
+          "version": "0.2.5",
+          "engines": {
+            "enso": ">=0.2.14"
+          },
+          "permissions": [
+            "ui.view",
+            "mcp.server"
+          ],
+          "path": "packages/yeluosheng.agenttrace/0.2.5.zip",
+          "sha256": "57537db05405afc8228aea59eb9274eff75cae3a4a33dcbf5b0c9e6361ca33b1",
+          "size": 762964,
+          "publishedAt": "2026-12-30T10:24:12.506Z"
         }
       ]
     }
