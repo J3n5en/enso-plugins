@@ -67,8 +67,8 @@ function total(value, depth = 0) {
 export function recordIds(value, depth = 0) {
   if (depth >= 6) return [];
   if (Array.isArray(value)) return [...new Set(value.flatMap((item) => recordIds(item, depth + 1)))];
-  const text = token(value);
-  if (text) return text.split(',').map(token).filter(Boolean);
+  if (typeof value === 'string') return value.split(',').map(token).filter(Boolean);
+  if (Number.isSafeInteger(value)) return [String(value)];
   const entry = object(value);
   const ids = ['questionIds', 'ids', 'globalIds', 'records', 'rows', 'items', 'list', 'result', 'values', 'questions', 'data', 'datas']
     .flatMap((field) => entry[field] === undefined ? [] : recordIds(entry[field], depth + 1));
@@ -314,12 +314,15 @@ function solutionDocument(payload, interview) {
   return { solutions: interview ? solutions.filter((row) => matchesInterview(row, interview)) : solutions, materials };
 }
 
-export async function reviewQuestions(remote, subject, kind, item, page) {
+export async function reviewQuestions(remote, subject, kind, item, page, savedIds) {
   const collection = kind === 'favorites';
   // Pinned drafts store only the requested page. Older records contain the entire directory or no IDs.
   const pinned = item.pinned === true;
   const offset = pinned ? 0 : (page - 1) * REVIEW_SIZE;
   let ids = item.ids.slice(offset, offset + REVIEW_SIZE);
+  // Older drafts could pin one profile ID twice. The saved answer sheet still
+  // carries the distinct question IDs, which refreshDraft checks after loading.
+  if (pinned && savedIds?.length === ids.length && new Set(ids).size < ids.length) ids = savedIds;
   if (!ids.length && !collection && !pinned) {
     const payload = await remote.api(apiPath(subject, 'questionIds'), {
       type: 'errors', categoryId: item.id, offset, limit: REVIEW_SIZE, order: 'desc', timeRange: 0, ...NOW,
@@ -332,16 +335,38 @@ export async function reviewQuestions(remote, subject, kind, item, page) {
     type: collection ? 2 : 1, questionIds: ids.join(','), ...NOW,
   });
   const document = solutionDocument(payload);
-  const order = new Map(ids.map((id, index) => [id, index]));
-  const position = (question) => order.get(question.profileId) ?? order.get(question.id) ?? ids.length;
-  const questions = normalizeQuestions(document, 'solutions', {}, subject, false, true).filter((question) => position(question) < ids.length);
-  questions.sort((a, b) => position(a) - position(b));
-  for (const question of questions) {
-    // A global-ID request may return a distinct profile ID, so retain the actual match.
-    question.reviewId = ids[position(question)];
+  // Filter before normalization so another subject cannot shadow a local ID.
+  document.solutions = document.solutions.filter((row) => {
+    const prefix = token(row?.tikuPrefix ?? row?.tiku_prefix);
+    return !prefix || prefix === subject;
+  });
+  const requested = new Set(ids);
+  const matched = new Map();
+  // Prefer global IDs. If another row needs that slot, move its occupant to
+  // an alternate ID only when all rows can still have distinct request IDs.
+  function assign(question, seen) {
+    for (const id of [question.id, question.profileId]) {
+      if (!requested.has(id) || seen.has(id)) continue;
+      seen.add(id);
+      const other = matched.get(id);
+      if (!other || assign(other, seen)) {
+        matched.set(id, question);
+        return true;
+      }
+    }
+    return false;
+  }
+  for (const question of normalizeQuestions(document, 'solutions', {}, subject, false, true)) {
+    if (!requested.has(question.id) && !requested.has(question.profileId)) continue;
+    if (!assign(question, new Set())) {
+      throw new StudyError('DRAFT_CHANGED', '重练题号对应多道题，请刷新目录后重试。');
+    }
     if (collection && /^\d+$/.test(question.profileId)) question.favorite = true;
   }
-  return questions;
+  return [...requested].flatMap((reviewId) => {
+    const question = matched.get(reviewId);
+    return question ? [{ ...question, reviewId }] : [];
+  });
 }
 
 export async function interviewQuestion(remote, subject, item, page) {

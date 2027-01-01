@@ -46,6 +46,10 @@ export function* tokens(value, limit = MAX_SOURCE) {
   let depth = 0;
   for (const match of source.matchAll(TAG)) {
     const [tag, closing, rawName] = match;
+    // In e.g. 5<x 且 y>8 the two comparisons look like a tag with attributes.
+    // Only keep simple operands and conjunctions, never HTML attribute values.
+    if (!hidden && !closing && rawName?.length === 1 &&
+        /^<[a-z]\s+(?:且|或|并且|或者|和|and|or|&&|\|\|)\s*[a-z\d]+\s*>$/i.test(tag)) continue;
     if (!hidden && match.index > offset) yield { text: displayText(source.slice(offset, match.index)) };
     offset = match.index + tag.length;
     if (!rawName) continue; // comment or truncated attributes

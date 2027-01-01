@@ -218,7 +218,7 @@ function checkStatus(status) {
   throw new StudyError(status >= 500 ? 'SERVER' : 'HTTP_ERROR', `粉笔请求失败（HTTP ${status}）。`);
 }
 
-function decodeResponse(text, activity = false) {
+function decodeResponse(text, activity = false, exerciseWrite = false) {
   if (!activity && !text.trim()) return null;
   let value;
   try {
@@ -250,6 +250,16 @@ function decodeResponse(text, activity = false) {
   if (number === 403 || number === -403) throw businessError('FORBIDDEN', '粉笔拒绝访问此内容。', String(number));
   if (number === 429 || number === -429) throw businessError('RATE_LIMIT', '粉笔限制了请求频率，请稍后手动重试。', String(number));
   if (number < 0) throw businessError('REJECTED', '粉笔服务拒绝了此请求。请在官网核对账号和题库权限。', '业务拒绝');
+  if (exerciseWrite) {
+    // These writes can also succeed with an empty 2xx response. Only explicit
+    // failures should stop the normal flow, without assuming a success code.
+    const status = integer(code);
+    if (status === 409) throw businessError('CONFLICT', '粉笔报告练习状态已变化（业务码 409）。', '409');
+    const failed = status >= 400 && status <= 599;
+    if (failed || value?.success === false) {
+      throw businessError('BAD_RESPONSE', '粉笔未确认本次写入，请核对原卷。', failed ? String(status) : '业务拒绝');
+    }
+  }
   return value;
 }
 
@@ -283,7 +293,7 @@ export function client(cookie, fetcher = globalThis.fetch) {
     return fetcher(url, init);
   }
 
-  async function request(url, { method = 'GET', form, json, anonymous = false, content, budget } = {}) {
+  async function request(url, { method = 'GET', form, json, anonymous = false, content, budget, exerciseWrite } = {}) {
     const headers = { Accept: 'application/json' };
     const activity = method === 'POST' && url.origin === TIKU && url.pathname === '/activity/report/studyTime';
     const discussion = method === 'GET' && url.origin + url.pathname === DISCUSSION;
@@ -308,7 +318,7 @@ export function client(cookie, fetcher = globalThis.fetch) {
         await response.body?.cancel().catch(() => {});
         checkStatus(status);
       }
-      return decodeResponse(await responseText(response, discussion ? 1024 * 1024 : MAX_BODY), activity);
+      return decodeResponse(await responseText(response, discussion ? 1024 * 1024 : MAX_BODY), activity, exerciseWrite);
     } catch (error) {
       const failure = requestError(error, requestLabel(url, content), status);
       if (activity && !init.signal.aborted) {
@@ -429,8 +439,8 @@ export function client(cookie, fetcher = globalThis.fetch) {
     const save = exerciseWriteUrl('incrUpdate', data.updateUserAnswerUrl, query);
     const submit = exerciseWriteUrl('submit', data.submitUrl, query);
     return {
-      save: (update) => request(save, { method: 'POST', json: [update] }),
-      submit: () => request(submit, { method: 'POST', json: {} }),
+      save: (update) => request(save, { method: 'POST', json: [update], exerciseWrite: true }),
+      submit: () => request(submit, { method: 'POST', json: {}, exerciseWrite: true }),
     };
   }
 

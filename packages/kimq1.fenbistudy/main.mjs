@@ -18,6 +18,10 @@ function diagnostic(operation, error) {
 
 // Enso limits the entire renderer response, including errors, to 1 MiB of UTF-8 JSON.
 const fitsSidebar = (reply) => Buffer.byteLength(JSON.stringify(reply), 'utf8') <= 1024 * 1024;
+// JSON.stringify has already escaped controls and lone surrogates. Quoting a
+// chunk again costs at most three bytes per code unit plus a split pair at each edge.
+const CHUNK_LENGTH = 256 * 1024;
+const prepared = Symbol('prepared sidebar reply');
 
 function sidebarReply(reply) {
   const key = reply.ok ? 'data' : 'draft';
@@ -75,7 +79,7 @@ function sidebarReply(reply) {
   const fallback = { ...reply, [key]: page };
   if (fitsSidebar(fallback)) return fallback;
   for (const row of rows) delete row.rich;
-  return fitsSidebar(fallback) ? fallback : { ok: false, code: 'BAD_RESPONSE', message: '本卷内容过长，无法在侧栏显示。' };
+  return fitsSidebar(fallback) ? fallback : null;
 }
 
 function required(value, message) {
@@ -300,16 +304,16 @@ async function getResult(remote, attempt, persist) {
   return attempt.result;
 }
 
-async function finishPractice(remote, attempt, answers, checkLogin) {
-  await reviewDetails(remote, attempt);
-  const result = resultOf(attempt, answers);
-  if (attempt.kind === 'mistakes') {
-    const correct = result.questions.filter((question) => question.isCorrect === true);
+async function removeCorrect(remote, attempt, checkLogin) {
+  const { result } = attempt;
+  if (attempt.kind === 'mistakes' && result.review.removed === undefined) {
+    // The display id falls back to a personal id. Only a genuine global id
+    // may address an entry in the error notebook.
+    const correct = attempt.questions.filter((_, index) => result.questions[index].isCorrect === true);
     let removed = 0;
     let denied;
-    for (const question of correct) {
-      const id = question.id;
-      if (!/^[A-Za-z0-9_-]+$/.test(id)) continue;
+    for (const { globalId: id } of correct) {
+      if (!id || !/^[A-Za-z0-9_-]+$/.test(id)) continue;
       try {
         await remote.api(apiPath(attempt.subject, `errors/${id}`), { ...NOW, examcatid: attempt.exam }, { method: 'DELETE' });
         removed += 1;
@@ -322,8 +326,6 @@ async function finishPractice(remote, attempt, answers, checkLogin) {
     if (removed < correct.length) result.warning = `${correct.length - removed} 道答对的题未能确认移出错题本，请刷新错题目录核对。` + (result.warning ?? '');
     if (denied) await checkLogin(denied, result);
   }
-  attempt.result = result;
-  return result;
 }
 
 function submitRejection() {
@@ -381,12 +383,16 @@ function practiceState(questions, input, previous) {
     ...(perQuestionMs && { perQuestionMs }) };
 }
 
-function rememberDraft(attempt, answers, cursor, practice) {
+function rememberDraft(attempt, answers, cursor, practice, revision) {
   const ids = attempt.local?.ids ?? attempt.questions.map(({ id }) => id);
   const state = practiceState(attempt.questions, practice, attempt.local?.practice);
+  const previous = attempt.local;
   attempt.local = { ...attempt.local, ids, answers, cursor: Math.min(Math.max(integer(cursor, 0), 0), ids.length - 1),
-    ...(!attempt.local && { answerSeconds: ids.map(() => 0), activitySeconds: ids.map(() => 0), activityUnconfirmed: ids.map(() => 0) }),
+    ...(!attempt.local && { signatures: attempt.questions.map(({ signature }) => signature),
+      answerSeconds: ids.map(() => 0), activitySeconds: ids.map(() => 0), activityUnconfirmed: ids.map(() => 0) }),
     practice: state, ...(!attempt.local && !attempt.review && { baseline: answers.slice(), conflicts: [], initialElapsedMs: state.elapsedMs }) };
+  if (revision !== undefined && (attempt.local.cursor !== previous.cursor || !sameAnswer(previous.answers, answers) ||
+      !sameAnswer(previous.practice, state))) attempt.local.revision = revision + 1;
 }
 
 function numericId(value) {
@@ -499,7 +505,13 @@ async function settleActivity(attempt) {
   }
 }
 
-function copyDraft({ id, title, subject, kind, phase, remoteKey, review, countNotice, local, rejected, submitRejection, historyAllowed, exam, examTrail, examLabel }) {
+function copyDraft({ id, title, subject, kind, phase, remoteKey, review, countNotice, local, rejected, submitRejection, historyAllowed, exam, examTrail, examLabel, saving }) {
+  // Activity completion can also write the vault while incrUpdate is in flight.
+  // Every snapshot in that window must survive a 409 followed by a failed save.
+  if (saving) {
+    phase = 'uncertain';
+    local = { ...local, externalAnswers: local.ids.map(() => false) };
+  }
   return { id, title, subject, kind, phase, remoteKey, review, countNotice, local, historyAllowed, exam, examTrail, examLabel,
     ...(rejected?.size && { rejected: [...rejected] }), ...(submitRejection && { blockedSubmit: true }) };
 }
@@ -520,6 +532,7 @@ function isSavedDraft(record) {
 // Invalid optional sync metadata must not discard the answers or authorize a write.
 function restoredLocal(record) {
   const { baseline, conflicts, initialElapsedMs, ...local } = record.local;
+  if (!Number.isSafeInteger(local.revision) || local.revision < 0) delete local.revision;
   const { ids, practice } = local;
   if (practice && !validQuestionTimes(practice.perQuestionMs, ids.length, practice.elapsedMs)) {
     local.practice = { ...practice };
@@ -596,12 +609,23 @@ function draftConflict() {
   return new StudyError('DRAFT_CONFLICT', '本机和粉笔的部分作答不同。请逐题选择要保留的答案，再确认交卷。');
 }
 
+function draftUpdated() {
+  return new StudyError('DRAFT_UPDATED', '作答有更新，已同步到原卷。请核对后再次确认交卷。');
+}
+
+function checkRevision(local, args) {
+  if (args.revision === (local.revision ?? 0)) return;
+  // Older sidebars cannot attest a merge. Only an unchanged answer sheet is safe.
+  if (args.revision === undefined && (!local.revision || sameAnswer(args.answers, local.answers))) return;
+  throw draftUpdated();
+}
+
 async function refreshDraft(remote, attempt, persist, submitting = false) {
   const { subject, kind, remoteKey, review, local } = attempt;
   if (!remoteKey && !review) throw new StudyError('DRAFT_CHANGED', '无法确认草稿的原试卷。');
   let questions;
   let data;
-  if (review) questions = await reviewQuestions(remote, subject, kind, review.item, review.page);
+  if (review) questions = await reviewQuestions(remote, subject, kind, review.item, review.page, local.ids);
   else {
     let current;
     try { current = await loadDocument(remote, subject, remoteKey, 'questions', { exam: attempt.exam }); }
@@ -634,12 +658,21 @@ async function refreshDraft(remote, attempt, persist, submitting = false) {
     throw new StudyError('DRAFT_CHANGED', '原卷题目已变化。为避免错配，本地作答已保留。');
   }
   const ordered = local.ids.map((id) => byId.get(id));
+  // Choices are positional. Reorder questions by id first, then compare each
+  // option list with the one originally shown (or first reopened for old drafts).
+  const signatures = ordered.map(({ signature }) => signature);
+  if (local.signatures !== undefined && !sameAnswer(signatures, local.signatures)) {
+    throw new StudyError('DRAFT_CHANGED', '原卷题型或选项已变化。为避免错配，本地作答已保留。');
+  }
   const answers = validateAnswers(ordered, local.answers, { restoring: true });
   const initial = initialPractice(ordered, data);
-  const next = { ...local, answers, practice: local.practice ?? initial };
+  const next = { ...local, answers, signatures, practice: local.practice ?? initial };
   if (!review) {
     next.initialElapsedMs ??= initial.elapsedMs;
     Object.assign(next, mergeAnswers(ordered, next));
+    if (!sameAnswer(answers, next.answers) || !sameAnswer(local.conflicts ?? [], next.conflicts)) {
+      next.revision = (local.revision ?? 0) + 1;
+    }
   }
   if (!sameAnswer(local, next)) await persist({ ...attempt, local: next });
   attempt.local = next;
@@ -648,9 +681,7 @@ async function refreshDraft(remote, attempt, persist, submitting = false) {
   attempt.ancientExerciseId = data?.ancientExerciseId;
   if (submitting) {
     if (next.conflicts?.length) throw draftConflict();
-    if (!sameAnswer(answers, next.answers)) {
-      throw new StudyError('DRAFT_UPDATED', '粉笔上的作答有更新，已同步到原卷。请核对后再次确认交卷。');
-    }
+    if (!sameAnswer(answers, next.answers)) throw draftUpdated();
   }
 }
 
@@ -660,7 +691,12 @@ function checkSaveBudget(started) {
   }
 }
 
-async function submit(remote, attempt, args, persist, started, checkLogin) {
+function uncertainConflict(action, error) {
+  const reason = error.request?.business === '409' ? '业务码 409' : 'HTTP 409';
+  return new StudyError('SUBMISSION_UNKNOWN', `${action}时粉笔报告练习状态已变化（${reason}）。请检查解析或官网记录。`, error.request);
+}
+
+async function submit(remote, attempt, args, persist, started) {
   if (attempt.result) return attempt.result;
   if (attempt.phase === 'submitted' || attempt.phase === 'uncertain') return getResult(remote, attempt, persist);
   if (attempt.submitRejection) throw attempt.submitRejection;
@@ -668,14 +704,17 @@ async function submit(remote, attempt, args, persist, started, checkLogin) {
   if (!loaded) await refreshDraft(remote, attempt, persist, true);
   if (attempt.phase === 'submitted') return getResult(remote, attempt, persist);
   if (attempt.local.conflicts?.length) throw draftConflict();
+  checkRevision(attempt.local, args);
   const answers = validateAnswers(attempt.questions, args.answers);
   const practice = args.practice === undefined && args.elapsedSeconds !== undefined
     ? { ...attempt.local.practice, elapsedMs: bound(args.elapsedSeconds, 0, 0, 86400) * 1000 } : args.practice;
-  rememberDraft(attempt, answers, args.index, practice);
+  rememberDraft(attempt, answers, args.index, practice, args.revision);
   await saveProgress(remote, attempt, persist, Boolean(attempt.review));
   if (attempt.review) {
     await settleActivity(attempt);
-    return finishPractice(remote, attempt, answers, checkLogin);
+    await reviewDetails(remote, attempt);
+    attempt.result = resultOf(attempt, answers);
+    return attempt.result;
   }
 
   // Save the user's input locally before the network check. A retry always checks
@@ -714,30 +753,30 @@ async function submit(remote, attempt, args, persist, started, checkLogin) {
     checkSaveBudget(started);
     const seconds = Math.floor(state.perQuestionMs[index] / 1000);
     const time = Math.max(0, seconds - attempt.local.answerSeconds[index]);
+    attempt.saving = true;
+    try { await persist(); }
+    catch (error) { delete attempt.saving; throw error; }
     try {
       await writes.save({ key, time, answer });
     } catch (error) {
-      if (UNCONFIRMED_WRITE.has(error.code)) {
-        attempt.local.pendingSave = { index, answer: answers[index], seconds };
-        await persist();
-      }
-      if (error.code === 'BAD_REQUEST') {
-        rejected.set(index, answers[index]);
-        await persist();
-        throw saveRejection(index);
-      }
+      delete attempt.saving;
       if (error.code === 'CONFLICT') {
         stopActivity(attempt);
         attempt.local.externalAnswers = attempt.local.ids.map(() => false);
         attempt.phase = 'uncertain';
         await persist().catch(() => {});
-        throw new StudyError('SUBMISSION_UNKNOWN', '保存时粉笔报告练习状态已变化（HTTP 409）。请检查解析或官网记录。');
+        throw uncertainConflict('保存', error);
       }
+      if (UNCONFIRMED_WRITE.has(error.code)) attempt.local.pendingSave = { index, answer: answers[index], seconds };
+      if (error.code === 'BAD_REQUEST') rejected.set(index, answers[index]);
+      await persist();
+      if (error.code === 'BAD_REQUEST') throw saveRejection(index);
       if (error.code === 'NETWORK' || error.code === 'SERVER' || error.code === 'RATE_LIMIT') {
         throw new StudyError('SAVE_RETRY', '第 ' + (index + 1) + ' 题尚未确认保存。' + error.message);
       }
       throw error;
     }
+    delete attempt.saving;
     attempt.local.answerSeconds[index] += time;
     baseline[index] = answers[index];
     rejected.delete(index);
@@ -754,7 +793,8 @@ async function submit(remote, attempt, args, persist, started, checkLogin) {
     await writes.submit();
     attempt.phase = 'submitted';
   } catch (error) {
-    if (UNCONFIRMED_WRITE.has(error.code) || error.code === 'CONFLICT') {
+    if (error.code === 'CONFLICT') throw uncertainConflict('交卷', error);
+    if (UNCONFIRMED_WRITE.has(error.code)) {
       throw new StudyError('SUBMISSION_UNKNOWN', '交卷响应未确认。请重试读取解析或在粉笔官网核对。');
     }
     attempt.phase = 'draft';
@@ -797,11 +837,13 @@ async function favorite(remote, account, attempt, args) {
 
 export function mountStudy(enso, fetcher = globalThis.fetch, vault = enso.dataDir ? createVault(enso.dataDir) : null) {
   let account = null;
+  let sessionId = randomUUID();
+  let sessionBound = false;
   let phase = 'empty';
   let busy = false;
   let startup;
   // A null slot remembers that this owner has already used local draft recovery.
-  const draftsByOwner = new Map();
+  let draftsByOwner = new Map();
   const choices = new Map();
   const targetStore = enso.dataDir ? createTargetStore(enso.dataDir) : null;
   let selectionQueue = Promise.resolve();
@@ -812,17 +854,26 @@ export function mountStudy(enso, fetcher = globalThis.fetch, vault = enso.dataDi
     vaultWrites = result.catch(() => {});
     return result;
   }
-  const status = () => ({ configured: phase === 'connected', phase,
+  const status = () => ({ configured: phase === 'connected', phase, sessionId,
     remembered: account?.remember === true, persistence: vault?.status() ?? null });
 
+  // Status is the handshake. Once a sidebar has bound, never silently upgrade
+  // an older queued request or a missing identity to the current account.
+  function stale(input) {
+    return (sessionBound || input?.sessionId !== undefined) && input?.sessionId !== sessionId;
+  }
+  const changed = () => ({ ok: false, code: 'ACCOUNT_CHANGED', message: '登录已变化，请重新检查账号后再继续。' });
+
   function attach(owner, cookie, remember) {
+    sessionId = randomUUID();
     stopActivity(draftsByOwner.get(account?.owner));
     account?.discussions.abort();
     const remote = cookie ? client(cookie, fetcher) : null;
     account = { owner, remember, cookie, remote, directory: remote ? examDirectory(remote, knownSubject) : null,
       target: null, subject: null, access: new Map(), subjects: new Map(), discovery: 'legacy',
       pendingTarget: false, discoveryDiagnostic: undefined,
-      catalogs: new Map(), creations: new Map(), reports: new Map(), discussions: discussionSession(), reading: new Set(), imageReads: 0 };
+      catalogs: new Map(), creations: new Map(), reports: new Map(), transfers: new Map(),
+      discussions: discussionSession(), reading: new Set(), imageReads: 0 };
   }
 
   async function restore(saved) {
@@ -831,35 +882,46 @@ export function mountStudy(enso, fetcher = globalThis.fetch, vault = enso.dataDi
       throw new StudyError('VAULT_DAMAGED', '本机加密记录的内容无法识别。');
     }
     const cookie = saved.cookie === null ? null : accountCookie(saved.cookie);
-    let needsSave = draftsByOwner.size > 0;
+    // Keep temporary work (including a deliberately emptied slot) authoritative.
+    // The old identity and the live drafts stay intact until the merge is durable.
+    const slots = new Map(draftsByOwner);
+    let needsSave = slots.size > 0;
     for (const entry of saved.attempts.slice().reverse()) {
       const [owner, records] = array(entry);
-      if (!/^[1-9]\d{0,30}$/.test(owner) || !Array.isArray(records) || draftsByOwner.has(owner)) {
+      if (!/^[1-9]\d{0,30}$/.test(owner) || !Array.isArray(records) || slots.has(owner)) {
         needsSave = true;
         continue;
       }
       const record = records.findLast(isSavedDraft);
       if (records.length > (record ? 1 : 0)) needsSave = true;
-      draftsByOwner.set(owner, record ? { ...record, id: token(record.id), questions: [], local: restoredLocal(record),
+      slots.set(owner, record ? { ...record, id: token(record.id), questions: [], local: restoredLocal(record),
         rejected: new Map(record.rejected ?? []), submitRejection: record.blockedSubmit ? submitRejection() : undefined } : null);
     }
+    if (needsSave) await vault.save(snapshot(saved.owner, cookie, !cookie && Boolean(saved.expired), undefined, slots));
+    draftsByOwner = slots;
     attach(saved.owner, cookie, Boolean(cookie || saved.expired));
     phase = cookie ? 'unverified' : saved.expired ? 'expired' : 'empty';
-    if (needsSave) await persist().catch(() => {});
+  }
+
+  async function readVault(passphrase) {
+    try { await restore(await vault.read(passphrase)); }
+    catch (error) {
+      vault.lock?.();
+      throw error;
+    }
   }
 
   function initialize() {
     startup ??= (async () => {
       if (!vault) return;
-      try { await restore(await vault.read()); }
+      try { await readVault(); }
       catch { phase = 'locked'; }
       if (vault.status().locked) phase = 'locked';
     })();
     return startup;
   }
 
-  function snapshot(owner, cookie, expired = false, current = draftsByOwner.get(owner)) {
-    const slots = new Map(draftsByOwner);
+  function snapshot(owner, cookie, expired = false, current, slots = new Map(draftsByOwner)) {
     if (current !== undefined) slots.set(owner, current);
     const attempts = [...slots].map(([id, draft]) => [id, draft ? [copyDraft(draft)] : []]);
     return { owner, cookie, expired, attempts };
@@ -930,8 +992,10 @@ export function mountStudy(enso, fetcher = globalThis.fetch, vault = enso.dataDi
     }
   }
 
-  enso.renderer.handle('status', async () => {
+  enso.renderer.handle('status', async (input) => {
     await initialize();
+    if (input?.bindSession === true) sessionBound = true;
+    else if (stale(input)) return changed();
     return { ok: true, data: status() };
   });
 
@@ -939,9 +1003,10 @@ export function mountStudy(enso, fetcher = globalThis.fetch, vault = enso.dataDi
   // session again after each network hop, including an identity recheck.
   enso.renderer.handle('discussion', async (input) => {
     await initialize();
+    if (stale(input)) return changed();
     const session = account;
     if (!session || phase !== 'connected') return { ok: false, code: 'NOT_CONFIGURED', message: '请先登录。' };
-    const args = object(input);
+    const { sessionId: _, ...args } = object(input);
     const report = session.reports.get(token(args.attemptId));
     const target = report?.discussions?.get(token(args.questionId));
     const unavailable = { ok: false, code: 'INPUT', message: '该题暂无可用的讨论入口。' };
@@ -979,17 +1044,34 @@ export function mountStudy(enso, fetcher = globalThis.fetch, vault = enso.dataDi
     }
   });
 
+  function transferReply(reply, attempt) {
+    const id = randomUUID();
+    const json = JSON.stringify(reply);
+    const parts = Math.ceil(json.length / CHUNK_LENGTH);
+    keepRecent(account.transfers, id, { json, parts, attempt, read: new Set() }, 4);
+    return { ok: true, data: { transfer: { id, parts, ...(attempt && { commit: true }) } } };
+  }
+
+  function deliver(reply) {
+    return sidebarReply(reply) ?? transferReply(reply);
+  }
+
   function register(name, handler, signedIn = true) {
     async function invoke(input) {
       await initialize();
+      if (stale(input)) return changed();
       if (busy) return { ok: false, code: 'BUSY', message: '已有粉笔操作正在进行，请稍候。' };
       if (signedIn && phase !== 'connected') {
         return { ok: false, code: 'NOT_CONFIGURED', message: '请在账号设置检查或替换登录。' };
       }
       busy = true;
       try {
-        const data = await handler(object(input));
-        return sidebarReply({ ok: true, data });
+        const { sessionId: _, ...args } = object(input);
+        if (sessionBound && ['saveDraft', 'submit', 'resolveConflict'].includes(name) && args.revision === undefined) {
+          throw draftUpdated();
+        }
+        const data = await handler(args);
+        return data?.[prepared] ?? deliver({ ok: true, data });
       } catch (error) {
         if (error instanceof StudyError) {
           if (error.code === 'AUTH_REQUIRED' && account?.remote) {
@@ -1004,9 +1086,9 @@ export function mountStudy(enso, fetcher = globalThis.fetch, vault = enso.dataDi
               }
             }
           }
-          const draft = name === 'submit' || name === 'analysis' ? draftsByOwner.get(account?.owner) : null;
+          const draft = ['submit', 'analysis', 'saveDraft', 'resolveConflict'].includes(name) ? draftsByOwner.get(account?.owner) : null;
           const attemptState = draft?.id === token(object(input).attemptId) ? draft.phase : null;
-          return sidebarReply({ ok: false, code: error.code, message: error.message,
+          return deliver({ ok: false, code: error.code, message: error.message,
             ...(['submitted', 'uncertain'].includes(attemptState) && { attemptState }),
             ...(attemptState === 'draft' && ['DRAFT_CONFLICT', 'DRAFT_UPDATED'].includes(error.code) && { draft: draftView(draft) }),
             ...(error.request && { diagnostic: diagnostic(name, error) }),
@@ -1048,17 +1130,18 @@ export function mountStudy(enso, fetcher = globalThis.fetch, vault = enso.dataDi
   register('checkAccount', confirmIdentity, false);
   register('unlockAccount', async ({ passphrase }) => {
     if (!vault?.status().locked) return status();
-    await restore(await vault.read(passphrase));
+    stopActivity(draftsByOwner.get(account?.owner));
+    await writeVault(() => readVault(passphrase));
     return confirmIdentity();
   }, false);
   register('clearAccount', async () => {
     stopActivity(draftsByOwner.get(account?.owner));
-    await writeVault(() => vault?.clear());
-    await targetStore?.clear();
+    await writeVault(() => vault ? vault.clear(targetStore) : targetStore?.clear());
     choices.clear();
     stopActivity(draftsByOwner.get(account?.owner));
     account?.discussions.abort();
     account = null;
+    sessionId = randomUUID();
     draftsByOwner.clear();
     phase = 'empty';
     return status();
@@ -1346,22 +1429,25 @@ export function mountStudy(enso, fetcher = globalThis.fetch, vault = enso.dataDi
       : validateAnswers(attempt.questions, attempt.questions.map(({ chosen }) => chosen));
     rememberDraft(attempt, answers, 0, initialPractice(attempt.questions, initialData));
     const view = draftView(attempt);
+    const reply = sidebarReply({ ok: true, data: view });
+    if (!reply) throw new StudyError('BAD_RESPONSE', '本卷内容过长，无法在侧栏显示。原有作答已保留。');
     stopActivity(draftsByOwner.get(account.owner));
     await persist(attempt);
     draftsByOwner.set(account.owner, attempt);
     clearCreations(attempt);
-    return view;
+    return { [prepared]: reply };
   });
 
   function draftProgress(local) {
     return { count: local.ids.length, answered: local.answers.filter((answer) => answer !== null).length };
   }
 
-  function draftView({ id, title, countNotice, questions, local, phase: state, rejected, submitRejection, examLabel }) {
+  function draftView({ id, title, countNotice, questions, local, phase: state, rejected, submitRejection, examLabel, result }) {
     const questionIndex = rejected?.keys().next().value;
     const rejection = Number.isInteger(questionIndex) ? { index: questionIndex, answer: JSON.stringify(rejected.get(questionIndex)) } : null;
     return {
-      id, title, countNotice, examLabel, cursor: local.cursor, ...draftProgress(local), state, practice: local.practice,
+      id, title, countNotice, examLabel, cursor: local.cursor, revision: local.revision ?? 0,
+      ...draftProgress(local), state: result ? 'submitted' : state, practice: local.practice,
       rejection, submitBlocked: Boolean(submitRejection), activityWarning: activityNotice(local),
       conflicts: (local?.conflicts ?? []).map((index) => ({ index, local: local.answers[index], remote: local.baseline[index] })),
       questions: questions.map((question, index) => ({ ...questionView(question),
@@ -1394,55 +1480,103 @@ export function mountStudy(enso, fetcher = globalThis.fetch, vault = enso.dataDi
     const draft = draftsByOwner.get(account.owner);
     if (!draft) return [];
     const { id, title, examLabel, local, phase: state } = draft;
-    return [{ id, title, examLabel, state, ...draftProgress(local) }];
+    return [{ id, title, examLabel, state: draft.result ? 'submitted' : state, ...draftProgress(local) }];
   });
   register('openDraft', (args) => openDraft(findAttempt(args, { draftOnly: true })));
   register('saveDraft', async (args) => {
     const attempt = findAttempt(args, { draftOnly: true });
-    if (attempt.phase !== 'draft') return null;
+    if (attempt.phase !== 'draft' || attempt.result) return null;
     required(attempt.questions.length, '请先打开原卷再保存作答。');
     const { local } = attempt;
+    // A lost response may be retried after the user has typed more. Return the
+    // receipt only for the immediately preceding, identical successful save.
+    const signature = args.revision === undefined ? null : JSON.stringify(args);
+    if (signature && args.revision + 1 === local.revision && attempt.lastSave === signature) {
+      return { revision: local.revision };
+    }
+    checkRevision(local, args);
     const answers = validateAnswers(attempt.questions, args.answers, { previous: local.answers });
     if (local.conflicts?.some((index) => !sameAnswer(local.answers[index], answers[index]))) throw draftConflict();
-    rememberDraft(attempt, answers, args.index, args.practice);
+    rememberDraft(attempt, answers, args.index, args.practice, args.revision);
     const settle = args.leaving === true || attempt.local.cursor !== local.cursor || attempt.local.practice.paused;
-    await saveProgress(account.remote, attempt, persist, settle);
-    return null;
+    try { await saveProgress(account.remote, attempt, persist, settle); }
+    catch (error) { attempt.local = local; throw error; }
+    attempt.lastSave = signature;
+    return { revision: attempt.local.revision ?? 0 };
   });
   register('resolveConflict', async (args) => {
     const attempt = findAttempt(args, { draftOnly: true });
     const { local } = attempt;
     const { index, choice, remote } = args;
+    if (args.revision !== undefined) checkRevision(local, args);
     if (attempt.phase !== 'draft' || !attempt.questions.length || !local.conflicts?.includes(index) ||
         !['local', 'remote'].includes(choice) || !sameAnswer(remote, local.baseline[index])) {
       throw new StudyError('INPUT', '这道题的作答状态已变化，请重新打开原卷核对。');
     }
     const answers = local.answers.slice();
     if (choice === 'remote') answers[index] = local.baseline[index];
-    const next = { ...local, answers, conflicts: local.conflicts.filter((entry) => entry !== index) };
+    const next = { ...local, answers, revision: (local.revision ?? 0) + 1,
+      conflicts: local.conflicts.filter((entry) => entry !== index) };
     await persist({ ...attempt, local: next });
     attempt.local = next;
     return draftView(attempt);
   });
 
-  async function archive(attempt, result) {
+  async function archive(attempt) {
+    if (attempt.kind === 'mistakes') await removeCorrect(await attemptRemote(attempt), attempt, checkReviewLogin);
     keepRecent(account.reports, attempt.id, attempt, 4);
     clearCreations(attempt);
     if (draftsByOwner.get(account.owner) === attempt) {
       draftsByOwner.set(account.owner, null);
       await persist().catch(() => {});
     }
-    return result;
+  }
+
+  async function deliverReport(attempt, result) {
+    const reply = { ok: true, data: result };
+    if (draftsByOwner.get(account.owner) !== attempt) return result;
+    // Reserve space for the removal count and any login/removal warning. If
+    // the report needs chunks, wait for receipt before modifying the notebook.
+    const preflight = attempt.kind === 'mistakes' ? { ...reply, reserve: ' '.repeat(1024) } : reply;
+    const direct = sidebarReply(preflight);
+    if (!direct) return { [prepared]: transferReply(reply, attempt) };
+    await archive(attempt);
+    return preflight === reply ? { [prepared]: direct } : result;
+  }
+
+  async function readTransfer({ transferId, part, commit }) {
+    const entry = account.transfers.get(transferId);
+    const gone = () => new StudyError('TRANSFER_GONE', '本次读取已过期，请重新打开原卷或解析。');
+    if (!entry) throw gone();
+    const { json, parts, attempt, read } = entry;
+    if (commit === true) {
+      if (entry.receipt) return entry.receipt;
+      required(attempt && read.size === parts, '请先读取完整解析。');
+      if (draftsByOwner.get(account.owner) !== attempt && account.reports.get(attempt.id) !== attempt) throw gone();
+      await archive(attempt);
+      const { review, warning, accountPhase } = attempt.result;
+      entry.receipt = { ...(review && { review }), ...(warning && { warning }), ...(accountPhase && { accountPhase }) };
+      return entry.receipt;
+    }
+    required(Number.isInteger(part) && part >= 0 && part < parts, '分片序号无效。');
+    read.add(part);
+    return json.slice(part * CHUNK_LENGTH, (part + 1) * CHUNK_LENGTH);
   }
 
   register('submit', async (args) => {
     const started = performance.now();
     const attempt = findAttempt(args);
-    return archive(attempt, await submit(await attemptRemote(attempt), attempt, args, persist, started, checkReviewLogin));
+    return deliverReport(attempt, await submit(await attemptRemote(attempt), attempt, args, persist, started));
   });
   register('analysis', async (args) => {
+    if (args.transferId !== undefined) return readTransfer(args);
     const attempt = findAttempt(args);
-    return archive(attempt, await getResult(await attemptRemote(attempt), attempt, persist));
+    const remote = await attemptRemote(attempt);
+    if (attempt.phase === 'draft' && !attempt.result) {
+      if (!attempt.questions.length) await refreshDraft(remote, attempt, persist);
+      if (attempt.phase === 'draft') checkRevision(attempt.local, args);
+    }
+    return deliverReport(attempt, await getResult(remote, attempt, persist));
   });
   function interviewAttempt(args) {
     const attempt = findAttempt(args);
@@ -1480,6 +1614,7 @@ export function mountStudy(enso, fetcher = globalThis.fetch, vault = enso.dataDi
   // Inline reads must not hold the draft/write lock during a network request.
   enso.renderer.handle('image', async (input) => {
     await initialize();
+    if (stale(input)) return changed();
     const session = account;
     if (!session || phase !== 'connected') return { ok: false, code: 'NOT_CONFIGURED', message: '请先登录。' };
     if (session.imageReads >= 4) return { ok: false, code: 'BUSY', message: '正在加载题图，请稍后再试。' };
