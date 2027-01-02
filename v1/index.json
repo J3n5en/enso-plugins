@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-30T10:24:12.506Z",
-  "sequence": 197,
+  "generatedAt": "2027-01-02T01:11:06.202Z",
+  "sequence": 198,
   "plugins": [
     {
       "id": "aierlanta.alicetheme",
@@ -4381,11 +4381,11 @@
       "icon": "https://cdn.jsdelivr.net/gh/J3n5en/enso-plugins@main/packages/kimq1.fenbistudy/assets/fenbi-study.png",
       "category": "productivity",
       "readme": {
-        "path": "packages/kimq1.fenbistudy/0.3.0.readme.md",
-        "sha256": "18a23500ad642596d979967af8b90f0b89a2bcc4c15324e130842acdfdccbded",
-        "size": 19784
+        "path": "packages/kimq1.fenbistudy/0.3.1.readme.md",
+        "sha256": "2f4549c0f4b70a7791995f08f93b31b1d94acc4e436a955199fff754d26598b7",
+        "size": 20669
       },
-      "latest": "0.3.0",
+      "latest": "0.3.1",
       "versions": [
         {
           "version": "0.1.9",
@@ -4416,6 +4416,21 @@
           "sha256": "0aadc0b5d08fea65e3af85c535ba3b36a2ffe66cae2c6cbccfd449fc8177f0bd",
           "size": 1122871,
           "publishedAt": "2026-12-22T13:48:08.219Z"
+        },
+        {
+          "version": "0.3.1",
+          "engines": {
+            "enso": ">=0.3.14"
+          },
+          "permissions": [
+            "ui.view",
+            "net.fetch",
+            "process.background"
+          ],
+          "path": "packages/kimq1.fenbistudy/0.3.1.zip",
+          "sha256": "46b60788c1aeb4a3c485903198af667bf7766eb190d6a270b14c14817f73a89a",
+          "size": 1149287,
+          "publishedAt": "2027-01-02T01:11:06.202Z"
         }
       ]
     },
