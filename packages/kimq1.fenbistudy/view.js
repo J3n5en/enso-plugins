@@ -38,6 +38,7 @@
   let draftFlush = null;
   let dirtyDraft = null;
   let clockDraft = null;
+  let panelVisible = true;
   let clockStarted = 0;
   let mediaPlayer;
   let hiddenStudy = null;
@@ -176,7 +177,7 @@
     const disabled = state.busy || confirmation !== null || hiddenStudy !== null;
     byId('controls').disabled = disabled;
     byId('controls').setAttribute('aria-busy', String(state.busy));
-    byId('account-settings').disabled = disabled;
+    byId('account-settings').disabled = disabled || hasSidebarConflict(state.attempt);
   }
 
   function workerError(message, code) {
@@ -217,6 +218,10 @@
   }
 
   async function call(method, args = {}, current) {
+    // Bind before queueing so a delayed request cannot inherit a new login.
+    const sessionId = state.sessionId;
+    if (method === 'status') args = { bindSession: true };
+    else if (sessionId !== undefined) args = { ...args, sessionId };
     const independent = method === 'discussion' || (method === 'image' && current);
     const request = independent ? startCall(method, args, current) : bridgeQueue.then(() => startCall(method, args));
     if (!independent) bridgeQueue = request.then(() => {}, () => {});
@@ -225,9 +230,28 @@
       result = await request;
     } catch (error) {
       if (error?.message === '调用过于频繁') throw workerError('侧栏请求过于频繁，请稍候重试。', 'BRIDGE_RATE_LIMIT');
+      if (['saveAccount', 'unlockAccount', 'clearAccount'].includes(method)) {
+        throw workerError('登录变更未能确认，请重新检查登录。', 'ACCOUNT_CHANGED');
+      }
       throw workerError('插件进程未能返回结果，请重试。', 'BRIDGE_ERROR');
     }
+    if (sessionId !== state.sessionId) throw workerError('登录已变化。', 'ACCOUNT_CHANGED');
+    if (result?.code === 'ACCOUNT_CHANGED' && (independent || method === 'saveDraft' || method === 'mediaChunk')) {
+      // Background requests can fail outside run(), while the previous paper is still on screen.
+      resetAccountData();
+      state.configured = false;
+      state.loginPhase = 'unverified';
+      setView('account');
+      text('error', result.message);
+      render();
+    }
     if (method === 'image' && current && !current()) return null;
+    // Media descriptors also use `transfer`, with a string token and a separate byte protocol.
+    if (result?.ok && result.data?.transfer?.id && !args.transferId) return readTransfer(result.data.transfer, args);
+    return unpackReply(result, args);
+  }
+
+  function unpackReply(result, args) {
     expandRichPool(result);
     if (result?.ok === true) return result.data;
     if (result?.code === 'ATTEMPT_GONE' && state.savedDraft?.id === args.attemptId) setSavedDraft(null);
@@ -236,7 +260,40 @@
     });
   }
 
+  async function readTransfer(transfer, args) {
+    const { id: transferId, parts, commit } = transfer;
+    let result;
+    try {
+      if (!transferId || !Number.isInteger(parts) || parts < 1 || parts > 2048) throw new Error();
+      const chunks = [];
+      for (let part = 0; part < parts; part++) {
+        const chunk = await call('analysis', { transferId, part });
+        if (typeof chunk !== 'string') throw new Error();
+        chunks.push(chunk);
+      }
+      result = JSON.parse(chunks.join(''));
+      const page = result.ok ? result.data : result.draft;
+      if (!Array.isArray(page?.questions) || (args.attemptId && page.id !== args.attemptId) ||
+          (commit && (!result.ok || typeof page.total !== 'number'))) throw new Error();
+    } catch (error) {
+      if (authErrors.has(error.code) || error.code === 'TRANSFER_GONE') throw error;
+      throw Object.assign(workerError('卷面读取中断，请重试读取。无需重新交卷。', 'TRANSFER_PENDING'), { transfer });
+    }
+    const data = unpackReply(result, args);
+    if (commit) {
+      // Only acknowledge a complete report. An ambiguous acknowledgement must not hide the report.
+      try { Object.assign(data, await call('analysis', { transferId, commit: true })); }
+      catch (error) {
+        if (authErrors.has(error.code)) throw error;
+        data.pendingCommit = transferId;
+      }
+    }
+    return data;
+  }
+
   function applyStatus(data, setPreference = false) {
+    if (state.sessionId && state.sessionId !== data.sessionId) resetAccountData();
+    state.sessionId = data.sessionId;
     state.configured = data.configured;
     state.loginPhase = data.phase;
     state.persistence = data.persistence;
@@ -264,6 +321,65 @@
     }
   }
 
+  function draftRef(draft) {
+    return { attemptId: draft.data.id, revision: draft.data.revision };
+  }
+
+  function hasSidebarConflict(draft) {
+    return draft && [...draft.conflicts.values()].some((entry) => entry.sidebar);
+  }
+
+  // The worker owns the latest saved answers. Overlay only edits made since this
+  // sidebar's last acknowledgement, keeping disputed values out of automatic saves.
+  function mergeSidebarDraft(previous, data) {
+    if (previous.data.id !== data.id || data.state !== 'draft' || data.questions.length !== previous.answers.length ||
+        data.questions.some((item, index) => item.id !== previous.data.questions[index].id)) return showDraft(data);
+    const view = state.view;
+    const practice = snapshotPractice(previous);
+    dirtyDraft = clockDraft = null;
+    showDraft(data);
+    const next = state.attempt;
+    next.index = previous.index;
+    next.practice.layout = practice.layout;
+    next.practice.paused = practice.paused;
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    let firstConflict;
+    next.answers.forEach((remote, index) => {
+      const pending = previous.conflicts.get(index);
+      const local = pending?.sidebar ? pending.local : previous.answers[index];
+      const base = previous.confirmed[index];
+      if (same(local, remote) || (!pending?.sidebar && !previous.edited.has(index))) return;
+      if (pending?.sidebar || !same(remote, base) || next.conflicts.has(index)) {
+        firstConflict ??= index;
+        next.conflicts.set(index, { index, local, remote, sidebar: true, upstream: next.conflicts.get(index) });
+      } else {
+        next.answers[index] = local;
+        next.edited.add(index);
+        dirtyDraft = next;
+      }
+    });
+    if (firstConflict !== undefined) next.index = firstConflict;
+    else if (view !== 'attempt') setView(view);
+  }
+
+  async function saveSnapshot(draft, args) {
+    draft.unconfirmedSave = args;
+    try {
+      const saved = await call('saveDraft', args);
+      if (saved?.revision !== undefined) draft.data.revision = saved.revision;
+      draft.confirmed = args.answers;
+      // A later edit may restore the original value while this save is in flight.
+      // Clear only edits whose current answer was actually acknowledged.
+      for (const index of draft.edited) {
+        if (draft.answers[index] === args.answers[index]) draft.edited.delete(index);
+      }
+      draft.unconfirmedSave = null;
+    } catch (error) {
+      if (error.code !== 'BRIDGE_ERROR') draft.unconfirmedSave = null;
+      throw error;
+    }
+  }
+
   function flushDraft() {
     if (!draftFlush && dirtyDraft) {
       draftFlush = (async () => {
@@ -273,14 +389,29 @@
           try {
             const leaving = state.view !== 'attempt' || Boolean(hiddenStudy) || document.hidden || draft.leaving;
             draft.leaving = false;
-            await call('saveDraft', { attemptId: draft.data.id, answers: [...draft.answers], index: draft.index,
+            // Recover the revision of a lost acknowledgement before sending any subsequent edits.
+            if (draft.unconfirmedSave) await saveSnapshot(draft, draft.unconfirmedSave);
+            await saveSnapshot(draft, { ...draftRef(draft), answers: [...draft.answers], index: draft.index,
               practice: snapshotPractice(draft), ...(leaving && { leaving: true }) });
           } catch (error) {
+            if (authErrors.has(error.code)) throw error;
             if (error.code === 'ATTEMPT_GONE') {
               if (!state.busy) render();
               throw error;
             } else if (state.attempt === draft) {
-              dirtyDraft = draft;
+              if (['DRAFT_CONFLICT', 'DRAFT_UPDATED', 'TRANSFER_PENDING', 'TRANSFER_GONE'].includes(error.code)) {
+                if (confirmation) closeConfirmation(false);
+                if (error.draft?.id === draft.data.id) {
+                  mergeSidebarDraft(draft, error.draft);
+                  error.merged = true;
+                } else {
+                  dirtyDraft = clockDraft = null;
+                  draft.recoverEdits = true;
+                  updateAnalysisState(draft, error);
+                }
+                if (!state.busy) render();
+                if (dirtyDraft && !state.busy) continue;
+              } else dirtyDraft = draft;
               throw error;
             }
           }
@@ -314,7 +445,7 @@
   function syncClock() {
     const draft = state.attempt;
     const active = state.view === 'attempt' && draft?.data.questions.length && !draft.analysisState &&
-      !draft.practice.paused && !document.hidden && !hiddenStudy && !confirmation && !state.busy ? draft : null;
+      !draft.practice.paused && panelVisible && !document.hidden && !hiddenStudy && !confirmation && !state.busy ? draft : null;
     if (clockDraft === active) return;
     stopClock();
     if (active) {
@@ -397,11 +528,15 @@
         resetAccountData();
         const data = await call('status').catch(() => null);
         if (data) applyStatus(data, true);
-        else { state.configured = false; state.loginPhase = 'unverified'; }
+        if (!data || (data.configured && error.code === 'ACCOUNT_CHANGED')) {
+          state.configured = false;
+          state.loginPhase = 'unverified';
+        }
         setView('account');
       } else {
-        if (error.draft && error.draft.id === state.attempt?.data.id && ['DRAFT_CONFLICT', 'DRAFT_UPDATED'].includes(error.code)) {
-          showDraft(error.draft);
+        if (!error.merged && error.draft && error.draft.id === state.attempt?.data.id && ['DRAFT_CONFLICT', 'DRAFT_UPDATED'].includes(error.code)) {
+          if (state.attempt.recoverEdits || hasSidebarConflict(state.attempt)) mergeSidebarDraft(state.attempt, error.draft);
+          else showDraft(error.draft);
         }
         if (returnTo !== undefined && state.view === 'attempt') {
           text('submit-error', error.message);
@@ -497,19 +632,22 @@
     state.kind = 'practice';
     setSavedDraft(null);
     state.report = null;
+    if (confirmation) closeConfirmation(false);
+    if (hiddenStudy) toggleStudyVisibility();
     closeMedia();
+    if (byId('drawing-board').open) byId('drawing-board').close();
     clearBoard();
     state.returnView = 'browse';
     resetList();
+    cookieInput.value = newPassphrase.value = unlockPassphrase.value = '';
+    byId('resume-report').hidden = true;
     byId('saved-attempts').hidden = true;
-    byId('saved-attempts').replaceChildren();
-    byId('practice-shortcuts').replaceChildren();
-    byId('entries').replaceChildren();
-    byId('question-map').replaceChildren();
-    byId('question-list').replaceChildren();
+    for (const id of ['saved-attempts', 'practice-shortcuts', 'entries', 'question-map', 'question-list', 'tree-path',
+      'subject', 'paper-label', 'exam-levels', 'target-subject', 'discovery-subjects']) byId(id).replaceChildren();
     renderReportDetails(null);
     closeImage();
-    for (const id of ['study-title', 'attempt-scope', 'exercise-count', 'study-progress', 'report-warning', 'study-timer', 'submit-error']) text(id, '');
+    for (const id of ['study-title', 'attempt-scope', 'exercise-count', 'study-progress', 'report-warning', 'study-timer',
+      'submit-error', 'media-title', 'media-status', 'target-summary', 'subject-region', 'confirm-description']) text(id, '');
   }
 
   function applySubjects({ subjects, selection, discovery, diagnostic }) {
@@ -678,6 +816,27 @@
     setView(state.returnView);
   }
 
+  async function resumeCachedView(view) {
+    if (state.busy) return;
+    const hidden = hiddenStudy;
+    let verified = false;
+    if (hidden) text('show-study', '正在核对登录…');
+    await run('正在核对登录…', async () => {
+      const data = await call('status');
+      if (!data.configured || data.sessionId !== state.sessionId) {
+        throw workerError('登录已变化，请重新检查账号后再继续。', 'ACCOUNT_CHANGED');
+      }
+      cookieInput.value = '';
+      setView(view);
+      if (view === 'browse' && !state.browse) await loadAccount(await call('checkAccount'));
+      verified = true;
+    });
+    if (hidden) {
+      text('show-study', !hiddenStudy || verified ? '显示内容' : '核对未完成，重试显示');
+      if (verified && hidden === hiddenStudy) toggleStudyVisibility();
+    }
+  }
+
   async function loadAccount(data) {
     applyStatus(data);
     if (!data.configured) return;
@@ -734,6 +893,7 @@
 
   function checkAccount() {
     return run('正在检查登录…', async () => {
+      if (!state.configured) applyStatus(await call('status'), true);
       const data = await call('checkAccount');
       applyStatus(data);
       if (!data.configured) return;
@@ -979,8 +1139,9 @@
       excluded: questions.map(() => []) };
     practice.perQuestionMs ??= questions.map(() => 0);
     const conflicts = new Map((data.conflicts ?? []).map((item) => [item.index, item]));
+    const answers = questions.map(({ selected }) => selected ?? null);
     state.attempt = {
-      data, index: data.conflicts?.[0]?.index ?? data.cursor ?? 0, answers: questions.map(({ selected }) => selected ?? null), practice, conflicts,
+      data, index: data.conflicts?.[0]?.index ?? data.cursor ?? 0, answers, confirmed: [...answers], edited: new Set(), practice, conflicts,
       lastCheckpoint: practice.elapsedMs, analysisState: data.state === 'uncertain' ? 'unknown' : data.state === 'submitted' ? 'pending' : null,
       savePending: false, rejected: data.rejection, submitBlocked: data.submitBlocked,
     };
@@ -1236,8 +1397,10 @@
     const { data, index } = activity;
     const hasQuestions = data.questions.length > 0;
     const locked = !report && activity.analysisState !== null;
+    const sidebarConflict = !report && hasSidebarConflict(activity);
     const layout = layoutOf(activity);
     byId('back-to-list').hidden = !state.configured;
+    byId('back-to-list').disabled = sidebarConflict;
     text('study-title', data.title);
     text('attempt-scope', data.examLabel);
     byId('attempt-scope').hidden = !data.examLabel;
@@ -1246,16 +1409,26 @@
     renderProgress(activity, report);
     renderReportDetails(report ? data : null);
     const warning = report ? data.warning : locked
-      ? (activity.analysisState === 'pending' ? '已交卷，解析暂时不可用。可稍后重试读取。' : '交卷状态待确认。核对时不会重复提交。')
+      ? (activity.transfer ? '卷面读取中断。重试读取不会重复交卷。'
+        : activity.analysisState === 'pending' ? '已交卷，解析暂时不可用。可稍后重试读取。' : '交卷状态待确认。核对时不会重复提交。')
+      : sidebarConflict ? '本栏和另一栏对同一题的作答不同。请先逐题选择要保留的答案。'
       : activity.conflicts.size ? `有 ${activity.conflicts.size} 道题在本机和粉笔的作答不同。逐题选择后再确认交卷。`
       : activity.submitBlocked ? '粉笔拒绝了此次交卷。作答保留，可返回列表。'
       : activity.rejected ? '修改被拒绝题目的作答后，可重新确认交卷。'
       : activity.savePending ? '再次确认时会从未确认的答案继续。' : '';
-    const notice = [warning, !report && data.activityWarning].filter(Boolean).join(' ');
+    const notice = [warning, !report && data.activityWarning, report && data.pendingCommit &&
+      (data.review ? '归档和错题移出结果尚未确认。' : '解析已读取，归档结果尚未确认。')].filter(Boolean).join(' ');
     byId('report-warning').hidden = !notice;
     text('report-warning', notice);
+    if (report && data.pendingCommit) {
+      byId('report-warning').append(button('重新确认归档', () => run('正在确认归档…', async () => {
+        Object.assign(data, await call('analysis', { transferId: data.pendingCommit, commit: true }));
+        delete data.pendingCommit;
+        updateReportStatus(data);
+      }), 'quiet'));
+    }
     if (!report && activity.conflicts.size) {
-      const first = activity.conflicts.keys().next().value;
+      const first = [...activity.conflicts.values()].find((item) => item.sidebar)?.index ?? activity.conflicts.keys().next().value;
       byId('report-warning').append(button(`查看第 ${first + 1} 题`, () => selectQuestion(first), 'quiet'));
     }
     byId('study-empty').hidden = hasQuestions || locked;
@@ -1272,7 +1445,7 @@
     text('submit-attempt', !report && activity.savePending ? '继续保存并交卷' : '交卷');
     if (!report) updateSubmitButton(activity);
     byId('retry-analysis').hidden = !locked;
-    text('retry-analysis', activity.analysisState === 'unknown' ? '核对交卷状态' : '重试读取解析');
+    text('retry-analysis', activity.transfer ? '重试读取卷面' : activity.analysisState === 'unknown' ? '核对交卷状态' : '重试读取解析');
 
     byId('question-map').replaceChildren(...data.questions.map((item, position) => {
       const control = button(String(position + 1), () => selectQuestion(position));
@@ -1307,6 +1480,7 @@
     if (state.view !== 'attempt' || state.busy || confirmation || hiddenStudy || draft.analysisState || draft.conflicts.has(index)) return;
     setQuestionIndex(draft, index);
     draft.answers[index] = answer;
+    draft.edited.add(index);
     recordDraft(draft);
     updateSubmitButton(draft);
     updateQuestionPosition(draft);
@@ -1777,6 +1951,9 @@
   function renderConflict(part, draft, question, conflict) {
     const panel = part('answer-conflict');
     panel.hidden = false;
+    panel.disabled = !!draft.analysisState || (!conflict.sidebar && hasSidebarConflict(draft));
+    const localName = conflict.sidebar ? '本栏' : '本机';
+    const remoteName = conflict.sidebar ? '另一栏' : '粉笔';
     if (question.kind === 'text' && conflict.local && conflict.remote) {
       const local = Array.from(conflict.local);
       const remote = Array.from(conflict.remote);
@@ -1785,9 +1962,9 @@
       const whitespace = { ' ': '半角空格', '　': '全角空格', '\n': '换行', '\t': '制表符', '\r': '回车' };
       const describe = (char) => !char ? '文末' : whitespace[char] ?? `“${char}”`;
       part('use-local').before(element('p', 'muted',
-        `首处差异在第 ${index + 1} 个字符。本机为${describe(local[index])}，粉笔为${describe(remote[index])}。`));
+        `首处差异在第 ${index + 1} 个字符。${localName}为${describe(local[index])}，${remoteName}为${describe(remote[index])}。`));
     }
-    for (const [choice, label] of [['local', '保留本机作答'], ['remote', '采用粉笔作答']]) {
+    for (const [choice, label] of [['local', `保留${localName}作答`], ['remote', `采用${remoteName}作答`]]) {
       const control = part('use-' + choice);
       const value = conflict[choice];
       if (question.kind === 'text' && value) {
@@ -1795,7 +1972,7 @@
         preview.readOnly = true;
         preview.rows = 4;
         preview.value = value;
-        preview.setAttribute('aria-label', choice === 'local' ? '本机作答全文' : '粉笔作答全文');
+        preview.setAttribute('aria-label', `${choice === 'local' ? localName : remoteName}作答全文`);
         control.after(preview);
         control.textContent = `${label} · ${value.length} 字`;
       } else control.textContent = `${label} · ${answerLabel(question, value, '未作答')}`;
@@ -1966,31 +2143,54 @@
       '确认交卷', (scrollTop) => submit(draft, scrollTop), byId('submit-attempt'));
   }
 
-  function resolveConflict(draft, { index, remote }, choice) {
+  function resolveConflict(draft, { index, remote, local, sidebar, upstream }, choice) {
     return run('正在更新本机作答…', async () => {
-      const data = await call('resolveConflict', { attemptId: draft.data.id, index, remote, choice });
-      showDraft(data);
+      if (draft !== state.attempt) return;
+      if (sidebar) {
+        if (upstream && choice === 'local') {
+          const data = await call('resolveConflict', { ...draftRef(draft), index, remote: upstream.remote, choice: 'local' });
+          draft.data.revision = data.revision;
+        }
+        if (upstream && choice === 'remote') draft.conflicts.set(index, upstream);
+        else draft.conflicts.delete(index);
+        draft.answers[index] = choice === 'local' ? local : remote;
+        if (choice === 'local') draft.edited.add(index);
+        dirtyDraft = draft;
+        await flushDraft();
+        return;
+      }
+      try { showDraft(await call('resolveConflict', { ...draftRef(draft), index, remote, choice })); }
+      catch (error) {
+        updateAnalysisState(draft, error);
+        throw error;
+      }
       focusId = 'question-title' + questionSuffix(state.attempt.practice.layout, state.attempt.index);
     });
   }
 
-  function finishDraft(data, draft) {
+  function updateReportStatus(data) {
     if (data.accountPhase === 'expired' || data.accountPhase === 'unverified') {
       state.configured = false;
       state.loginPhase = data.accountPhase;
     }
     // A failed deletion response can also mean the server has already removed the question.
-    if (state.browse && ((state.kind === 'mistakes' && data.review?.removed !== undefined && data.correct > 0) ||
+    if (state.browse && ((state.kind === 'mistakes' && (data.review?.removed !== undefined || data.pendingCommit) && data.correct > 0) ||
         (state.kind === 'history' && !data.review))) state.browse.needsRefresh = true;
+  }
+
+  function finishDraft(data, draft) {
+    updateReportStatus(data);
     openReport(data, draft.index, draft.practice.layout);
     setSavedDraft(null);
   }
 
   function updateAnalysisState(activity, error) {
-    if (error.attemptState === 'submitted' || error.code === 'REPORT_PENDING') activity.analysisState = 'pending';
+    if (error.transfer) {
+      activity.transfer = error.transfer;
+      activity.analysisState = error.transfer.commit ? 'pending' : 'unknown';
+    } else if (error.attemptState === 'submitted' || error.code === 'REPORT_PENDING') activity.analysisState = 'pending';
     else if (error.attemptState === 'uncertain' || error.code === 'SUBMISSION_UNKNOWN') activity.analysisState = 'unknown';
-    else if (error.code === 'NOT_SUBMITTED') activity.analysisState = null;
-    else if (error.code === 'BRIDGE_ERROR' && !activity.analysisState) activity.analysisState = 'unknown';
+    else if (['BRIDGE_ERROR', 'TRANSFER_GONE', 'DRAFT_UPDATED'].includes(error.code) && !activity.analysisState) activity.analysisState = 'unknown';
     const summary = state.savedDraft;
     if (summary?.id === activity.data.id) {
       summary.state = activity.analysisState === 'unknown' ? 'uncertain' : activity.analysisState ? 'submitted' : 'draft';
@@ -2004,7 +2204,7 @@
       const answers = draft.answers.map((answer) => isAnswered(answer) ? answer : null);
       const practice = snapshotPractice(draft);
       try {
-        const data = await call('submit', { attemptId: draft.data.id, answers, practice, index: draft.index });
+        const data = await call('submit', { ...draftRef(draft), answers, practice, index: draft.index });
         finishDraft(data, draft);
       } catch (error) {
         if (error.code === 'SAVE_RETRY') draft.savePending = true;
@@ -2024,7 +2224,25 @@
     const activity = currentActivity();
     return run(activity.analysisState === 'unknown' ? '正在核对交卷状态…' : '正在读取解析…', async () => {
       try {
-        const data = await call('analysis', { attemptId: activity.data.id });
+        const args = draftRef(activity);
+        let data;
+        if (activity.transfer) {
+          try { data = await readTransfer(activity.transfer, args); }
+          catch (error) {
+            if (error.code !== 'TRANSFER_GONE') throw error;
+            activity.transfer = null;
+          }
+        }
+        if (!data) {
+          try { data = await call('analysis', args); }
+          catch (error) {
+            if (error.code !== 'NOT_SUBMITTED') throw error;
+            // Even if the worker reports no submission, the preflight may have merged new answers.
+            data = await call('openDraft', { attemptId: activity.data.id });
+            text('error', '已重新读取原卷。请核对作答后再交卷。');
+          }
+        }
+        if (typeof data.total !== 'number') return activity.recoverEdits ? mergeSidebarDraft(activity, data) : showDraft(data);
         finishDraft(data, activity);
       } catch (error) {
         updateAnalysisState(activity, error);
@@ -2073,6 +2291,7 @@
       const playing = byId('media-dialog').open;
       hiddenStudy = {
         focus: playing ? byId('study-title') : document.activeElement,
+        focusId: playing ? 'study-title' : document.activeElement.id,
         scrollTop: document.scrollingElement?.scrollTop,
       };
       if (playing) closeMedia();
@@ -2089,7 +2308,7 @@
     } else {
       loadInlineImages();
       if (document.scrollingElement) document.scrollingElement.scrollTop = previous.scrollTop;
-      const origin = previous.focus;
+      const origin = byId(previous.focusId) ?? previous.focus;
       const target = origin?.isConnected && origin !== document.body && !origin.closest('[hidden]') ? origin : byId('study-title');
       target.focus({ preventScroll: true });
     }
@@ -2123,7 +2342,7 @@
 
   const on = (id, event, handler) => byId(id).addEventListener(event, handler);
   on('hide-study', 'click', toggleStudyVisibility);
-  on('show-study', 'click', toggleStudyVisibility);
+  on('show-study', 'click', () => resumeCachedView(state.view));
   on('open-board', 'click', () => byId('drawing-board').showModal());
   on('clear-board', 'click', clearBoard);
   on('close-board', 'click', () => byId('drawing-board').close());
@@ -2156,11 +2375,7 @@
   on('unlock-account', 'click', unlockAccount);
   on('unlock-passphrase', 'keydown', (event) => { if (event.key === 'Enter') unlockAccount(); });
   on('clear-account', 'click', () => ask('清除本机记录？', '这会移除本机登录和加密草稿。', '清除', clearAccount, byId('clear-account')));
-  on('return-from-settings', 'click', () => {
-    leaveAccount();
-    render();
-    if (state.view === 'browse' && !state.browse) reload();
-  });
+  on('return-from-settings', 'click', () => resumeCachedView(state.returnView));
   on('select-request-summary', 'click', () => {
     const field = byId('request-summary');
     field.focus();
@@ -2190,7 +2405,7 @@
   on('page-prev', 'click', () => changeList(state.subject, state.kind, state.browse.page - 1, state.labelId));
   on('page-next', 'click', () => changeList(state.subject, state.kind, state.browse.nextPage, state.labelId));
   on('start-folder', 'click', () => chooseEntry(state.path.at(-1)));
-  on('resume-report', 'click', () => { setView('report'); render(); });
+  on('resume-report', 'click', () => resumeCachedView('report'));
   on('interview-prev', 'click', () => turnInterview(-1));
   on('interview-next', 'click', () => turnInterview(1));
   on('media-close', 'click', closeMedia);
@@ -2224,7 +2439,7 @@
     if (hiddenStudy) {
       if (modified && key === 'k') {
         event.preventDefault();
-        toggleStudyVisibility();
+        resumeCachedView(state.view);
       }
       return;
     }
@@ -2249,12 +2464,27 @@
     }
   });
 
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) loadInlineImages();
+  function visibilityChanged() {
+    if (panelVisible && !document.hidden) loadInlineImages();
+    else if (clockDraft) clockDraft.leaving = true;
     syncClock();
     flushChanges();
     renderTimer();
-  });
+  }
+
+  // The host hides its sandboxed iframe with CSS, leaving document.hidden false.
+  // Observe actual visibility, since its rectangle can still intersect the viewport.
+  if (window.IntersectionObserver && window.IntersectionObserverEntry && 'isVisible' in IntersectionObserverEntry.prototype) {
+    panelVisible = false;
+    const visibility = new IntersectionObserver((entries) => {
+      const visible = entries.at(-1).isVisible;
+      if (visible === panelVisible) return;
+      panelVisible = visible;
+      visibilityChanged();
+    }, { trackVisibility: true, delay: 100 });
+    visibility.observe(document.documentElement);
+  }
+  document.addEventListener('visibilitychange', visibilityChanged);
   window.addEventListener('pagehide', () => {
     if (clockDraft) clockDraft.leaving = true;
     stopClock();

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { array, integer, object, StudyError, token } from './fenbi.mjs';
 import { contentImages, imageView, MAX_IMAGES, plain, questionText, richContent } from './content.mjs';
 
@@ -55,6 +56,7 @@ export function choices(value, multiple, size) {
       indexes.push(index);
     }
   }
+  if ((!multiple && indexes.length > 1) || new Set(indexes).size !== indexes.length) return [];
   return indexes.sort((a, b) => a - b);
 }
 
@@ -62,14 +64,15 @@ function textAnswer(value) {
   return typeof value === 'string' && value.trim() ? value : null;
 }
 
-function answer(value, kind, size) {
+function answer(value, kind, size, requireValid = false) {
   if (kind === 'text') return textAnswer(typeof value === 'string' ? value : object(value).answer);
   if (kind === 'unsupported') return null;
   const input = object(value).choice;
+  if (input == null || (typeof input === 'string' && !input.trim()) || (Array.isArray(input) && !input.length)) return null;
   if (kind === 'judge' && typeof input === 'boolean') return [input ? 0 : 1];
   // A solution can carry the original choice without repeating the options.
   const indexes = choices(input, kind === 'multiple', size || MAX_OPTIONS);
-  if (kind === 'judge' && indexes.length !== 1) return null;
+  if (requireValid && !indexes.length) throw new StudyError('INPUT', '原卷的选项作答无效，无法核对。');
   return indexes.length ? indexes : null;
 }
 
@@ -103,14 +106,15 @@ export function normalizeQuestions(document, field, data, subject, essay, profil
   const answers = object(data.userAnswers);
   const ids = new Set();
   const questions = [];
-  for (const [index, raw] of array(document[field]).entries()) {
+  const rows = array(document[field]);
+  for (const [index, raw] of rows.entries()) {
     const question = object(raw);
     const profileId = token(question.id) || (interview && token(question.questionId)) || token(question.idStr);
     const globalId = token(question.globalId);
     const id = globalId || profileId || token(question.questionId);
     if (!id || ids.has(id)) continue;
     const user = Object.hasOwn(answers, id) ? object(answers[id]) : {};
-    const submitted = user.answer ?? question.userAnswer;
+    const submitted = Object.hasOwn(user, 'answer') ? user.answer : question.userAnswer;
     const accessories = array(question.accessories).map(object);
     const type = integer(question.type);
     const { rawOptions, options } = type === 5 ? { rawOptions: [], options: ['正确', '错误'] } : optionGroup(accessories);
@@ -136,7 +140,7 @@ export function normalizeQuestions(document, field, data, subject, essay, profil
     const solution = interview ? pickText(question, ['solution', 'analysis', 'parse']) : question.solution;
     const stem = stemText || questionText(rawStem);
     const material = materialText || questionText(rawMaterial);
-    const chosen = answer(submitted, kind, options.length);
+    const chosen = answer(submitted, kind, options.length, field === 'questions');
     const expected = kind === 'text' ? questionText(reference) || null : answer(question.correctAnswer, kind, options.length);
     if (!stem && !material && !options.length && !(field === 'solutions' && (chosen || expected))) continue;
     const seconds = integer(user.time ?? question.answerTime);
@@ -169,6 +173,8 @@ export function normalizeQuestions(document, field, data, subject, essay, profil
     const { images, rich } = questionContent(fields, kind);
     const item = {
       id, globalId, profileId: profile ? profileId : '', subject: token(question.tikuPrefix) || subject,
+      // Choice indices depend on the original order, even when image captions match.
+      signature: createHash('sha256').update(JSON.stringify([kind, rawOptions])).digest('base64'),
       stem, material, options, kind, favorite: null, stats, supplements,
       ...(wordCount && { wordCount: Math.min(wordCount, MAX_TEXT) }),
       images: images.map((image, index) => ({ ...image, id: index })),
@@ -178,6 +184,12 @@ export function normalizeQuestions(document, field, data, subject, essay, profil
     if (field === 'solutions' && question.meta) addStats(item, question.meta);
     questions.push(item);
     ids.add(id);
+  }
+  if (field === 'questions') {
+    const counts = [data.questionCount, object(data.sheet).questionCount].map((value) => integer(value));
+    if (questions.length !== rows.length || counts.some((count) => count !== null && count !== rows.length)) {
+      throw new StudyError('DRAFT_CHANGED', '原卷题数不符、题号重复或题目缺失。请刷新原卷后重试。');
+    }
   }
   return questions;
 }

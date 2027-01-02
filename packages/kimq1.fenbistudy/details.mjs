@@ -71,11 +71,11 @@ export async function exerciseDetails(remote, attempt, data) {
     .flatMap((course, index) => {
       const seconds = integer(object(object(course).courseStat).elapseTime);
       return seconds !== null && seconds >= 0 ? [{ index: index + 1, seconds }] : [];
-    }).slice(0, 30);
+    });
   const elapsed = courses.reduce((sum, { seconds }) => sum + seconds, 0);
   attempt.reportInfo = {
     difficulty: Number.isFinite(difficulty) && difficulty >= 0 ? difficulty : null,
-    courses, elapsedSeconds: courses.length && Number.isSafeInteger(elapsed) ? elapsed : null,
+    courses: courses.slice(0, 30), elapsedSeconds: courses.length && Number.isSafeInteger(elapsed) ? elapsed : null,
     ...(official && { official }),
   };
   const byId = object(object(meta).data);
